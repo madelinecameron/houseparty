@@ -1,0 +1,221 @@
+// Package reconcile diffs the declarative registry (intent) against live
+// reality (Tailscale nodes + provider inventory) and reports drift. The
+// registry always wins as the source of truth; reconcile never mutates
+// anything — it only tells you where the world disagrees with the manifests.
+package reconcile
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"houseparty/internal/providers"
+	"houseparty/internal/registry"
+	"houseparty/internal/tsnet"
+)
+
+// Severity ranks a finding.
+type Severity int
+
+const (
+	SevOK Severity = iota
+	SevInfo
+	SevWarn
+	SevError
+)
+
+func (s Severity) String() string {
+	switch s {
+	case SevOK:
+		return "ok"
+	case SevInfo:
+		return "info"
+	case SevWarn:
+		return "warn"
+	default:
+		return "error"
+	}
+}
+
+// MarshalJSON renders severity as its label rather than an opaque integer.
+func (s Severity) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + s.String() + `"`), nil
+}
+
+// Finding is a single reconciled observation.
+type Finding struct {
+	Severity Severity `json:"severity"`
+	Ref      string   `json:"ref"` // service/env ref or resource name it concerns
+	Message  string   `json:"message"`
+}
+
+// Report is the full set of findings plus what could not be checked.
+type Report struct {
+	Findings   []Finding `json:"findings"`
+	Unchecked  []string  `json:"unchecked"`   // e.g. "tailscale (not installed)", "vultr (set VULTR_API_KEY)"
+	SourcesRun []string  `json:"sources_run"` // which live sources were actually consulted
+}
+
+// Inputs bundles the live state to reconcile against. Any field may be nil,
+// in which case the corresponding checks are skipped and noted as unchecked.
+type Inputs struct {
+	Status    *tsnet.Status
+	Resources []providers.Resource
+	// ProvidersSkipped are provider names whose creds were absent.
+	ProvidersSkipped []string
+	TailscaleSkipped string // non-empty reason if tailscale was not consulted
+}
+
+func (r *Report) add(sev Severity, ref, msg string) {
+	r.Findings = append(r.Findings, Finding{Severity: sev, Ref: ref, Message: msg})
+}
+
+// Max returns the highest severity in the report (SevOK if empty).
+func (r *Report) Max() Severity {
+	m := SevOK
+	for _, f := range r.Findings {
+		if f.Severity > m {
+			m = f.Severity
+		}
+	}
+	return m
+}
+
+// Run reconciles the given envs against live inputs. Pass a single env for
+// `status <project> <env>`, or every env for a full sweep.
+func Run(envs []*registry.Env, in Inputs) *Report {
+	rep := &Report{}
+	if in.Status != nil {
+		rep.SourcesRun = append(rep.SourcesRun, "tailscale")
+	} else if in.TailscaleSkipped != "" {
+		rep.Unchecked = append(rep.Unchecked, "tailscale ("+in.TailscaleSkipped+")")
+	}
+	if in.Resources != nil || len(in.ProvidersSkipped) == 0 {
+		rep.SourcesRun = append(rep.SourcesRun, "providers")
+	}
+	for _, s := range in.ProvidersSkipped {
+		rep.Unchecked = append(rep.Unchecked, s)
+	}
+
+	// Index which hosts / provider ids the registry claims, to spot untracked
+	// reality afterwards.
+	claimedHosts := map[string]bool{}
+	claimedProvIDs := map[string]bool{}
+
+	for _, env := range envs {
+		for _, svc := range env.Services {
+			ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
+			if svc.Host != "" {
+				claimedHosts[shortHost(svc.Host)] = true
+			}
+			if svc.ProviderID != "" {
+				claimedProvIDs[svc.Provider+"/"+svc.ProviderID] = true
+			}
+			reconcileService(rep, env, svc, ref, in)
+		}
+	}
+
+	// Untracked reality: things that exist but no manifest references.
+	if in.Status != nil {
+		for _, n := range in.Status.Nodes {
+			if n.Host == "" || claimedHosts[shortHost(n.Host)] {
+				continue
+			}
+			// Only flag nodes that look like project infra (carry a tag), to
+			// avoid nagging about laptops and phones.
+			if len(n.Tags) > 0 {
+				rep.add(SevInfo, n.Host, fmt.Sprintf("tailnet node %q (tags %s) is not in any manifest", n.Host, strings.Join(n.Tags, ",")))
+			}
+		}
+	}
+	for _, res := range in.Resources {
+		if claimedProvIDs[res.Provider+"/"+res.ID] {
+			continue
+		}
+		rep.add(SevInfo, res.Name, fmt.Sprintf("%s resource %q (%s) is not in any manifest", res.Provider, res.Name, res.Kind))
+	}
+
+	sort.SliceStable(rep.Findings, func(i, j int) bool {
+		if rep.Findings[i].Severity != rep.Findings[j].Severity {
+			return rep.Findings[i].Severity > rep.Findings[j].Severity
+		}
+		return rep.Findings[i].Ref < rep.Findings[j].Ref
+	})
+	return rep
+}
+
+func reconcileService(rep *Report, env *registry.Env, svc *registry.Service, ref string, in Inputs) {
+	// Tailscale checks for host-bound services.
+	if in.Status != nil && svc.Host != "" && needsTailnet(svc) {
+		node := in.Status.Lookup(svc.Host)
+		switch {
+		case node == nil:
+			rep.add(SevError, ref, fmt.Sprintf("host %q not found in tailnet", svc.Host))
+		case !node.Online:
+			rep.add(SevWarn, ref, fmt.Sprintf("host %q is offline (last seen %s)", svc.Host, node.LastSeen.Format("2006-01-02 15:04")))
+		default:
+			rep.add(SevOK, ref, fmt.Sprintf("host %q online at %s", svc.Host, strings.Join(node.Addrs, ",")))
+			checkTags(rep, ref, svc, node)
+		}
+	}
+
+	// Provider checks for services with a known provider id.
+	if in.Resources != nil && svc.ProviderID != "" {
+		var found *providers.Resource
+		for i := range in.Resources {
+			if in.Resources[i].Provider == svc.Provider && in.Resources[i].ID == svc.ProviderID {
+				found = &in.Resources[i]
+				break
+			}
+		}
+		if found == nil {
+			rep.add(SevError, ref, fmt.Sprintf("%s resource %s (id %s) declared in manifest no longer exists", svc.Provider, svc.Name, svc.ProviderID))
+		} else if isDown(found.Status) {
+			rep.add(SevWarn, ref, fmt.Sprintf("%s resource %q is %s", svc.Provider, found.Name, found.Status))
+		}
+	}
+}
+
+func checkTags(rep *Report, ref string, svc *registry.Service, node *tsnet.Node) {
+	if len(svc.Tags) == 0 {
+		return
+	}
+	have := map[string]bool{}
+	for _, t := range node.Tags {
+		have[t] = true
+	}
+	var missing []string
+	for _, want := range svc.Tags {
+		if !have[want] {
+			missing = append(missing, want)
+		}
+	}
+	if len(missing) > 0 {
+		rep.add(SevWarn, ref, fmt.Sprintf("node %q is missing tags %s (run `houseparty tags`)", svc.Host, strings.Join(missing, ",")))
+	}
+}
+
+// needsTailnet reports whether a service's host should be a tailnet member.
+func needsTailnet(svc *registry.Service) bool {
+	switch svc.Connect {
+	case registry.ConnectTailscaleSSH:
+		return true
+	case registry.ConnectSSH:
+		// Plain ssh may target a tailnet host by MagicDNS name, but we can't be
+		// sure; only check if the host has no dots (looks like a short name).
+		return !strings.Contains(svc.Host, ".")
+	default:
+		return false
+	}
+}
+
+func isDown(status string) bool {
+	switch strings.ToLower(status) {
+	case "running", "active", "available", "ok", "online", "":
+		return false
+	default:
+		return true
+	}
+}
+
+func shortHost(h string) string { return strings.SplitN(strings.TrimSuffix(h, "."), ".", 2)[0] }

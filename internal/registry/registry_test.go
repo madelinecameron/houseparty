@@ -1,0 +1,164 @@
+package registry
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeManifest(t *testing.T, root, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const globexProd = `
+project: globex
+env: prod
+services:
+  - name: web
+    role: app
+    provider: hetzner
+    connect: tailscale-ssh
+    host: globex-prod-web
+    tags: [tag:globex, tag:prod]
+  - name: db
+    role: postgres
+    provider: render
+    connect: provider-api
+    connection_secret: render-env://srv-x/DATABASE_URL
+`
+
+const acmeDev = `
+project: acme
+env: dev
+services:
+  - name: api
+    role: app
+    connect: ssh
+    host: acme-dev
+`
+
+func loadTemp(t *testing.T) *Registry {
+	t.Helper()
+	root := t.TempDir()
+	writeManifest(t, root, "globex/prod.yaml", globexProd)
+	writeManifest(t, root, "acme/dev.yaml", acmeDev)
+	reg, err := Load(root)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	return reg
+}
+
+func TestLoadAndProjects(t *testing.T) {
+	reg := loadTemp(t)
+	if len(reg.Envs) != 2 {
+		t.Fatalf("want 2 envs, got %d", len(reg.Envs))
+	}
+	got := reg.Projects()
+	want := []string{"acme", "globex"}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("projects = %v, want %v", got, want)
+	}
+}
+
+func TestResolveExactPrefixSubsequence(t *testing.T) {
+	reg := loadTemp(t)
+	cases := []struct {
+		p, e, s     string
+		wantProject string
+		wantEnv     string
+		wantService string
+		wantErr     bool
+	}{
+		{"globex", "prod", "", "globex", "prod", "", false},
+		{"glo", "prod", "web", "globex", "prod", "web", false}, // prefix
+		{"gx", "prod", "", "globex", "prod", "", false},        // subsequence
+		{"globex", "prod", "d", "globex", "prod", "db", false}, // service prefix
+		{"nope", "prod", "", "", "", "", true},
+	}
+	for _, c := range cases {
+		m, err := reg.Resolve(c.p, c.e, c.s)
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("Resolve(%q,%q,%q): expected error", c.p, c.e, c.s)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("Resolve(%q,%q,%q): %v", c.p, c.e, c.s, err)
+			continue
+		}
+		if m.Env.Project != c.wantProject || m.Env.Env != c.wantEnv {
+			t.Errorf("Resolve(%q,%q,%q) env = %s/%s, want %s/%s", c.p, c.e, c.s, m.Env.Project, m.Env.Env, c.wantProject, c.wantEnv)
+		}
+		if c.wantService != "" && (m.Service == nil || m.Service.Name != c.wantService) {
+			t.Errorf("Resolve(%q,%q,%q) service = %v, want %s", c.p, c.e, c.s, m.Service, c.wantService)
+		}
+	}
+}
+
+func TestResolveAmbiguous(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, "app-one/prod.yaml", "project: app-one\nenv: prod\nservices:\n  - {name: web, role: app, connect: ssh, host: h1}\n")
+	writeManifest(t, root, "app-two/prod.yaml", "project: app-two\nenv: prod\nservices:\n  - {name: web, role: app, connect: ssh, host: h2}\n")
+	reg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reg.Resolve("app", "prod", "")
+	if _, ok := err.(*AmbiguousError); !ok {
+		t.Fatalf("expected AmbiguousError, got %v", err)
+	}
+}
+
+func TestValidateRejectsRawSecret(t *testing.T) {
+	e := &Env{
+		Project: "p", Env: "e",
+		Services: []*Service{{
+			Name: "db", Role: RolePostgres, Connect: ConnectProviderAPI,
+			ConnectionSecret: "postgres://user:hunter2@db.example.com:5432/app",
+		}},
+	}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected validation to reject a raw connection string")
+	}
+}
+
+func TestValidateRequiresConnect(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{Name: "x", Role: RoleApp}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected error for missing connect")
+	}
+}
+
+func TestValidateShellNeedsHost(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{Name: "x", Role: RoleApp, Connect: ConnectTailscaleSSH}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected error: tailscale-ssh without host")
+	}
+}
+
+func TestDuplicateEnvDetected(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, "a/prod.yaml", "project: dup\nenv: prod\nservices:\n  - {name: w, role: app, connect: ssh, host: h}\n")
+	writeManifest(t, root, "b/prod.yaml", "project: dup\nenv: prod\nservices:\n  - {name: w, role: app, connect: ssh, host: h}\n")
+	_, err := Load(root)
+	if err == nil {
+		t.Fatal("expected duplicate env error")
+	}
+}
+
+func TestPrimary(t *testing.T) {
+	reg := loadTemp(t)
+	m, _ := reg.Resolve("globex", "prod", "")
+	if p := m.Env.Primary(); p == nil || p.Name != "web" {
+		t.Fatalf("primary = %v, want web", p)
+	}
+}

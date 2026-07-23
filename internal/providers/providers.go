@@ -1,0 +1,75 @@
+// Package providers reads live inventory from the hosting providers houseparty
+// spans (Hetzner, Vultr, Render). It is strictly read-only here: reconcile uses
+// it to detect drift between the registry and what actually exists. Credentials
+// come from environment variables; a provider with no token is simply skipped.
+package providers
+
+import (
+	"fmt"
+	"os"
+	"sort"
+)
+
+// Resource is a provider-agnostic view of one live thing (a VPS or a managed
+// service) used for drift detection.
+type Resource struct {
+	Provider string // hetzner|vultr|render
+	ID       string // provider-native id
+	Name     string // provider-native name/label
+	Kind     string // server|postgres|redis|web|worker|...
+	Status   string // running|suspended|available|...
+	Region   string
+	IPv4     string
+}
+
+func (r Resource) String() string {
+	return fmt.Sprintf("%s/%s (%s, %s)", r.Provider, r.Name, r.Kind, r.Status)
+}
+
+// Provider lists the live resources for one hosting account.
+type Provider interface {
+	Name() string
+	List() ([]Resource, error)
+}
+
+// Detected returns the providers whose credentials are present in the
+// environment, along with the names of those that were skipped for lack of a
+// token (so the CLI can tell the user what it could not check).
+func Detected() (active []Provider, skipped []string) {
+	candidates := []struct {
+		env string
+		mk  func(string) Provider
+	}{
+		{"HETZNER_TOKEN", func(t string) Provider { return &Hetzner{Token: t} }},
+		{"VULTR_API_KEY", func(t string) Provider { return &Vultr{Token: t} }},
+		{"RENDER_API_KEY", func(t string) Provider { return &Render{Token: t} }},
+	}
+	for _, c := range candidates {
+		if tok := os.Getenv(c.env); tok != "" {
+			active = append(active, c.mk(tok))
+		} else {
+			skipped = append(skipped, fmt.Sprintf("%s (set %s)", c.mk("").Name(), c.env))
+		}
+	}
+	return active, skipped
+}
+
+// GatherAll lists resources from every active provider, collecting per-provider
+// errors rather than failing the whole sweep.
+func GatherAll(provs []Provider) (resources []Resource, errs []error) {
+	for _, p := range provs {
+		rs, err := p.List()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err))
+			continue
+		}
+		resources = append(resources, rs...)
+	}
+	sort.Slice(resources, func(i, j int) bool {
+		if resources[i].Provider != resources[j].Provider {
+			return resources[i].Provider < resources[j].Provider
+		}
+		return resources[i].Name < resources[j].Name
+	})
+	return resources, errs
+}

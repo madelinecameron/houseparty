@@ -1,0 +1,36 @@
+# Example — a Vultr box plus a Render web service and worker.
+project: acme
+env: prod
+owner: operator
+
+services:
+  - name: api
+    role: app
+    provider: vultr
+    connect: tailscale-ssh
+    host: acme-prod-api
+    provider_id: "e8f2a1b0-1234-5678-9abc-def012345678"
+    tags: ["tag:acme", "tag:prod", "tag:web"]
+    deploy:
+      method: kamal
+      path: /srv/acme
+    health:
+      http: http://acme-prod-api/healthz
+
+  - name: web
+    role: app
+    provider: render
+    connect: render-ssh
+    provider_id: srv-acmeweb
+    deploy:
+      method: render
+      service: srv-acmeweb
+
+  - name: worker
+    role: worker
+    provider: render
+    connect: render-ssh
+    provider_id: srv-acmeworker
+    deploy:
+      method: render
+      service: srv-acmeworker

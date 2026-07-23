@@ -1,0 +1,140 @@
+package registry
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Registry is the in-memory view of every environment manifest found on disk.
+type Registry struct {
+	Root string
+	Envs []*Env
+}
+
+// Load walks root recursively and parses every *.yaml/*.yml manifest into an
+// Env. Files that fail to parse or validate are reported together so one bad
+// file does not hide the rest.
+func Load(root string) (*Registry, error) {
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, fmt.Errorf("registry path %q: %w", root, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("registry path %q is not a directory", root)
+	}
+
+	reg := &Registry{Root: root}
+	var problems []string
+
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			// Skip dotdirs (.git, .houseparty) and their contents.
+			if d.Name() != "." && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".yaml" && ext != ".yml" {
+			return nil
+		}
+		if base := filepath.Base(path); strings.HasPrefix(base, ".") {
+			return nil
+		}
+		env, err := loadFile(path)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("  %s: %v", relOrAbs(root, path), err))
+			return nil
+		}
+		reg.Envs = append(reg.Envs, env)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sort.Slice(reg.Envs, func(i, j int) bool {
+		return reg.Envs[i].Key() < reg.Envs[j].Key()
+	})
+
+	if dup := reg.duplicateKeys(); dup != "" {
+		problems = append(problems, dup)
+	}
+	if len(problems) > 0 {
+		return reg, fmt.Errorf("registry loaded with %d problem(s):\n%s", len(problems), strings.Join(problems, "\n"))
+	}
+	return reg, nil
+}
+
+func loadFile(path string) (*Env, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var env Env
+	dec := yaml.NewDecoder(strings.NewReader(string(data)))
+	dec.KnownFields(true) // surface typos in field names rather than silently dropping
+	if err := dec.Decode(&env); err != nil {
+		return nil, fmt.Errorf("parse: %w", err)
+	}
+	env.SourceFile = path
+	if err := env.Validate(); err != nil {
+		return nil, err
+	}
+	return &env, nil
+}
+
+func (r *Registry) duplicateKeys() string {
+	seen := map[string]string{}
+	var dups []string
+	for _, e := range r.Envs {
+		if prev, ok := seen[e.Key()]; ok {
+			dups = append(dups, fmt.Sprintf("  duplicate env %q defined in both %s and %s",
+				e.Key(), relOrAbs(r.Root, prev), relOrAbs(r.Root, e.SourceFile)))
+			continue
+		}
+		seen[e.Key()] = e.SourceFile
+	}
+	return strings.Join(dups, "\n")
+}
+
+func relOrAbs(root, path string) string {
+	if rel, err := filepath.Rel(root, path); err == nil {
+		return rel
+	}
+	return path
+}
+
+// Projects returns the distinct project names, sorted.
+func (r *Registry) Projects() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range r.Envs {
+		if !seen[e.Project] {
+			seen[e.Project] = true
+			out = append(out, e.Project)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// EnvsOf returns every environment for a project, sorted by env name.
+func (r *Registry) EnvsOf(project string) []*Env {
+	var out []*Env
+	for _, e := range r.Envs {
+		if e.Project == project {
+			out = append(out, e)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Env < out[j].Env })
+	return out
+}

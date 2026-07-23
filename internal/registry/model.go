@@ -1,0 +1,170 @@
+// Package registry defines the houseparty data model and the loader that reads
+// the declarative YAML registry from disk. The registry — a directory of
+// per-environment manifests kept in git — is the single source of truth. Live
+// systems (Tailscale, provider APIs) are reconciled against it, never the
+// other way around.
+package registry
+
+import "fmt"
+
+// ConnectMethod describes how `houseparty join` reaches a service. It is an
+// enum rather than an assumption so that a raw VPS (ssh), a managed Postgres
+// (provider-api), and a PaaS app (render-ssh) all unify under one `join` verb.
+type ConnectMethod string
+
+const (
+	// ConnectTailscaleSSH uses `tailscale ssh` — keyless, ACL-gated, audited.
+	ConnectTailscaleSSH ConnectMethod = "tailscale-ssh"
+	// ConnectSSH uses plain `ssh` with the operator's own keys/agent.
+	ConnectSSH ConnectMethod = "ssh"
+	// ConnectRenderSSH shells into a Render service via the render CLI.
+	ConnectRenderSSH ConnectMethod = "render-ssh"
+	// ConnectProviderAPI marks a managed service with no shell. `join` on these
+	// opens the role-appropriate client (psql/redis-cli) via a resolved secret.
+	ConnectProviderAPI ConnectMethod = "provider-api"
+)
+
+// Role is the function a service performs. It drives client selection in
+// `join` (a postgres role opens psql, a redis role opens redis-cli).
+type Role string
+
+const (
+	RoleApp      Role = "app"
+	RoleWorker   Role = "worker"
+	RolePostgres Role = "postgres"
+	RoleRedis    Role = "redis"
+	RoleProxy    Role = "proxy"
+	RoleCron     Role = "cron"
+	RoleOther    Role = "other"
+)
+
+// Env is one project/environment manifest — the unit of a single YAML file.
+type Env struct {
+	Project  string            `yaml:"project" json:"project"`
+	Env      string            `yaml:"env" json:"env"`
+	Owner    string            `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Region   string            `yaml:"region,omitempty" json:"region,omitempty"`
+	Stack    string            `yaml:"stack,omitempty" json:"stack,omitempty"` // idealized-stack template name
+	Services []*Service        `yaml:"services" json:"services"`
+	Meta     map[string]string `yaml:"meta,omitempty" json:"meta,omitempty"`
+
+	// SourceFile is populated by the loader; it is not read from YAML.
+	SourceFile string `yaml:"-" json:"source_file,omitempty"`
+}
+
+// Service is a single addressable piece of an environment: a box, a managed
+// database, a cache, a worker.
+type Service struct {
+	Name     string        `yaml:"name" json:"name"`
+	Role     Role          `yaml:"role" json:"role"`
+	Provider string        `yaml:"provider,omitempty" json:"provider,omitempty"` // hetzner|vultr|render|local|fly|...
+	Connect  ConnectMethod `yaml:"connect" json:"connect"`
+
+	// Host is the MagicDNS short name (preferred), FQDN, or IP. For managed
+	// services reached purely by API this may be empty.
+	Host string `yaml:"host,omitempty" json:"host,omitempty"`
+	Port int    `yaml:"port,omitempty" json:"port,omitempty"`
+	User string `yaml:"user,omitempty" json:"user,omitempty"`
+
+	// ProviderID is the provider's own identifier (Hetzner numeric id, Render
+	// srv-xxx, Vultr uuid). Used by reconcile to correlate registry <-> live.
+	ProviderID string `yaml:"provider_id,omitempty" json:"provider_id,omitempty"`
+
+	// ConnectionSecret is a pointer (never a value) to a full connection string,
+	// e.g. op://vault/acme-prod/db-url or render-env://srv-xxx/DATABASE_URL.
+	ConnectionSecret string `yaml:"connection_secret,omitempty" json:"connection_secret,omitempty"`
+	// Secrets maps a logical name to a pointer, resolved lazily at call time.
+	Secrets map[string]string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+
+	// Tags are the Tailscale ACL tags this service's node should carry. The
+	// registry is authoritative; tags are derived and pushed from here.
+	Tags []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+
+	Deploy  *Deploy           `yaml:"deploy,omitempty" json:"deploy,omitempty"`
+	Backups *Backups          `yaml:"backups,omitempty" json:"backups,omitempty"`
+	Health  *Health           `yaml:"health,omitempty" json:"health,omitempty"`
+	Meta    map[string]string `yaml:"meta,omitempty" json:"meta,omitempty"`
+}
+
+// Deploy captures how a service ships new code.
+type Deploy struct {
+	Method  string            `yaml:"method" json:"method"` // kamal|compose|render|script
+	Path    string            `yaml:"path,omitempty" json:"path,omitempty"`
+	Service string            `yaml:"service,omitempty" json:"service,omitempty"` // render service id, compose service
+	Command string            `yaml:"command,omitempty" json:"command,omitempty"` // for method: script
+	Env     map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
+}
+
+// Backups records the backup policy for stateful services (documentation +
+// drift target; houseparty does not run backups itself yet).
+type Backups struct {
+	Schedule  string `yaml:"schedule,omitempty" json:"schedule,omitempty"`
+	Retention string `yaml:"retention,omitempty" json:"retention,omitempty"`
+	Location  string `yaml:"location,omitempty" json:"location,omitempty"`
+}
+
+// Health describes how `status` probes liveness.
+type Health struct {
+	// HTTP endpoint (checked for 2xx), or TCP "host:port", or a shell command.
+	HTTP string `yaml:"http,omitempty" json:"http,omitempty"`
+	TCP  string `yaml:"tcp,omitempty" json:"tcp,omitempty"`
+	Cmd  string `yaml:"cmd,omitempty" json:"cmd,omitempty"`
+}
+
+// Ref uniquely names a service within the registry.
+type Ref struct {
+	Project string
+	Env     string
+	Service string // empty means "the whole env"
+}
+
+func (r Ref) String() string {
+	if r.Service == "" {
+		return fmt.Sprintf("%s/%s", r.Project, r.Env)
+	}
+	return fmt.Sprintf("%s/%s/%s", r.Project, r.Env, r.Service)
+}
+
+// Key is the stable identity of an env used for map lookups.
+func (e *Env) Key() string { return e.Project + "/" + e.Env }
+
+// Find returns the named service within the env, or nil.
+func (e *Env) Find(name string) *Service {
+	for _, s := range e.Services {
+		if s.Name == name {
+			return s
+		}
+	}
+	return nil
+}
+
+// Primary returns the service `join <project> <env>` connects to when no
+// service is named: the first shell-reachable app/proxy, else the first
+// service with a host.
+func (e *Env) Primary() *Service {
+	for _, s := range e.Services {
+		if (s.Role == RoleApp || s.Role == RoleProxy) && s.Host != "" {
+			return s
+		}
+	}
+	for _, s := range e.Services {
+		if s.Host != "" {
+			return s
+		}
+	}
+	if len(e.Services) > 0 {
+		return e.Services[0]
+	}
+	return nil
+}
+
+// Shellable reports whether join can drop into an interactive shell on the
+// service (as opposed to a database/cache client).
+func (s *Service) Shellable() bool {
+	switch s.Connect {
+	case ConnectTailscaleSSH, ConnectSSH, ConnectRenderSSH:
+		return true
+	default:
+		return false
+	}
+}
