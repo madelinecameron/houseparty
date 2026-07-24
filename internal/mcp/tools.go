@@ -56,6 +56,11 @@ func toolDefs() []map[string]any {
 			"description": "Return the deploy command(s) for a service or an entire env, without executing. Omit service to plan every deployable service.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
+		{
+			"name":        "houseparty_cost",
+			"description": "Estimate monthly spend by correlating the registry against live provider inventory, and flag orphans (billable resources in no manifest). Read-only. Estimates use provider-stated prices or an embedded price book; unpriced resources are listed, never counted as zero. Omit args for the whole registry.",
+			"inputSchema": obj(props{"project": str, "env": str}, nil),
+		},
 	}
 }
 

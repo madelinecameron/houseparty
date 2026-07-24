@@ -105,6 +105,7 @@ This keeps the registry safe to commit and safe to hand an agent.
 | `join <p> <e> [svc]` | connect: ssh / render ssh / psql / redis-cli (`--dry-run`) |
 | `run <p> <e> <svc> -- <cmd>` | run a one-off command on a box |
 | `status [p] [e]` | reconcile registry vs Tailscale + providers |
+| `cost [p] [e]` | estimate monthly spend by project; flag orphan resources (`--orphans`) |
 | `register …` | add/update a service (flag-driven, agent-friendly) |
 | `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) |
 | `init <p> <e>` | scaffold + optionally provision the idealized stack |
@@ -145,7 +146,8 @@ claude mcp add houseparty -- houseparty mcp
 ```
 
 Tools: `houseparty_ls`, `houseparty_find`, `houseparty_status`,
-`houseparty_register`, `houseparty_join_command`, `houseparty_deploy_plan`.
+`houseparty_cost`, `houseparty_register`, `houseparty_join_command`,
+`houseparty_deploy_plan`.
 
 Only attach clients you trust with local development access. Join and
 deploy return plans. Register writes manifests with secret references.

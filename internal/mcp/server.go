@@ -18,6 +18,7 @@ import (
 
 	"houseparty/internal/config"
 	"houseparty/internal/connect"
+	"houseparty/internal/cost"
 	"houseparty/internal/deploy"
 	"houseparty/internal/providers"
 	"houseparty/internal/reconcile"
@@ -133,6 +134,8 @@ func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) 
 		return s.toolJoinCommand(rawArgs)
 	case "houseparty_deploy_plan":
 		return s.toolDeployPlan(rawArgs)
+	case "houseparty_cost":
+		return s.toolCost(rawArgs)
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
@@ -238,6 +241,44 @@ func (s *Server) toolStatus(raw json.RawMessage) (string, error) {
 		in.Resources, _ = providers.GatherAll(active)
 	}
 	return jsonString(reconcile.Run(envs, in))
+}
+
+func (s *Server) toolCost(raw json.RawMessage) (string, error) {
+	var args struct {
+		Project string `json:"project"`
+		Env     string `json:"env"`
+	}
+	_ = json.Unmarshal(raw, &args)
+	reg, err := s.loadRegistry()
+	if err != nil {
+		return "", err
+	}
+	var envs []*registry.Env
+	switch {
+	case args.Project != "" && args.Env != "":
+		m, err := reg.Resolve(args.Project, args.Env, "")
+		if err != nil {
+			return "", err
+		}
+		envs = []*registry.Env{m.Env}
+	case args.Project != "":
+		envs = reg.EnvsOf(args.Project)
+	default:
+		envs = reg.Envs
+	}
+
+	book, err := cost.DefaultBook()
+	if err != nil {
+		return "", err
+	}
+	active, skipped := providers.Detected()
+	var res []providers.Resource
+	if len(active) > 0 {
+		res, _ = providers.GatherAll(active)
+	}
+	rep := cost.Estimate(envs, res, book)
+	rep.Unchecked = skipped
+	return jsonString(rep)
 }
 
 func (s *Server) toolJoinCommand(raw json.RawMessage) (string, error) {
