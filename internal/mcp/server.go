@@ -20,6 +20,7 @@ import (
 	"houseparty/internal/connect"
 	"houseparty/internal/cost"
 	"houseparty/internal/deploy"
+	"houseparty/internal/provenance"
 	"houseparty/internal/providers"
 	"houseparty/internal/reconcile"
 	"houseparty/internal/registry"
@@ -136,6 +137,8 @@ func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) 
 		return s.toolDeployPlan(rawArgs)
 	case "houseparty_cost":
 		return s.toolCost(rawArgs)
+	case "houseparty_provenance":
+		return s.toolProvenance(rawArgs)
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
@@ -279,6 +282,54 @@ func (s *Server) toolCost(raw json.RawMessage) (string, error) {
 	rep := cost.Estimate(envs, res, book)
 	rep.Unchecked = skipped
 	return jsonString(rep)
+}
+
+func (s *Server) toolProvenance(raw json.RawMessage) (string, error) {
+	var args struct {
+		Project string `json:"project"`
+		Env     string `json:"env"`
+		Service string `json:"service"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "", err
+	}
+	reg, err := s.loadRegistry()
+	if err != nil {
+		return "", err
+	}
+	m, err := reg.Resolve(args.Project, args.Env, args.Service)
+	if err != nil {
+		return "", err
+	}
+	var svcs []*registry.Service
+	if m.Service != nil {
+		svcs = []*registry.Service{m.Service}
+	} else {
+		svcs = m.Env.Services
+	}
+
+	var plans []map[string]any
+	for _, sv := range svcs {
+		read, err := provenance.PlanRead(sv)
+		if err != nil {
+			plans = append(plans, map[string]any{"service": sv.Name, "error": err.Error()})
+			continue
+		}
+		if read == nil {
+			continue // no source declared — omit from the plan
+		}
+		entry := map[string]any{
+			"service":       sv.Name,
+			"revision_from": read.Method,
+			"reads_by":      read.Note,
+		}
+		if sv.Source != nil {
+			entry["repo"] = sv.Source.Repo
+			entry["branch"] = provenance.Branch(sv.Source)
+		}
+		plans = append(plans, entry)
+	}
+	return jsonString(plans)
 }
 
 func (s *Server) toolJoinCommand(raw json.RawMessage) (string, error) {

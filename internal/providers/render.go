@@ -73,3 +73,28 @@ func (r Render) List() ([]Resource, error) {
 	}
 	return out, nil
 }
+
+// DeployCommit returns the git commit SHA of the most recent deploy for a Render
+// service. Empty (with no error) when the service has no git-linked deploy yet.
+// Used by `provenance` to read the running revision of a render-hosted service
+// without a shell.
+func (r Render) DeployCommit(serviceID string) (string, error) {
+	if r.Token == "" {
+		return "", fmt.Errorf("no token")
+	}
+	var body []struct {
+		Deploy struct {
+			Commit struct {
+				ID string `json:"id"`
+			} `json:"commit"`
+		} `json:"deploy"`
+	}
+	url := "https://api.render.com/v1/services/" + serviceID + "/deploys?limit=1"
+	if err := getJSON(url, "Authorization", "Bearer "+r.Token, &body); err != nil {
+		return "", err
+	}
+	if len(body) == 0 {
+		return "", nil
+	}
+	return body[0].Deploy.Commit.ID, nil
+}

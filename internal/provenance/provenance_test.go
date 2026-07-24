@@ -1,0 +1,194 @@
+package provenance
+
+import (
+	"reflect"
+	"testing"
+
+	"houseparty/internal/registry"
+)
+
+func TestClassify(t *testing.T) {
+	cases := []struct {
+		name          string
+		deployed, tip string
+		want          Drift
+	}{
+		{"identical full shas", "abc123def4567890", "abc123def4567890", DriftInSync},
+		{"short deployed prefixes long tip", "abc123d", "abc123def4567890", DriftInSync},
+		{"long tip abbreviates to short deployed", "abc123def4567890", "abc123d", DriftInSync},
+		{"case insensitive", "ABC123DEF4567", "abc123def4567", DriftInSync},
+		{"different", "abc123def", "999888777aa", DriftDrifted},
+		{"too-short common prefix is not a match", "abc12", "abc12", DriftInSync}, // exact equal wins
+		{"short non-equal prefix under 7 drifts", "abc1234", "abc1299", DriftDrifted},
+		{"empty deployed is unknown", "", "abc123def", DriftUnknown},
+		{"empty tip is unknown", "abc123def", "", DriftUnknown},
+	}
+	for _, c := range cases {
+		if got := Classify(c.deployed, c.tip); got != c.want {
+			t.Errorf("%s: Classify(%q,%q) = %q, want %q", c.name, c.deployed, c.tip, got, c.want)
+		}
+	}
+}
+
+func TestParseRevision(t *testing.T) {
+	cases := map[string]string{
+		"abc123def\n":            "abc123def",
+		"  abc123def  ":          "abc123def",
+		"version: abc123def":     "abc123def", // trailing token wins over a label prefix
+		"":                       "",
+		"\n\n":                   "",
+		"deadbeefcafebabe1234\n": "deadbeefcafebabe1234",
+	}
+	for raw, want := range cases {
+		if got := ParseRevision(raw); got != want {
+			t.Errorf("ParseRevision(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestParseLsRemote(t *testing.T) {
+	raw := "abc123def4567890\trefs/heads/main\n"
+	if got := ParseLsRemote(raw); got != "abc123def4567890" {
+		t.Errorf("ParseLsRemote = %q", got)
+	}
+	if got := ParseLsRemote("\n  \n"); got != "" {
+		t.Errorf("blank ls-remote should yield empty, got %q", got)
+	}
+}
+
+func TestBranchDefaultsToMain(t *testing.T) {
+	if Branch(nil) != "main" {
+		t.Error("nil source should default to main")
+	}
+	if Branch(&registry.Source{}) != "main" {
+		t.Error("empty branch should default to main")
+	}
+	if Branch(&registry.Source{Branch: "release"}) != "release" {
+		t.Error("explicit branch should win")
+	}
+}
+
+func TestPlanRead_NoSource(t *testing.T) {
+	read, err := PlanRead(&registry.Service{Name: "web"})
+	if err != nil || read != nil {
+		t.Fatalf("service without source should plan nothing: read=%v err=%v", read, err)
+	}
+	read, err = PlanRead(&registry.Service{Name: "web", Source: &registry.Source{Repo: "x"}})
+	if err != nil || read != nil {
+		t.Fatalf("source without revision_from should plan nothing: read=%v err=%v", read, err)
+	}
+}
+
+func TestPlanRead_Kamal(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "web",
+		Host:    "acme-prod-web",
+		Connect: registry.ConnectTailscaleSSH,
+		Deploy:  &registry.Deploy{Method: "kamal", Path: "/srv/acme"},
+		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromKamal},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sh", "-c", "cd '/srv/acme' && kamal app version"}
+	if !reflect.DeepEqual(read.RemoteCmd, want) {
+		t.Errorf("RemoteCmd = %v, want %v", read.RemoteCmd, want)
+	}
+}
+
+func TestPlanRead_FileDefaultsToDeployPathREVISION(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "web",
+		Connect: registry.ConnectSSH,
+		Host:    "box",
+		Deploy:  &registry.Deploy{Method: "compose", Path: "/srv/app/"},
+		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromFile},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cat", "/srv/app/REVISION"}
+	if !reflect.DeepEqual(read.RemoteCmd, want) {
+		t.Errorf("RemoteCmd = %v, want %v", read.RemoteCmd, want)
+	}
+}
+
+func TestPlanRead_FileExplicitPath(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "web",
+		Connect: registry.ConnectSSH,
+		Host:    "box",
+		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromFile, RevisionPath: "/etc/app/rev"},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(read.RemoteCmd, []string{"cat", "/etc/app/rev"}) {
+		t.Errorf("RemoteCmd = %v", read.RemoteCmd)
+	}
+}
+
+func TestPlanRead_FileNeedsPathOrDeploy(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "web",
+		Connect: registry.ConnectSSH,
+		Host:    "box",
+		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromFile},
+	}
+	if _, err := PlanRead(svc); err == nil {
+		t.Fatal("file reader with no path and no deploy.path should error")
+	}
+}
+
+func TestPlanRead_ImageLabelDefaultsContainerToServiceName(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "web",
+		Connect: registry.ConnectSSH,
+		Host:    "box",
+		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromImageLabel},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last shell token is the container; default is the service name.
+	joined := read.RemoteCmd[len(read.RemoteCmd)-1]
+	if wantSuffix := "'web'"; joined[len(joined)-len(wantSuffix):] != wantSuffix {
+		t.Errorf("expected container 'web' in %q", joined)
+	}
+}
+
+func TestPlanRead_RenderAPI(t *testing.T) {
+	svc := &registry.Service{
+		Name:       "api",
+		Connect:    registry.ConnectProviderAPI,
+		ProviderID: "srv-abc",
+		Source:     &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromRenderAPI},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.RenderID != "srv-abc" || read.RemoteCmd != nil {
+		t.Errorf("render-api should set RenderID and no RemoteCmd: %+v", read)
+	}
+}
+
+func TestPlanRead_RenderAPIFallsBackToDeployService(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "api",
+		Connect: registry.ConnectProviderAPI,
+		Deploy:  &registry.Deploy{Method: "render", Service: "srv-xyz"},
+		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromRenderAPI},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.RenderID != "srv-xyz" {
+		t.Errorf("RenderID = %q, want srv-xyz", read.RenderID)
+	}
+}
