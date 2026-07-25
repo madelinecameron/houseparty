@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
+	"example.invalid/legacy/fabric/tailnet"
 	"houseparty/internal/providers"
 	"houseparty/internal/registry"
-	"houseparty/internal/tsnet"
 )
 
 // Severity ranks a finding.
@@ -59,7 +59,7 @@ type Report struct {
 // Inputs bundles the live state to reconcile against. Any field may be nil,
 // in which case the corresponding checks are skipped and noted as unchecked.
 type Inputs struct {
-	Status    *tsnet.Status
+	Status    *tailnet.Status
 	Resources []providers.Resource
 	// ProvidersSkipped are provider names whose creds were absent.
 	ProvidersSkipped []string
@@ -176,7 +176,7 @@ func reconcileService(rep *Report, env *registry.Env, svc *registry.Service, ref
 	}
 }
 
-func checkTags(rep *Report, ref string, svc *registry.Service, node *tsnet.Node) {
+func checkTags(rep *Report, ref string, svc *registry.Service, node *tailnet.Node) {
 	if len(svc.Tags) == 0 {
 		return
 	}

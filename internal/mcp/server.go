@@ -16,6 +16,7 @@ import (
 	"io"
 	"strings"
 
+	"example.invalid/legacy/fabric/tailnet"
 	"houseparty/internal/config"
 	"houseparty/internal/connect"
 	"houseparty/internal/deploy"
@@ -23,7 +24,6 @@ import (
 	"houseparty/internal/reconcile"
 	"houseparty/internal/registry"
 	"houseparty/internal/secrets"
-	"houseparty/internal/tsnet"
 )
 
 const protocolVersion = "2024-11-05"
@@ -223,8 +223,8 @@ func (s *Server) toolStatus(raw json.RawMessage) (string, error) {
 	}
 
 	in := reconcile.Inputs{}
-	if tsnet.Available() {
-		if st, err := tsnet.Fetch(); err == nil {
+	if tailnet.Available() {
+		if st, err := tailnet.Fetch(); err == nil {
 			in.Status = st
 		} else {
 			in.TailscaleSkipped = err.Error()
