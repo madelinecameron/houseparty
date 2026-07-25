@@ -110,6 +110,7 @@ This keeps the registry safe to commit and safe to hand an agent.
 | `init <p> <e>` | scaffold + optionally provision the idealized stack |
 | `tags [p] [e]` | derive per-host Tailscale tags + an ACL snippet |
 | `validate` | parse+validate every manifest (use in CI) |
+| `fabric [--file] [--write]` | discover the shared fabric.yaml and self-configure from it |
 | `config [init]` | show/scaffold configuration |
 | `mcp` | run the MCP server for agents |
 
