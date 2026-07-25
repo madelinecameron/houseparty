@@ -39,6 +39,12 @@ type Result struct {
 	RepoTip  string `json:"repo_tip,omitempty"` // branch tip SHA (short), "" if unread
 	Drift    Drift  `json:"drift"`
 	Note     string `json:"note,omitempty"` // error or extra context (e.g. why unknown)
+
+	// WIP is the Tier 2 enrichment from poppy: at-risk source work for this
+	// service's repository across the fleet. Nil when poppy was not consulted or
+	// has no checkout of the repo; the concrete type is poppybridge.WIP, kept as
+	// any so this package stays free of the bridge dependency.
+	WIP any `json:"wip,omitempty"`
 }
 
 // Short abbreviates a full SHA to 12 chars for display, leaving short SHAs and

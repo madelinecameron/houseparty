@@ -5,8 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
+
+	"example.invalid/legacy/fabric/repoid"
 
 	"houseparty/internal/connect"
+	"houseparty/internal/poppybridge"
 	"houseparty/internal/provenance"
 	"houseparty/internal/providers"
 	"houseparty/internal/registry"
@@ -36,8 +40,11 @@ touching anything.
   houseparty provenance acme prod --dry-run
   houseparty provenance acme prod --json
 
-Tier 1: in-sync vs drifted plus both SHAs. Exact ahead/behind and at-risk
-uncommitted work arrive with the poppy bridge (Tier 2).`,
+When poppy is installed and configured, it also flags at-risk source — a repo
+whose uncommitted or unpushed work exists on exactly one machine — so you learn
+if what's deployed has newer source stranded off in one place (Tier 2). Pass
+--no-poppy to skip that; it is skipped automatically under --dry-run or when
+poppy is unavailable, degrading to Tier 1 (deployed-vs-tip only).`,
 	Run: runProvenance,
 }
 
@@ -51,6 +58,7 @@ func runProvenance(ctx *Context, args []string) error {
 	if popFlag(&args, "--json") {
 		ctx.JSON = true
 	}
+	noPoppy := popFlag(&args, "--no-poppy")
 
 	reg, err := ctx.Registry()
 	if err != nil {
@@ -77,13 +85,18 @@ func runProvenance(ctx *Context, args []string) error {
 		return fmt.Errorf("need <project> <env> [service]")
 	}
 
+	// Tier 2: consult poppy's fleet once for at-risk source work. One-directional
+	// and optional — degrade to Tier 1 (and say so) if poppy can't be read. Skip
+	// under --dry-run (which touches nothing) and --no-poppy.
+	fleet := ctx.loadFleet(noPoppy)
+
 	var results []provenance.Result
 	for _, env := range envs {
 		for _, svc := range env.Services {
 			if only != "" && svc.Name != only {
 				continue
 			}
-			results = append(results, ctx.provenanceOf(env, svc))
+			results = append(results, ctx.provenanceOf(env, svc, fleet))
 		}
 	}
 
@@ -94,14 +107,37 @@ func runProvenance(ctx *Context, args []string) error {
 	return nil
 }
 
+// loadFleet reads poppy's fleet state for the Tier 2 enrichment, or returns nil
+// (degrading to Tier 1) when poppy is unavailable, disabled, or under --dry-run.
+func (ctx *Context) loadFleet(noPoppy bool) *poppybridge.Fleet {
+	if noPoppy || ctx.DryRun || !poppybridge.Available() {
+		return nil
+	}
+	f, err := poppybridge.Load(5 * time.Second)
+	if err != nil {
+		fmt.Fprintln(ctx.Err, ui.Dim("poppy fleet unavailable — Tier 1 only ("+err.Error()+")"))
+		return nil
+	}
+	return f
+}
+
 // provenanceOf resolves one service's provenance, honoring --dry-run (which
 // reports how each revision would be read without executing).
-func (ctx *Context) provenanceOf(env *registry.Env, svc *registry.Service) provenance.Result {
+func (ctx *Context) provenanceOf(env *registry.Env, svc *registry.Service, fleet *poppybridge.Fleet) provenance.Result {
 	ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
 	res := provenance.Result{Ref: ref, Drift: provenance.DriftNoSource}
 	if svc.Source != nil {
 		res.Repo = svc.Source.Repo
 		res.Branch = provenance.Branch(svc.Source)
+	}
+
+	// Tier 2 enrichment is independent of the deployed-revision read: even a
+	// service that only documents its repo benefits from knowing its source is
+	// stranded. Correlate by the shared repoId poppy keys its state on.
+	if fleet != nil && res.Repo != "" {
+		if w := fleet.WIPFor(repoid.RepoID(res.Repo, "")); w != nil {
+			res.WIP = w
+		}
 	}
 
 	read, err := provenance.PlanRead(svc)
@@ -227,12 +263,40 @@ func printProvenance(ctx *Context, results []provenance.Result) {
 	}
 	t.Render(w)
 
-	// Notes (errors, dry-run read plans, no-source) printed below the table.
+	// Notes below the table: at-risk source work (Tier 2), then errors / dry-run
+	// read plans / no-source context.
 	for _, r := range results {
+		if line := wipLine(r); line != "" {
+			fmt.Fprintf(w, "%s  %s\n", ui.Bold(r.Ref), ui.Warn(line))
+		}
 		if r.Note != "" {
 			fmt.Fprintf(w, "%s  %s\n", ui.Dim(r.Ref), ui.Dim(r.Note))
 		}
 	}
+}
+
+// wipLine renders the Tier 2 at-risk-source summary for a result, or "" when
+// poppy was not consulted or found nothing stranded.
+func wipLine(r provenance.Result) string {
+	w, ok := r.WIP.(*poppybridge.WIP)
+	if !ok || w == nil || !w.AtRisk {
+		return ""
+	}
+	var parts []string
+	if w.DirtyFiles > 0 {
+		parts = append(parts, fmt.Sprintf("%d uncommitted", w.DirtyFiles))
+	}
+	if w.Unpushed > 0 {
+		parts = append(parts, fmt.Sprintf("%d unpushed", w.Unpushed))
+	}
+	if w.Stashes > 0 {
+		parts = append(parts, fmt.Sprintf("%d stashed", w.Stashes))
+	}
+	detail := strings.Join(parts, ", ")
+	if detail == "" {
+		detail = "at risk"
+	}
+	return fmt.Sprintf("source at risk: %s on %s", detail, strings.Join(w.Machines, ", "))
 }
 
 func driftLabel(d provenance.Drift) string {

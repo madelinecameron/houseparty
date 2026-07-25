@@ -110,7 +110,7 @@ This keeps the registry safe to commit and safe to hand an agent.
 | `run <p> <e> <svc> -- <cmd>` | run a one-off command on a box |
 | `status [p] [e]` | reconcile registry vs Tailscale + providers |
 | `cost [p] [e]` | estimate monthly spend by project; flag orphan resources (`--orphans`) |
-| `provenance <p> <e> [svc]` | compare the running revision against the repo tip (`--dry-run`) |
+| `provenance <p> <e> [svc]` | compare the running revision against the repo tip; flag at-risk source via poppy (`--dry-run`, `--no-poppy`) |
 | `register …` | add/update a service (flag-driven, agent-friendly) |
 | `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) |
 | `init <p> <e>` | scaffold + optionally provision the idealized stack |
