@@ -60,7 +60,7 @@ type Command struct {
 
 var commands = []*Command{
 	cmdFind, cmdJoin, cmdLs, cmdRun, cmdStatus, cmdRegister,
-	cmdDeploy, cmdInit, cmdTags, cmdValidate, cmdMCP, cmdConfig,
+	cmdDeploy, cmdInit, cmdTags, cmdValidate, cmdCost, cmdProvenance, cmdMCP, cmdConfig,
 }
 
 // Main is the entrypoint. It returns a process exit code.

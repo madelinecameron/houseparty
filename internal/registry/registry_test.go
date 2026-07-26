@@ -145,6 +145,47 @@ func TestValidateShellNeedsHost(t *testing.T) {
 	}
 }
 
+func TestValidateSourceUnknownRevisionFrom(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "h",
+		Source: &Source{Repo: "r", RevisionFrom: "made-up"},
+	}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected error for unknown revision_from")
+	}
+}
+
+func TestValidateSourceRenderAPINeedsID(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "api", Role: RoleApp, Connect: ConnectProviderAPI,
+		Source: &Source{Repo: "r", RevisionFrom: RevisionFromRenderAPI},
+	}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected error: render-api needs provider_id or deploy.service")
+	}
+}
+
+func TestValidateSourceShellReaderNeedsShell(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "db", Role: RolePostgres, Connect: ConnectProviderAPI, Host: "h",
+		Source: &Source{Repo: "r", RevisionFrom: RevisionFromKamal},
+	}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected error: kamal reader needs a shellable connect method")
+	}
+}
+
+func TestValidateSourceValid(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "h",
+		Deploy: &Deploy{Method: "kamal", Path: "/srv/app"},
+		Source: &Source{Repo: "git@github.com:example-org/app.git", Branch: "main", RevisionFrom: RevisionFromKamal},
+	}}}
+	if err := e.Validate(); err != nil {
+		t.Fatalf("valid source should pass: %v", err)
+	}
+}
+
 func TestDuplicateEnvDetected(t *testing.T) {
 	root := t.TempDir()
 	writeManifest(t, root, "a/prod.yaml", "project: dup\nenv: prod\nservices:\n  - {name: w, role: app, connect: ssh, host: h}\n")

@@ -1,0 +1,110 @@
+package poppybridge
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// A fleet document shaped like `poppy status --json`: two machines, one repo
+// correlated across both by repoId. laptop has uncommitted + unpushed work;
+// devbox has it clean.
+const fleetJSON = `{
+  "Machines": [
+    {
+      "Repos": [
+        {"repoId":"abc123","machine":"laptop","name":"acme",
+         "remotes":{"origin":"git@github.com:example-org/acme.git"},
+         "branches":[{"sha":"deadbeef","upstream":"origin/main","ahead":2}],
+         "dirty":{"staged":1,"unstaged":1,"untracked":0,"unmerged":0},
+         "stashes":1},
+        {"repoId":"other","machine":"laptop","name":"unrelated",
+         "remotes":{"origin":"git@github.com:example-org/unrelated.git"},
+         "dirty":{"staged":0,"unstaged":0,"untracked":0,"unmerged":0}}
+      ]
+    },
+    {
+      "Repos": [
+        {"repoId":"abc123","machine":"devbox","name":"acme",
+         "remotes":{"origin":"git@github.com:example-org/acme.git"},
+         "branches":[{"sha":"deadbeef","upstream":"origin/main","ahead":0}],
+         "dirty":{"staged":0,"unstaged":0,"untracked":0,"unmerged":0}}
+      ]
+    }
+  ]
+}`
+
+func parseFleet(t *testing.T) *Fleet {
+	t.Helper()
+	var f Fleet
+	if err := json.Unmarshal([]byte(fleetJSON), &f); err != nil {
+		t.Fatal(err)
+	}
+	return &f
+}
+
+func TestWIPForAggregatesAcrossMachines(t *testing.T) {
+	w := parseFleet(t).WIPFor("abc123")
+	if w == nil || !w.AtRisk {
+		t.Fatalf("expected at-risk WIP, got %+v", w)
+	}
+	if w.DirtyFiles != 2 {
+		t.Errorf("dirty files = %d, want 2", w.DirtyFiles)
+	}
+	if w.Unpushed != 1 {
+		t.Errorf("unpushed = %d, want 1", w.Unpushed)
+	}
+	if w.Stashes != 1 {
+		t.Errorf("stashes = %d, want 1", w.Stashes)
+	}
+	// Only the machine actually carrying at-risk work is listed (laptop, not the
+	// clean devbox checkout).
+	if len(w.Machines) != 1 || w.Machines[0] != "laptop" {
+		t.Errorf("machines = %v, want [laptop]", w.Machines)
+	}
+}
+
+func TestWIPForUnknownRepoReturnsNil(t *testing.T) {
+	if w := parseFleet(t).WIPFor("nope"); w != nil {
+		t.Errorf("expected nil for a repo poppy has never seen, got %+v", w)
+	}
+}
+
+func TestWIPForCleanRepoNotAtRisk(t *testing.T) {
+	// A repo present but clean everywhere is seen (non-nil) but not at risk.
+	const clean = `{"Machines":[{"Repos":[
+	  {"repoId":"clean","machine":"devbox","remotes":{"origin":"x"},
+	   "branches":[{"sha":"a","upstream":"origin/main","ahead":0}],
+	   "dirty":{"staged":0,"unstaged":0,"untracked":0,"unmerged":0}}]}]}`
+	var f Fleet
+	if err := json.Unmarshal([]byte(clean), &f); err != nil {
+		t.Fatal(err)
+	}
+	w := f.WIPFor("clean")
+	if w == nil {
+		t.Fatal("a seen repo should return a non-nil WIP")
+	}
+	if w.AtRisk {
+		t.Errorf("a clean repo must not be at risk: %+v", w)
+	}
+}
+
+func TestLocalOnlyRepoIsAtRisk(t *testing.T) {
+	// No remotes and a committed head => local-only, stranded on one machine.
+	const localOnly = `{"Machines":[{"Repos":[
+	  {"repoId":"lo","machine":"laptop","remotes":{},
+	   "branches":[{"sha":"a"}],
+	   "dirty":{"staged":0,"unstaged":0,"untracked":0,"unmerged":0},
+	   "head":{"unborn":false}}]}]}`
+	var f Fleet
+	if err := json.Unmarshal([]byte(localOnly), &f); err != nil {
+		t.Fatal(err)
+	}
+	w := f.WIPFor("lo")
+	if w == nil || !w.AtRisk {
+		t.Fatalf("a remoteless repo with commits is at risk, got %+v", w)
+	}
+	// Local-only is not an unpushed-branch count (that needs a remote).
+	if w.Unpushed != 0 {
+		t.Errorf("local-only should not count unpushed branches, got %d", w.Unpushed)
+	}
+}

@@ -19,6 +19,7 @@ func (v Vultr) List() ([]Resource, error) {
 			Status   string `json:"status"`
 			Region   string `json:"region"`
 			MainIP   string `json:"main_ip"`
+			Plan     string `json:"plan"`
 		} `json:"instances"`
 	}
 	err := getJSON("https://api.vultr.com/v2/instances?per_page=100",
@@ -40,6 +41,7 @@ func (v Vultr) List() ([]Resource, error) {
 			Status:   in.Status,
 			Region:   in.Region,
 			IPv4:     in.MainIP,
+			Size:     in.Plan,
 		})
 	}
 	return out, nil

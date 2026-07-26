@@ -56,6 +56,16 @@ func toolDefs() []map[string]any {
 			"description": "Return the deploy command(s) for a service or an entire env, without executing. Omit service to plan every deployable service.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
+		{
+			"name":        "houseparty_cost",
+			"description": "Estimate monthly spend by correlating the registry against live provider inventory, and flag orphans (billable resources in no manifest). Read-only. Estimates use provider-stated prices or an embedded price book; unpriced resources are listed, never counted as zero. Omit args for the whole registry.",
+			"inputSchema": obj(props{"project": str, "env": str}, nil),
+		},
+		{
+			"name":        "houseparty_provenance",
+			"description": "Return the provenance plan for a service or env: its source repo/branch and how the running revision would be read (kamal/render-api/file/image-label). Conservative — like join/deploy it returns the plan, NOT an executed comparison, and never shells into a box. Run `houseparty provenance` to read the deployed revision and see drift. Omit service to plan every service with a source.",
+			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
+		},
 	}
 }
 
