@@ -20,6 +20,10 @@ type Config struct {
 	Tailnet string `yaml:"tailnet,omitempty"`
 	// StackDir holds override stack templates; empty falls back to ./stacks.
 	StackDir string `yaml:"stack_dir,omitempty"`
+	// FabricPath is the fabric.yaml holding tailnet-level facts and the
+	// toolchain contract. Empty resolves to a default alongside the registry
+	// or in ~/.houseparty.
+	FabricPath string `yaml:"fabric_path,omitempty"`
 	// DefaultSSHUser is used when a service does not specify one.
 	DefaultSSHUser string `yaml:"default_ssh_user,omitempty"`
 	// Providers holds where to read each provider's credentials from. Values are
@@ -82,6 +86,9 @@ func Load(registryFlag string) (*Config, error) {
 	}
 	if v := os.Getenv("HOUSEPARTY_TAILNET"); v != "" {
 		cfg.Tailnet = v
+	}
+	if v := os.Getenv("HOUSEPARTY_FABRIC"); v != "" {
+		cfg.FabricPath = v
 	}
 	if registryFlag != "" {
 		cfg.RegistryPath = registryFlag

@@ -29,7 +29,67 @@ type Fleet struct {
 }
 
 type machine struct {
-	Repos []repo `json:"Repos"`
+	// Name identifies the machine. poppy names each repo with its host; the
+	// machine object may also carry its own name/hostname. We accept any of
+	// these and fall back to the repos' machine field (see machineName).
+	Name     string   `json:"name"`
+	Hostname string   `json:"hostname"`
+	Repos    []repo   `json:"Repos"`
+	Daemons  []Daemon `json:"daemons"`
+}
+
+// Daemon is one fleet tool poppy reports as installed on a machine, from the
+// capability block of its per-machine manifest. Absent until poppy publishes
+// it — callers treat an empty Daemons list as "unknown", not "none installed".
+type Daemon struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Role    string `json:"role,omitempty"`
+}
+
+// MachineTools is a machine's reported toolchain: its name and the daemons it
+// publishes. Installed is nil (not empty) when poppy reported no capability
+// data for that machine, so the reconciler can distinguish "nothing installed"
+// from "poppy can't tell us".
+type MachineTools struct {
+	Machine   string
+	Installed []Daemon
+	Reported  bool // whether poppy published a daemon list at all
+}
+
+// machineName derives a stable name for the machine: its own name/hostname if
+// set, else the machine field shared by its repos.
+func (m machine) name() string {
+	if m.Name != "" {
+		return m.Name
+	}
+	if m.Hostname != "" {
+		return m.Hostname
+	}
+	for _, r := range m.Repos {
+		if r.Machine != "" {
+			return r.Machine
+		}
+	}
+	return ""
+}
+
+// Installed returns each machine's reported toolchain. It is the actual-state
+// half of fleet convergence, diffed against the fabric toolchain contract.
+func (f *Fleet) Installed() []MachineTools {
+	out := make([]MachineTools, 0, len(f.Machines))
+	for _, m := range f.Machines {
+		name := m.name()
+		if name == "" {
+			continue
+		}
+		out = append(out, MachineTools{
+			Machine:   name,
+			Installed: m.Daemons,
+			Reported:  m.Daemons != nil,
+		})
+	}
+	return out
 }
 
 // repo mirrors the fields of poppy's per-repository state document that bear on

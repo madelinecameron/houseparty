@@ -66,6 +66,11 @@ func toolDefs() []map[string]any {
 			"description": "Return the provenance plan for a service or env: its source repo/branch and how the running revision would be read (kamal/render-api/file/image-label). Conservative — like join/deploy it returns the plan, NOT an executed comparison, and never shells into a box. Run `houseparty provenance` to read the deployed revision and see drift. Omit service to plan every service with a source.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
+		{
+			"name":        "houseparty_fleet",
+			"description": "Reconcile the fabric toolchain contract (which tools/versions every machine should carry) against what each machine reports installed via poppy. Read-only. Reports per-machine drift: behind, missing, ahead, or unmanaged tools. Requires a fabric.yaml; the installed side needs poppy on PATH. Takes no arguments.",
+			"inputSchema": obj(props{}, nil),
+		},
 	}
 }
 

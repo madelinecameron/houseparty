@@ -1,0 +1,84 @@
+package fabric
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const sample = `
+tailnet: tailnet.example.net
+closet:
+  host: devbox
+  tag: tag:distribution
+toolchain:
+  tools:
+    - name: poppy
+      version: v1.4.2
+      role: agent
+    - name: houseparty
+      version: v0.9.0
+    - name: dashboard
+      version: v0.3.1
+      where: [tag:distribution]
+`
+
+func writeTemp(t *testing.T, name, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoad(t *testing.T) {
+	f, err := Load(writeTemp(t, "fabric.yaml", sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Tailnet != "tailnet.example.net" {
+		t.Errorf("tailnet = %q", f.Tailnet)
+	}
+	if f.Closet.Host != "devbox" || f.Closet.Tag != "tag:distribution" {
+		t.Errorf("closet = %+v", f.Closet)
+	}
+	if f.Toolchain.Channel != "stable" {
+		t.Errorf("channel default = %q, want stable", f.Toolchain.Channel)
+	}
+	if len(f.Toolchain.Tools) != 3 {
+		t.Fatalf("tools = %d, want 3", len(f.Toolchain.Tools))
+	}
+	c := f.Toolchain.Tools[2]
+	if c.Name != "dashboard" || len(c.Where) != 1 || c.Where[0] != "tag:distribution" {
+		t.Errorf("dashboard tool = %+v", c)
+	}
+}
+
+func TestLoadMissingIsTyped(t *testing.T) {
+	_, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
+	if !IsNotFound(err) {
+		t.Fatalf("err = %v, want NotFoundError", err)
+	}
+}
+
+func TestDefaultPathPrefersRegistryAdjacent(t *testing.T) {
+	reg := t.TempDir()
+	adj := filepath.Join(filepath.Dir(reg), "fabric.yaml")
+	if err := os.WriteFile(adj, []byte("tailnet: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(adj)
+	if got := DefaultPath(reg, "/cfg"); got != adj {
+		t.Errorf("DefaultPath = %q, want %q", got, adj)
+	}
+}
+
+func TestDefaultPathFallsBackToConfigDir(t *testing.T) {
+	reg := t.TempDir() // no adjacent or inner fabric.yaml
+	want := filepath.Join("/cfg", "fabric.yaml")
+	if got := DefaultPath(reg, "/cfg"); got != want {
+		t.Errorf("DefaultPath = %q, want %q", got, want)
+	}
+}

@@ -16,10 +16,15 @@ import (
 	"io"
 	"strings"
 
+	"time"
+
 	"houseparty/internal/config"
 	"houseparty/internal/connect"
 	"houseparty/internal/cost"
 	"houseparty/internal/deploy"
+	"houseparty/internal/fabric"
+	"houseparty/internal/fleet"
+	"houseparty/internal/poppybridge"
 	"houseparty/internal/provenance"
 	"houseparty/internal/providers"
 	"houseparty/internal/reconcile"
@@ -139,6 +144,8 @@ func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) 
 		return s.toolCost(rawArgs)
 	case "houseparty_provenance":
 		return s.toolProvenance(rawArgs)
+	case "houseparty_fleet":
+		return s.toolFleet(rawArgs)
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
@@ -330,6 +337,56 @@ func (s *Server) toolProvenance(raw json.RawMessage) (string, error) {
 		plans = append(plans, entry)
 	}
 	return jsonString(plans)
+}
+
+func (s *Server) toolFleet(_ json.RawMessage) (string, error) {
+	path := s.Cfg.FabricPath
+	if path == "" {
+		path = fabric.DefaultPath(s.Cfg.RegistryPath, config.ConfigDir())
+	}
+	fab, err := fabric.Load(path)
+	if err != nil {
+		return "", err
+	}
+	if len(fab.Toolchain.Tools) == 0 {
+		return "", fmt.Errorf("%s has no toolchain.tools", fab.SourcePath())
+	}
+
+	var machines []poppybridge.MachineTools
+	note := ""
+	if poppybridge.Available() {
+		if f, err := poppybridge.Load(5 * time.Second); err == nil {
+			machines = f.Installed()
+		} else {
+			note = "poppy status --json failed: " + err.Error()
+		}
+	} else {
+		note = "poppy not on PATH — installed versions unknown"
+	}
+
+	var tagsOf func(string) []string
+	if tsnet.Available() {
+		if st, err := tsnet.Fetch(); err == nil {
+			tagsOf = func(m string) []string {
+				if n := st.Lookup(m); n != nil {
+					return n.Tags
+				}
+				return nil
+			}
+		}
+	}
+
+	rep := fleet.Reconcile(fab.Toolchain, machines, tagsOf)
+	out := map[string]any{
+		"channel":   fab.Toolchain.Channel,
+		"converged": rep.Converged(),
+		"machines":  rep.Rows,
+		"contract":  rep.Contract,
+	}
+	if note != "" {
+		out["note"] = note
+	}
+	return jsonString(out)
 }
 
 func (s *Server) toolJoinCommand(raw json.RawMessage) (string, error) {

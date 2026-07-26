@@ -108,3 +108,37 @@ func TestLocalOnlyRepoIsAtRisk(t *testing.T) {
 		t.Errorf("local-only should not count unpushed branches, got %d", w.Unpushed)
 	}
 }
+
+func TestInstalledParsesDaemonsAndName(t *testing.T) {
+	const doc = `{"Machines":[
+	  {"name":"devbox","daemons":[
+	     {"name":"poppy","version":"v1.4.2","role":"agent"},
+	     {"name":"houseparty","version":"v0.9.0"}],
+	   "Repos":[{"repoId":"x","machine":"devbox"}]},
+	  {"Repos":[{"repoId":"y","machine":"laptop"}]}
+	]}`
+	var f Fleet
+	if err := json.Unmarshal([]byte(doc), &f); err != nil {
+		t.Fatal(err)
+	}
+	got := f.Installed()
+	if len(got) != 2 {
+		t.Fatalf("machines = %d, want 2", len(got))
+	}
+	// devbox published daemons.
+	dev := got[0]
+	if dev.Machine != "devbox" || !dev.Reported || len(dev.Installed) != 2 {
+		t.Fatalf("devbox = %+v", dev)
+	}
+	if dev.Installed[0].Name != "poppy" || dev.Installed[0].Version != "v1.4.2" {
+		t.Errorf("devbox daemon[0] = %+v", dev.Installed[0])
+	}
+	// laptop has no daemon block: name derived from repos, Reported=false.
+	lap := got[1]
+	if lap.Machine != "laptop" {
+		t.Errorf("laptop name = %q (should fall back to repo machine field)", lap.Machine)
+	}
+	if lap.Reported {
+		t.Error("laptop reported no daemons; Reported must be false")
+	}
+}

@@ -111,6 +111,7 @@ This keeps the registry safe to commit and safe to hand an agent.
 | `status [p] [e]` | reconcile registry vs Tailscale + providers |
 | `cost [p] [e]` | estimate monthly spend by project; flag orphan resources (`--orphans`) |
 | `provenance <p> <e> [svc]` | compare the running revision against the repo tip; flag at-risk source via poppy (`--dry-run`, `--no-poppy`) |
+| `fleet` | reconcile the fabric toolchain contract against what machines report installed via poppy; flag per-machine drift (`--json`). |
 | `register …` | add/update a service (flag-driven, agent-friendly) |
 | `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) |
 | `init <p> <e>` | scaffold + optionally provision the idealized stack |
