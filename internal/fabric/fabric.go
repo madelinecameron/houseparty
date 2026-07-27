@@ -52,6 +52,10 @@ type Tool struct {
 	Version string `yaml:"version" json:"version"`
 	// Role is free-form metadata (e.g. "agent" for daemons that get a timer).
 	Role string `yaml:"role,omitempty" json:"role,omitempty"`
+	// Build is the main-package path the distribution server compiles (e.g.
+	// "./cmd/poppy"). Empty lets the publisher auto-detect ./cmd/<name> or the
+	// module root. Unused by `houseparty fleet`.
+	Build string `yaml:"build,omitempty" json:"build,omitempty"`
 	// Where scopes the tool to machines carrying any of these Tailscale tags.
 	// Empty means every machine is expected to have it.
 	Where []string `yaml:"where,omitempty" json:"where,omitempty"`

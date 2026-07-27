@@ -68,6 +68,21 @@ func TestLoadAndProjects(t *testing.T) {
 	}
 }
 
+func TestLoadSkipsFabricYAML(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, "globex/prod.yaml", globexProd)
+	// fabric.yaml lives at the registry root by design; its tailnet/closet/
+	// toolchain fields must not be parsed as a service manifest.
+	writeManifest(t, root, "fabric.yaml", "tailnet: t.ts.net\ncloset:\n  host: c\ntoolchain: {}\n")
+	reg, err := Load(root)
+	if err != nil {
+		t.Fatalf("load with fabric.yaml present: %v", err)
+	}
+	if len(reg.Envs) != 1 {
+		t.Fatalf("want 1 env (fabric.yaml skipped), got %d", len(reg.Envs))
+	}
+}
+
 func TestResolveExactPrefixSubsequence(t *testing.T) {
 	reg := loadTemp(t)
 	cases := []struct {

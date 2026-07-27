@@ -46,7 +46,13 @@ func Load(root string) (*Registry, error) {
 		if ext != ".yaml" && ext != ".yml" {
 			return nil
 		}
-		if base := filepath.Base(path); strings.HasPrefix(base, ".") {
+		base := filepath.Base(path)
+		if strings.HasPrefix(base, ".") {
+			return nil
+		}
+		// fabric.yaml is a reserved control-plane file (the toolchain contract),
+		// not a service manifest; it lives at the registry root by design.
+		if base == "fabric.yaml" {
 			return nil
 		}
 		env, err := loadFile(path)
