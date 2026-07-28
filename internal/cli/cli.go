@@ -90,7 +90,18 @@ func Main(args []string) int {
 		fmt.Println("houseparty", Version)
 		return 0
 	}
-	if len(rest) == 0 || *help {
+	if *help {
+		// `houseparty <cmd> --help` shows that command's help; bare --help, usage.
+		if len(rest) > 0 {
+			if c := lookup(rest[0]); c != nil && rest[0] != "help" {
+				printCommandHelp(os.Stdout, c)
+				return 0
+			}
+		}
+		printUsage(os.Stdout)
+		return 0
+	}
+	if len(rest) == 0 {
 		printUsage(os.Stdout)
 		return 0
 	}
@@ -130,12 +141,6 @@ func Main(args []string) int {
 		Resolver: secrets.Default(),
 	}
 
-	// Per-command help.
-	if len(subArgs) == 1 && (subArgs[0] == "-h" || subArgs[0] == "--help") {
-		printCommandHelp(os.Stdout, cmd)
-		return 0
-	}
-
 	if err := cmd.Run(ctx, subArgs); err != nil {
 		ui.Errorf("%v", err)
 		return 1
@@ -143,29 +148,49 @@ func Main(args []string) int {
 	return 0
 }
 
-// splitArgs separates leading global flags from the subcommand and its args.
-// Everything up to the first non-flag token is global.
+// globalBoolFlags are the value-less global flags, recognized in either
+// position. --registry (which takes a value) is handled separately.
+var globalBoolFlags = map[string]bool{
+	"-json": true, "--json": true,
+	"-no-color": true, "--no-color": true,
+	"-dry-run": true, "--dry-run": true,
+	"-version": true, "--version": true,
+	"-help": true, "--help": true, "-h": true,
+}
+
+// splitArgs separates global flags from the subcommand and its positional args.
+// A global flag is recognized in either position — before OR after the
+// subcommand — so both `houseparty --json ls` and the documented
+// `houseparty ls --json` work. Only known global flags are reclassified; every
+// other token (positional args, a "--" terminator and everything after it,
+// unknown flags) is preserved in order for the subcommand, so `run`'s own
+// "--" passthrough is untouched.
 func splitArgs(args []string) (global, rest []string) {
-	i := 0
-	for i < len(args) {
+	terminated := false // once we see "--", the rest is the subcommand's verbatim
+	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "--" {
-			i++
-			break
+		if terminated {
+			rest = append(rest, a)
+			continue
 		}
-		if strings.HasPrefix(a, "-") {
+		switch {
+		case a == "--":
+			terminated = true
+			rest = append(rest, a)
+		case a == "-registry" || a == "--registry":
 			global = append(global, a)
-			// --registry takes a value as a separate token.
-			if (a == "-registry" || a == "--registry") && i+1 < len(args) {
+			if i+1 < len(args) {
 				i++
 				global = append(global, args[i])
 			}
-			i++
-			continue
+		case strings.HasPrefix(a, "-registry=") || strings.HasPrefix(a, "--registry="):
+			global = append(global, a)
+		case globalBoolFlags[a]:
+			global = append(global, a)
+		default:
+			rest = append(rest, a)
 		}
-		break
 	}
-	rest = args[i:]
 	return global, rest
 }
 
