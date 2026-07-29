@@ -194,6 +194,17 @@ func serviceFromResource(r providers.Resource, service string) *registry.Service
 	switch {
 	case r.Provider == "render":
 		svc.Connect = registry.ConnectRenderSSH
+		// Render exposes both the connected git repo and the deployed commit via
+		// its API — so provenance can read the running revision AND compare it to
+		// the repo tip out of the box. Only git-linked services carry a repo;
+		// managed Postgres and image-only services don't, and get no source.
+		if r.Repo != "" && role != registry.RolePostgres && role != registry.RoleRedis {
+			svc.Source = &registry.Source{
+				Repo:         r.Repo,
+				Branch:       r.Branch,
+				RevisionFrom: registry.RevisionFromRenderAPI,
+			}
+		}
 	case role == registry.RolePostgres || role == registry.RoleRedis:
 		svc.Connect = registry.ConnectProviderAPI
 	default:

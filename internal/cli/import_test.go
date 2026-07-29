@@ -72,6 +72,38 @@ func TestServiceFromResourceProducesValidManifests(t *testing.T) {
 	}
 }
 
+// Render app/worker services get a source with revision_from=render-api so
+// provenance can read the deployed commit; managed render DBs do not.
+func TestServiceFromResourceSetsRenderSource(t *testing.T) {
+	web := serviceFromResource(providers.Resource{
+		Provider: "render", ID: "srv-1", Name: "globex-prod-api", Kind: "web",
+		Repo: "https://github.com/globex/api", Branch: "main",
+	}, "api")
+	if web.Source == nil || web.Source.RevisionFrom != registry.RevisionFromRenderAPI || web.Source.Repo != "https://github.com/globex/api" {
+		t.Errorf("render app source = %+v, want repo + revision_from=render-api", web.Source)
+	}
+	// The generated source must be a valid manifest (repo present for revision_from).
+	env := &registry.Env{Project: "globex", Env: "prod", Services: []*registry.Service{web}}
+	if err := env.Validate(); err != nil {
+		t.Errorf("render app with source invalid: %v", err)
+	}
+
+	// A git-linked render service with no repo reported gets no source (would be
+	// invalid), and managed DBs never get one.
+	noRepo := serviceFromResource(providers.Resource{Provider: "render", ID: "srv-x", Name: "globex-prod-api", Kind: "web"}, "api")
+	if noRepo.Source != nil {
+		t.Errorf("render service without repo should have no source, got %+v", noRepo.Source)
+	}
+	db := serviceFromResource(providers.Resource{Provider: "render", ID: "srv-2", Name: "acme-prod-db", Kind: "postgres", Repo: "x"}, "db")
+	if db.Source != nil {
+		t.Errorf("render postgres should have no source, got %+v", db.Source)
+	}
+	hz := serviceFromResource(providers.Resource{Provider: "hetzner", ID: "9", Name: "acme-prod-web", Kind: "server", IPv4: "203.0.113.41"}, "web")
+	if hz.Source != nil {
+		t.Errorf("hetzner source should be nil (no api revision reader), got %+v", hz.Source)
+	}
+}
+
 // A render service carries no host from the provider; render-ssh must still
 // validate (render is exempt from the host requirement).
 func TestServiceFromResourceRenderNoHost(t *testing.T) {

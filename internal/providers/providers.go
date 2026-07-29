@@ -21,6 +21,12 @@ type Resource struct {
 	Region   string
 	IPv4     string
 
+	// Repo and Branch are the connected git source, when the provider exposes it
+	// (Render does). Empty for providers/resources with no git link. Lets `import`
+	// write a service source so `provenance` can read the deployed revision.
+	Repo   string
+	Branch string
+
 	// Size is the provider size/plan slug (hetzner "cx22", vultr "vc2-1c-1gb",
 	// render "starter"). Used to price a resource from the cost book.
 	Size string

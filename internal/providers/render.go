@@ -22,6 +22,8 @@ func (r Render) List() ([]Resource, error) {
 			Type           string `json:"type"`
 			Region         string `json:"region"`
 			Suspended      string `json:"suspended"`
+			Repo           string `json:"repo"`
+			Branch         string `json:"branch"`
 			ServiceDetails struct {
 				Plan string `json:"plan"`
 			} `json:"serviceDetails"`
@@ -43,6 +45,8 @@ func (r Render) List() ([]Resource, error) {
 			Status:   status,
 			Region:   s.Service.Region,
 			Size:     s.Service.ServiceDetails.Plan,
+			Repo:     s.Service.Repo,
+			Branch:   s.Service.Branch,
 		})
 	}
 
