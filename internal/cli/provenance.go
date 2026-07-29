@@ -19,7 +19,7 @@ import (
 
 var cmdProvenance = &Command{
 	Name:  "provenance",
-	Args:  "<project> <env> [service]",
+	Args:  "[project] [env] [service]",
 	Short: "Compare the revision running in prod against the repo's latest commit",
 	Long: `Read the revision a service is actually running and compare it to the tip of
 its source branch: in-sync, or drifted. Services declare where their code comes
@@ -35,10 +35,11 @@ image-label read the box; render-api queries Render); the repo tip comes from
 'git ls-remote'. Use --dry-run to print how each revision would be read without
 touching anything.
 
+  houseparty provenance                 # every service in the registry
   houseparty provenance acme prod
   houseparty provenance acme prod web
   houseparty provenance acme prod --dry-run
-  houseparty provenance acme prod --json
+  houseparty provenance --json
 
 When poppy is installed and configured, it also flags at-risk source — a repo
 whose uncommitted or unpushed work exists on exactly one machine — so you learn
@@ -82,7 +83,9 @@ func runProvenance(ctx *Context, args []string) error {
 		}
 		envs = []*registry.Env{m.Env}
 	default:
-		return fmt.Errorf("need <project> <env> [service]")
+		// No project/env: report the whole registry. Lets a caller (e.g. the
+		// dashboard board) read every service's provenance in one invocation.
+		envs = reg.Envs
 	}
 
 	// Tier 2: consult poppy's fleet once for at-risk source work. One-directional
