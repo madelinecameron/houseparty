@@ -63,7 +63,7 @@ func toolDefs() []map[string]any {
 		},
 		{
 			"name":        "houseparty_provenance",
-			"description": "Return the provenance plan for a service or env: its source repo/branch and how the running revision would be read (kamal/render-api/file/image-label). Conservative — like join/deploy it returns the plan, NOT an executed comparison, and never shells into a box. Run `houseparty provenance` to read the deployed revision and see drift. Omit service to plan every service with a source.",
+			"description": "Return the provenance plan for a service or env: its source repo/branch and how the running revision would be read (image-label/render-api/file). Conservative — like join/deploy it returns the plan, NOT an executed comparison, and never shells into a box. Run `houseparty provenance` to read the deployed revision and see drift. Omit service to plan every service with a source.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
 		{

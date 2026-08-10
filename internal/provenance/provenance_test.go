@@ -79,21 +79,16 @@ func TestPlanRead_NoSource(t *testing.T) {
 	}
 }
 
-func TestPlanRead_Kamal(t *testing.T) {
+func TestPlanRead_UnknownMethod(t *testing.T) {
 	svc := &registry.Service{
 		Name:    "web",
 		Host:    "acme-prod-web",
 		Connect: registry.ConnectTailscaleSSH,
-		Deploy:  &registry.Deploy{Method: "kamal", Path: "/srv/acme"},
-		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromKamal},
+		Deploy:  &registry.Deploy{Method: "compose", Path: "/srv/acme"},
+		Source:  &registry.Source{Repo: "r", RevisionFrom: "kamal"},
 	}
-	read, err := PlanRead(svc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"sh", "-c", "cd '/srv/acme' && kamal app version"}
-	if !reflect.DeepEqual(read.RemoteCmd, want) {
-		t.Errorf("RemoteCmd = %v, want %v", read.RemoteCmd, want)
+	if _, err := PlanRead(svc); err == nil {
+		t.Fatal("kamal was removed; it should no longer plan a revision read")
 	}
 }
 

@@ -28,12 +28,12 @@ from and how to read the running revision via a 'source' block:
   source:
     repo: git@github.com:example-org/acme.git
     branch: main
-    revision_from: kamal        # kamal | render-api | file | image-label
+    revision_from: image-label  # image-label | render-api | file
 
-The running revision is read over the service's own connect method (kamal/file/
-image-label read the box; render-api queries Render); the repo tip comes from
-'git ls-remote'. Use --dry-run to print how each revision would be read without
-touching anything.
+The running revision is read over the service's own connect method (image-label
+inspects the running container, file reads a REVISION file, both on the box;
+render-api queries Render); the repo tip comes from 'git ls-remote'. Use
+--dry-run to print how each revision would be read without touching anything.
 
   houseparty provenance                 # every service in the registry
   houseparty provenance acme prod

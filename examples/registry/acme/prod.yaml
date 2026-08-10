@@ -12,8 +12,9 @@ services:
     provider_id: "e8f2a1b0-1234-5678-9abc-def012345678"
     tags: ["tag:acme", "tag:prod", "tag:web"]
     deploy:
-      method: kamal
+      method: compose
       path: /srv/acme
+      service: app
     health:
       http: http://acme-prod-api/healthz
 

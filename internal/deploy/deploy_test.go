@@ -7,14 +7,10 @@ import (
 	"houseparty/internal/registry"
 )
 
-func TestKamalPlan(t *testing.T) {
+func TestKamalIsGone(t *testing.T) {
 	svc := &registry.Service{Name: "web", Deploy: &registry.Deploy{Method: "kamal", Path: "/srv/app"}}
-	p, err := Build(svc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(p.Argv, " ") != "kamal deploy" || p.Dir != "/srv/app" {
-		t.Fatalf("plan = %v dir=%q", p.Argv, p.Dir)
+	if _, err := Build(svc); err == nil {
+		t.Fatal("kamal was removed; it should now be an unknown method")
 	}
 }
 
@@ -29,6 +25,25 @@ func TestComposePlanIsRemote(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(p.Argv, " "), "docker compose") {
 		t.Fatalf("argv = %v", p.Argv)
+	}
+	// No deploy.service means the whole compose file, not a named container.
+	if strings.Contains(strings.Join(p.Argv, " "), "up -d ") {
+		t.Fatalf("expected an untargeted up -d, got %v", p.Argv)
+	}
+}
+
+func TestComposePlanTargetsNamedService(t *testing.T) {
+	svc := &registry.Service{
+		Name: "db", Host: "box", Connect: registry.ConnectTailscaleSSH,
+		Deploy: &registry.Deploy{Method: "compose", Path: "/srv/app", Service: "db"},
+	}
+	p, err := Build(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(p.Argv, " ")
+	if !strings.Contains(got, "docker compose pull db") || !strings.Contains(got, "docker compose up -d db") {
+		t.Fatalf("argv should target only the db compose service: %v", p.Argv)
 	}
 }
 

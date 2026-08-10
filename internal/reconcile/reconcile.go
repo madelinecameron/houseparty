@@ -132,7 +132,11 @@ func Run(envs []*registry.Env, in Inputs) *Report {
 		if claimedProvIDs[res.Provider+"/"+res.ID] {
 			continue
 		}
-		rep.add(SevInfo, res.Name, fmt.Sprintf("%s resource %q (%s) is not in any manifest", res.Provider, res.Name, res.Kind))
+		desc := res.Kind
+		if res.Pool != "" {
+			desc = fmt.Sprintf("%s, pool %s", res.Kind, res.Pool)
+		}
+		rep.add(SevInfo, res.Name, fmt.Sprintf("%s resource %q (%s) is not in any manifest", res.Provider, res.Name, desc))
 	}
 
 	sort.SliceStable(rep.Findings, func(i, j int) bool {

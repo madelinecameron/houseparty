@@ -30,6 +30,11 @@ type Resource struct {
 	// Size is the provider size/plan slug (hetzner "cx22", vultr "vc2-1c-1gb",
 	// render "starter"). Used to price a resource from the cost book.
 	Size string
+	// Pool is the VKE node pool label a Kubernetes worker node belongs to. Vultr
+	// names cluster nodes "<pool>-<suffix>", so the raw Name carries no service
+	// meaning; Pool exposes the pool (e.g. "workers") the node was provisioned
+	// for. Empty for plain instances that are not managed cluster nodes.
+	Pool string
 	// MonthlyUSD is the monthly price the provider stated inline (Hetzner gives
 	// this per server type); 0 means unknown, so cost estimation falls back to
 	// the embedded price book keyed by Size.

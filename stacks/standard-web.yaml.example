@@ -9,37 +9,100 @@ base:
 
 # Services scaffolded into the generated manifest. Placeholders ${project} and
 # ${env} are substituted at render time.
+#
+# Everything on the box is compose-managed: each service names the compose
+# service it maps to, so `houseparty deploy <project> <env> web` pulls and
+# recreates just that container and leaves the database alone.
 services:
   - name: web
     role: app
     connect: tailscale-ssh
     tags: ["tag:${project}", "tag:${env}", "tag:web"]
     deploy:
-      method: kamal
+      method: compose
       path: /srv/${project}
+      service: app
   - name: cache
     role: redis
     connect: tailscale-ssh
     port: 6379
     tags: ["tag:${project}", "tag:${env}"]
+    deploy:
+      method: compose
+      path: /srv/${project}
+      service: cache
   - name: db
     role: postgres
     connect: tailscale-ssh
     port: 5432
     tags: ["tag:${project}", "tag:${env}"]
+    deploy:
+      method: compose
+      path: /srv/${project}
+      service: db
     backups:
       schedule: daily
       retention: 14d
 
+# The docker-compose file installed at /srv/${project}/docker-compose.yml, and a
+# first-class artifact: `houseparty init` writes it next to the bootstrap so it
+# can be reviewed and diffed before any box exists. Substitutions: ${project}
+# ${env} ${hostname}. Anything else in ${...} is left alone for compose itself to
+# interpolate from /srv/${project}/.env — that is how the Postgres password stays
+# out of the registry and out of this template.
+compose: |
+  services:
+    caddy:
+      image: caddy:2
+      restart: unless-stopped
+      ports: ["80:80", "443:443"]
+      volumes:
+        - caddy_data:/data
+        - ./Caddyfile:/etc/caddy/Caddyfile
+    app:
+      # Your app container. APP_IMAGE is set in .env on the box; until then the
+      # "app" profile keeps this service out of the model entirely, so a fresh
+      # box comes up with no image to run. `houseparty deploy <p> <e> web` names
+      # this service explicitly, which activates the profile on its own — db and
+      # cache carry no profile, so they stay available as dependencies.
+      image: ${APP_IMAGE:-}
+      profiles: ["app"]
+      restart: unless-stopped
+      environment:
+        DATABASE_URL: postgres://${project}:${POSTGRES_PASSWORD}@db:5432/${project}_${env}
+        REDIS_URL: redis://cache:6379
+        PORT: "3000"
+      depends_on: [db, cache]
+      expose: ["3000"]
+    db:
+      image: postgres:16
+      restart: unless-stopped
+      environment:
+        POSTGRES_USER: ${project}
+        POSTGRES_DB: ${project}_${env}
+        POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env next to this file}
+      volumes: ["pgdata:/var/lib/postgresql/data"]
+      ports: ["127.0.0.1:5432:5432"]
+    cache:
+      image: redis:7
+      restart: unless-stopped
+      command: ["redis-server", "--appendonly", "yes"]
+      volumes: ["redisdata:/data"]
+      ports: ["127.0.0.1:6379:6379"]
+  volumes:
+    caddy_data: {}
+    pgdata: {}
+    redisdata: {}
+
 # The cloud-init bootstrap. Substitutions: ${project} ${env} ${hostname}
-# ${tsauthkey} ${tstags}. Runs as root on first boot.
+# ${tsauthkey} ${tstags} ${compose}. Runs as root on first boot.
 bootstrap: |
   #!/usr/bin/env bash
   set -euo pipefail
 
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -y
-  apt-get install -y ca-certificates curl ufw
+  apt-get install -y ca-certificates curl ufw openssl
 
   # --- Docker (official convenience script) ---
   curl -fsSL https://get.docker.com | sh
@@ -65,35 +128,30 @@ bootstrap: |
   # --- App directory + Caddy/Postgres/Redis via compose ---
   install -d -m 0755 /srv/${project}
   cat > /srv/${project}/docker-compose.yml <<'COMPOSE'
-  services:
-    caddy:
-      image: caddy:2
-      restart: unless-stopped
-      ports: ["80:80", "443:443"]
-      volumes:
-        - caddy_data:/data
-        - ./Caddyfile:/etc/caddy/Caddyfile
-    db:
-      image: postgres:16
-      restart: unless-stopped
-      environment:
-        POSTGRES_USER: ${project}
-        POSTGRES_DB: ${project}_${env}
-      volumes: ["pgdata:/var/lib/postgresql/data"]
-      ports: ["127.0.0.1:5432:5432"]
-    cache:
-      image: redis:7
-      restart: unless-stopped
-      command: ["redis-server", "--appendonly", "yes"]
-      volumes: ["redisdata:/data"]
-      ports: ["127.0.0.1:6379:6379"]
-  volumes:
-    caddy_data: {}
-    pgdata: {}
-    redisdata: {}
+  ${compose}
   COMPOSE
 
-  echo ":80 {\n  respond \"${project}/${env} up\" 200\n}" > /srv/${project}/Caddyfile
+  cat > /srv/${project}/Caddyfile <<'CADDY'
+  :80 {
+    reverse_proxy app:3000
+    handle_errors {
+      respond "${project}/${env}: box is up, no app deployed yet" 503
+    }
+  }
+  CADDY
+
+  # Compose reads .env for anything the template left uninterpolated. Generated
+  # once, on the box, so the Postgres password exists nowhere else.
+  if [ ! -f /srv/${project}/.env ]; then
+    ( umask 077
+      printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+      printf '# Your app container image; then: houseparty deploy ${project} ${env} web\n'
+      printf 'APP_IMAGE=\n'
+    ) > /srv/${project}/.env
+  fi
+
+  # Brings up caddy, db and cache; app stays out until its profile is activated.
   cd /srv/${project} && docker compose up -d
 
   echo "houseparty standard-web bootstrap complete for ${project}/${env}"
+  echo "set APP_IMAGE in /srv/${project}/.env, then: houseparty deploy ${project} ${env} web"
