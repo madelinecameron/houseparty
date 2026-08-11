@@ -61,7 +61,13 @@ type Command struct {
 var commands = []*Command{
 	cmdFind, cmdJoin, cmdLs, cmdRun, cmdStatus, cmdRegister,
 	cmdDeploy, cmdInit, cmdTags, cmdValidate, cmdCost, cmdProvenance, cmdFleet, cmdMCP, cmdConfig, cmdImport,
-	cmdDev, cmdAuth,
+	cmdDev,
+}
+
+// moved records commands that used to exist at the top level, so a stale
+// invocation gets the new spelling instead of a Levenshtein guess.
+var moved = map[string]string{
+	"auth": "dev auth",
 }
 
 // Main is the entrypoint. It returns a process exit code.
@@ -110,6 +116,11 @@ func Main(args []string) int {
 	name, subArgs := rest[0], rest[1:]
 	cmd := lookup(name)
 	if cmd == nil {
+		if to, ok := moved[name]; ok {
+			ui.Errorf("%q moved to `houseparty %s`.", name, to)
+			fmt.Fprintln(os.Stderr, "try:", ui.Bold("houseparty "+to+" "+strings.Join(subArgs, " ")))
+			return 2
+		}
 		ui.Errorf("unknown command %q. Run `houseparty help` for usage.", name)
 		if s := suggest(name); s != "" {
 			fmt.Fprintln(os.Stderr, "did you mean:", ui.Bold(s))

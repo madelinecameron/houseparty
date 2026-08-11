@@ -10,37 +10,14 @@ import (
 	"houseparty/internal/ui"
 )
 
-var cmdAuth = &Command{
-	Name:  "auth",
-	Args:  "<get|add|worked|list|forget> [project] [...]",
-	Short: "Remember the login an agent uses for a local dev app",
-	Long: `A cache of development logins, so an agent can sign into a local app the way a
-person does instead of the app growing a back door for it.
-
-  houseparty auth get acme                     # least-privileged seat
-  houseparty auth get acme --role owner
-  houseparty auth add acme agent@example.invalid pw  # --role, --totp, --url, --note
-  houseparty auth worked acme agent@example.invalid  # confirm the login just worked
-  houseparty auth list
-  houseparty auth forget acme [username]
-
-The store is a cache, not a source of truth. The account it names lives in a
-local database, so dropping a volume deletes the account and leaves the entry
-behind. ` + "`get`" + ` therefore reports how long it has been since the credential last
-worked, and the intended loop is:
-
-  get → try to log in → on failure: sign up through the app, add, retry
-
-Nothing here verifies a credential; verification means driving the app's own
-login, which is the agent's job because going through the front door is the
-whole point. It lives in your user config directory at mode 0600 — 'auth list'
-prints the path — and is not for production secrets.`,
-	Run: runAuth,
-}
-
+// runAuth implements `houseparty dev auth`. It is a subcommand of dev rather
+// than a top-level command because it is exclusively about local development
+// apps: a top-level `houseparty auth`, sitting next to `deploy` and `join`,
+// reads as authenticating to houseparty or to a provider, which is the one
+// thing it does not do.
 func runAuth(ctx *Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: houseparty auth <get|add|worked|list|forget> [project]")
+		return fmt.Errorf("usage: houseparty dev auth <get|add|worked|list|forget> [project]")
 	}
 	action, rest := args[0], args[1:]
 
@@ -72,7 +49,7 @@ func runAuth(ctx *Context, args []string) error {
 func authGet(ctx *Context, store *authstore.Store, args []string) error {
 	pos, flags := splitFlags(args)
 	if len(pos) == 0 {
-		return fmt.Errorf("usage: houseparty auth get <project> [--role member]")
+		return fmt.Errorf("usage: houseparty dev auth get <project> [--role member]")
 	}
 	project := pos[0]
 
@@ -98,14 +75,14 @@ func authGet(ctx *Context, store *authstore.Store, args []string) error {
 			return writeJSON(ctx, map[string]any{
 				"found": false, "project": project,
 				"signup": signup,
-				"next":   "register through the app's own signup flow, then `houseparty auth add`",
+				"next":   "register through the app's own signup flow, then `houseparty dev auth add`",
 			})
 		}
 		fmt.Fprintf(ctx.Out, "no credential stored for %s\n", project)
 		if signup != "" {
-			fmt.Fprintf(ctx.Out, "  sign up at %s, then: houseparty auth add %s <user> <password>\n", signup, project)
+			fmt.Fprintf(ctx.Out, "  sign up at %s, then: houseparty dev auth add %s <user> <password>\n", signup, project)
 		} else {
-			fmt.Fprintf(ctx.Out, "  register through the app, then: houseparty auth add %s <user> <password>\n", project)
+			fmt.Fprintf(ctx.Out, "  register through the app, then: houseparty dev auth add %s <user> <password>\n", project)
 		}
 		return nil
 	}
@@ -144,7 +121,7 @@ func authGet(ctx *Context, store *authstore.Store, args []string) error {
 func authAdd(ctx *Context, store *authstore.Store, args []string) error {
 	pos, flags := splitFlags(args)
 	if len(pos) < 3 {
-		return fmt.Errorf("usage: houseparty auth add <project> <username> <password> [--role member] [--totp SECRET] [--url URL] [--note TEXT]")
+		return fmt.Errorf("usage: houseparty dev auth add <project> <username> <password> [--role member] [--totp SECRET] [--url URL] [--note TEXT]")
 	}
 	cred := authstore.Credential{
 		Project:  pos[0],
@@ -166,13 +143,13 @@ func authAdd(ctx *Context, store *authstore.Store, args []string) error {
 		role = "member (assumed)"
 	}
 	fmt.Fprintf(ctx.Out, "%s\n", ui.OK(fmt.Sprintf("stored %s for %s as %s", cred.Username, cred.Project, role)))
-	fmt.Fprintf(ctx.Out, "  %s\n", ui.Dim("confirm it with `houseparty auth worked` once a login succeeds"))
+	fmt.Fprintf(ctx.Out, "  %s\n", ui.Dim("confirm it with `houseparty dev auth worked` once a login succeeds"))
 	return nil
 }
 
 func authWorked(ctx *Context, store *authstore.Store, args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: houseparty auth worked <project> <username>")
+		return fmt.Errorf("usage: houseparty dev auth worked <project> <username>")
 	}
 	if !store.Worked(args[0], args[1], time.Now()) {
 		return fmt.Errorf("no stored credential for %s / %s", args[0], args[1])
@@ -215,7 +192,7 @@ func authList(ctx *Context, store *authstore.Store) error {
 
 func authForget(ctx *Context, store *authstore.Store, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: houseparty auth forget <project> [username]")
+		return fmt.Errorf("usage: houseparty dev auth forget <project> [username]")
 	}
 	user := ""
 	if len(args) > 1 {

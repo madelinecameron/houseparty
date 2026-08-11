@@ -36,6 +36,8 @@ Expo underneath.
   houseparty dev init [dir]         # scaffold the contract into a repository
                                     # (--dry-run first; --register writes the
                                     # registry entry too)
+  houseparty dev auth <action>      # the login cache for these local apps
+                                    # (get|add|worked|list|forget)
 
 With no project, a verb applies to the project whose working copy contains the
 current directory.`,
@@ -58,6 +60,8 @@ func runDev(ctx *Context, args []string) error {
 		return devCheck(ctx, rest)
 	case "init":
 		return devInit(ctx, rest)
+	case "auth":
+		return runAuth(ctx, rest)
 	}
 
 	if _, err := devkit.Lookup(verb); err != nil {
