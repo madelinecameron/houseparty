@@ -2,10 +2,15 @@
 // query and operate infrastructure through typed tools. It speaks newline-
 // delimited JSON-RPC 2.0 on stdio and depends only on the standard library.
 //
-// Design stance: read/plan tools act freely; mutating or connecting tools are
-// deliberately conservative. join and deploy return the *command* to run rather
-// than executing it, and register writes a manifest (a reviewable git change)
-// but never a secret value. Agents get pointers, not credentials.
+// Design stance: every tool declares its class in the first token of its
+// description — [read] observes, [plan] returns a command for the caller to
+// run, [act] changes something. Read and plan tools act freely; the acting
+// ones are few and deliberate: register writes a manifest (a reviewable git
+// change), dev_run drives a local project, and the auth tools write a
+// development login cache. join and deploy plan rather than execute, and no
+// tool ever emits a secret value — agents get pointers, not credentials.
+//
+// See tools.go for the naming rule the whole catalog follows.
 package mcp
 
 import (
@@ -136,9 +141,9 @@ func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) 
 		return s.toolStatus(rawArgs)
 	case "houseparty_register":
 		return s.toolRegister(rawArgs)
-	case "houseparty_join_command":
+	case "houseparty_join":
 		return s.toolJoinCommand(rawArgs)
-	case "houseparty_deploy_plan":
+	case "houseparty_deploy":
 		return s.toolDeployPlan(rawArgs)
 	case "houseparty_cost":
 		return s.toolCost(rawArgs)

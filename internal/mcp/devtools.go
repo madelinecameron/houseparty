@@ -19,18 +19,25 @@ import (
 // These exist as MCP tools rather than as a CLI convention on purpose: an agent
 // should not have to be taught a command vocabulary or generate shell for it.
 // The tool arrives with a schema, and there is nothing to remember.
+//
+// Naming and classification follow the rule stated in tools.go:
+// houseparty_<family>_<operation>, a class marker on every description, and a
+// verb enum only inside houseparty_dev_run, where the six contract verbs are
+// one call parameterized by a string. dev_list, dev_check and the three auth
+// operations take different arguments, so each is its own tool.
 func devToolDefs() []map[string]any {
 	str := map[string]any{"type": "string"}
 	return []map[string]any{
 		{
 			"name": "houseparty_dev_list",
-			"description": "List every project with a local working copy, where it is, and whether it " +
+			"description": classRead + "List every project with a local working copy, where it is, and whether it " +
 				"answers the development contract. Start here when you do not know what a project is called.",
 			"inputSchema": obj(props{}, nil),
 		},
 		{
-			"name": "houseparty_dev",
-			"description": "Run a development contract verb against a project's working copy. " +
+			"name": "houseparty_dev_run",
+			"description": classAct + "Run a development contract verb against a project's working copy. " +
+				"`up`, `down` and `test` change what is running; `logs`, `status` and `url` only observe. " +
 				"`up` starts everything and does not return until the project is usable; it is idempotent, " +
 				"so running it when already up is safe. `url` tells you where it is listening — use it " +
 				"instead of assuming a port. `logs` is bounded and does not follow. `down` stops it and " +
@@ -42,13 +49,13 @@ func devToolDefs() []map[string]any {
 		},
 		{
 			"name": "houseparty_dev_check",
-			"description": "Report whether a project's working copy conforms to the development contract, " +
+			"description": classRead + "Report whether a project's working copy conforms to the development contract, " +
 				"and which required verbs are missing or mis-implemented. Static: does not start anything.",
 			"inputSchema": obj(props{"project": str}, nil),
 		},
 		{
 			"name": "houseparty_auth_get",
-			"description": "Get the login for a project's local development app so you can sign in through " +
+			"description": classRead + "Get the login for a project's local development app so you can sign in through " +
 				"its normal login form or API, as a person would. Returns the least privileged seat unless " +
 				"a role is named — prefer that, and only ask for a higher role when the task genuinely " +
 				"needs it. IMPORTANT: this is a cache, not a source of truth. A hit can be stale because " +
@@ -62,7 +69,7 @@ func devToolDefs() []map[string]any {
 		},
 		{
 			"name": "houseparty_auth_add",
-			"description": "Record the credential you just registered with, so the next session does not " +
+			"description": classAct + "Record the credential you just registered with, so the next session does not " +
 				"have to sign up again. Call this immediately after a successful registration.",
 			"inputSchema": obj(props{
 				"project":  str,
@@ -76,7 +83,7 @@ func devToolDefs() []map[string]any {
 		},
 		{
 			"name": "houseparty_auth_worked",
-			"description": "Confirm that a stored credential just logged in successfully. This is what " +
+			"description": classAct + "Confirm that a stored credential just logged in successfully. This is what " +
 				"keeps the cache honest — without it, every credential looks unverified and later sessions " +
 				"cannot tell a good entry from a stale one.",
 			"inputSchema": obj(props{"project": str, "username": str}, []string{"project", "username"}),
@@ -89,7 +96,7 @@ func (s *Server) dispatchDev(name string, raw json.RawMessage) (string, bool, er
 	case "houseparty_dev_list":
 		out, err := s.toolDevList()
 		return out, true, err
-	case "houseparty_dev":
+	case "houseparty_dev_run":
 		out, err := s.toolDev(raw)
 		return out, true, err
 	case "houseparty_dev_check":

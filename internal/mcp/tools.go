@@ -10,6 +10,29 @@ import (
 	"houseparty/internal/registry"
 )
 
+// Tool naming and classification
+//
+// Every tool is named houseparty_<family>_<operation>, and every description
+// opens with one of three class markers so an agent can tell what a call will
+// do before it makes it:
+//
+//	[read]  observes; changes nothing, anywhere.
+//	[plan]  returns a command for the caller to run; changes nothing itself.
+//	[act]   changes something — a manifest, a running process, a stored file.
+//
+// The marker is the contract, not the name: an earlier catalog encoded it in
+// suffixes (_command, _plan) on two tools and nowhere else, which meant the
+// other seven had to be guessed at.
+//
+// A verb enum appears only where the operations are genuinely the same call
+// with a different string (houseparty_dev_run). Operations with different
+// arguments get their own tool.
+const (
+	classRead = "[read] "
+	classPlan = "[plan] "
+	classAct  = "[act] "
+)
+
 // toolDefs returns the MCP tool catalog with JSON Schemas.
 func toolDefs() []map[string]any {
 	return append(registryToolDefs(), devToolDefs()...)
@@ -20,22 +43,22 @@ func registryToolDefs() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "houseparty_ls",
-			"description": "List projects, environments, and services in the registry. Optionally filter by project.",
+			"description": classRead + "List projects, environments, and services in the registry. Optionally filter by project.",
 			"inputSchema": obj(props{"project": str}, nil),
 		},
 		{
 			"name":        "houseparty_find",
-			"description": "Get full details for an environment, or a single service, including hosts, connect method, deploy config, and secret pointers (never secret values). Project/env/service may be unambiguous prefixes.",
+			"description": classRead + "Get full details for an environment, or a single service, including hosts, connect method, deploy config, and secret pointers (never secret values). Project/env/service may be unambiguous prefixes.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
 		{
 			"name":        "houseparty_status",
-			"description": "Reconcile the registry against live Tailscale nodes and provider inventory; report drift. Read-only. Omit args for a full sweep.",
+			"description": classRead + "Reconcile the registry against live Tailscale nodes and provider inventory; report drift. Queries live APIs but changes nothing. Omit args for a full sweep.",
 			"inputSchema": obj(props{"project": str, "env": str}, nil),
 		},
 		{
 			"name":        "houseparty_register",
-			"description": "Add or update a service in the registry (writes a manifest file — a reviewable change). Store secrets as pointers (op://, render-env://, env://), never raw values.",
+			"description": classAct + "Add or update a service in the registry. Writes a manifest file — a reviewable git change, and the only tool here that touches the registry. Store secrets as pointers (op://, render-env://, env://), never raw values.",
 			"inputSchema": obj(props{
 				"project":     str,
 				"env":         str,
@@ -51,28 +74,28 @@ func registryToolDefs() []map[string]any {
 			}, []string{"project", "env", "service", "connect"}),
 		},
 		{
-			"name":        "houseparty_join_command",
-			"description": "Return the exact command to connect to a service (tailscale ssh / render ssh / psql / redis-cli), with any secret redacted. Does NOT execute — the caller runs it. Omit service to target the env's primary box.",
+			"name":        "houseparty_join",
+			"description": classPlan + "Return the exact command to connect to a service (tailscale ssh / render ssh / psql / redis-cli), with any secret redacted. Does NOT connect — the caller runs it. Omit service to target the env's primary box.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
 		{
-			"name":        "houseparty_deploy_plan",
-			"description": "Return the deploy command(s) for a service or an entire env, without executing. Omit service to plan every deployable service.",
+			"name":        "houseparty_deploy",
+			"description": classPlan + "Return the deploy command(s) for a service or an entire env. Does NOT deploy — the caller runs it. Omit service to plan every deployable service.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
 		{
 			"name":        "houseparty_cost",
-			"description": "Estimate monthly spend by correlating the registry against live provider inventory, and flag orphans (billable resources in no manifest). Read-only. Estimates use provider-stated prices or an embedded price book; unpriced resources are listed, never counted as zero. Omit args for the whole registry.",
+			"description": classRead + "Estimate monthly spend by correlating the registry against live provider inventory, and flag orphans (billable resources in no manifest — the same set `houseparty_status` reports as untracked). Estimates use provider-stated prices or an embedded price book; unpriced resources are listed, never counted as zero. Omit args for the whole registry.",
 			"inputSchema": obj(props{"project": str, "env": str}, nil),
 		},
 		{
 			"name":        "houseparty_provenance",
-			"description": "Return the provenance plan for a service or env: its source repo/branch and how the running revision would be read (kamal/render-api/file/image-label). Conservative — like join/deploy it returns the plan, NOT an executed comparison, and never shells into a box. Run `houseparty provenance` to read the deployed revision and see drift. Omit service to plan every service with a source.",
+			"description": classPlan + "Return how a service's running revision would be read (kamal/render-api/file/image-label) and where its source lives. Does NOT read the deployed revision and never shells into a box, so it reports no drift; run the `houseparty provenance` CLI for an executed comparison. Omit service to plan every service with a source.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
 		{
 			"name":        "houseparty_fleet",
-			"description": "Reconcile the fabric toolchain contract (which tools/versions every machine should carry) against what each machine reports installed via poppy. Read-only. Reports per-machine drift: behind, missing, ahead, or unmanaged tools. Requires a fabric.yaml; the installed side needs poppy on PATH. Takes no arguments.",
+			"description": classRead + "Reconcile the fabric toolchain contract (which tools/versions every machine should carry) against what each machine reports installed via poppy. Reports per-machine drift: behind, missing, ahead, or unmanaged tools. Requires a fabric.yaml; the installed side needs poppy on PATH. Takes no arguments.",
 			"inputSchema": obj(props{}, nil),
 		},
 	}
