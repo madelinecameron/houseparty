@@ -218,3 +218,42 @@ func TestPrimary(t *testing.T) {
 		t.Fatalf("primary = %v, want web", p)
 	}
 }
+
+// A machine hosts nothing, so it must never displace what serves traffic — but
+// it must still beat a managed database, since `join` with no service names is
+// asking for a shell and a database only opens a client.
+func TestPrimaryRanksMachineBelowAppAboveDatabase(t *testing.T) {
+	machine := &Service{Name: "vm", Role: RoleMachine, Connect: ConnectTailscaleSSH, Host: "p-dev-vm"}
+	app := &Service{Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "p-prod-web"}
+	db := &Service{Name: "db", Role: RolePostgres, Connect: ConnectProviderAPI, Host: "p-prod-db"}
+
+	// Machine listed first must still lose to the app.
+	e := &Env{Project: "p", Env: "prod", Services: []*Service{machine, app}}
+	if got := e.Primary(); got != app {
+		t.Errorf("primary = %v, want the app", got.Name)
+	}
+
+	// With nothing serving, the machine wins over the database regardless of
+	// declaration order — the old fallback took whichever came first.
+	e = &Env{Project: "p", Env: "dev", Services: []*Service{db, machine}}
+	if got := e.Primary(); got != machine {
+		t.Errorf("primary = %v, want the machine", got.Name)
+	}
+
+	// A machine alone is still joinable.
+	e = &Env{Project: "p", Env: "dev", Services: []*Service{machine}}
+	if got := e.Primary(); got != machine {
+		t.Errorf("primary = %v, want the machine", got)
+	}
+}
+
+// The role has to survive a round trip through validation, or a manifest using
+// it fails to load.
+func TestMachineRoleValidates(t *testing.T) {
+	e := &Env{Project: "p", Env: "dev", Services: []*Service{
+		{Name: "vm", Role: RoleMachine, Connect: ConnectTailscaleSSH, Host: "p-dev-vm"},
+	}}
+	if err := e.Validate(); err != nil {
+		t.Fatalf("machine role should validate: %v", err)
+	}
+}

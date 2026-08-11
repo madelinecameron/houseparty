@@ -35,7 +35,13 @@ const (
 	RoleRedis    Role = "redis"
 	RoleProxy    Role = "proxy"
 	RoleCron     Role = "cron"
-	RoleOther    Role = "other"
+	// RoleMachine is a box that hosts nothing long-running — a development VM,
+	// a jump host, a build machine. It exists to be shelled into. Every other
+	// role names something that serves; this is the one that does not, and
+	// without it such a box has to be filed as "app" (which makes it the env's
+	// Primary) or as "other" (which says nothing).
+	RoleMachine Role = "machine"
+	RoleOther   Role = "other"
 )
 
 // Env is one project/environment manifest — the unit of a single YAML file.
@@ -209,11 +215,19 @@ func (e *Env) Find(name string) *Service {
 }
 
 // Primary returns the service `join <project> <env>` connects to when no
-// service is named: the first shell-reachable app/proxy, else the first
-// service with a host.
+// service is named, in descending order of "what did they probably mean":
+// what serves traffic, then a plain machine, then anything with a host.
 func (e *Env) Primary() *Service {
 	for _, s := range e.Services {
 		if (s.Role == RoleApp || s.Role == RoleProxy) && s.Host != "" {
+			return s
+		}
+	}
+	// A machine hosts nothing, so it never outranks what does — but it exists
+	// to be shelled into, which beats falling through to a managed database
+	// that only opens a client.
+	for _, s := range e.Services {
+		if s.Role == RoleMachine && s.Host != "" {
 			return s
 		}
 	}

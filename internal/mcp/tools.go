@@ -63,7 +63,7 @@ func registryToolDefs() []map[string]any {
 				"project":     str,
 				"env":         str,
 				"service":     str,
-				"role":        enumStr("app", "worker", "postgres", "redis", "proxy", "cron", "other"),
+				"role":        enumStr("app", "worker", "postgres", "redis", "proxy", "cron", "machine", "other"),
 				"provider":    str,
 				"connect":     enumStr("tailscale-ssh", "ssh", "render-ssh", "provider-api"),
 				"host":        str,
