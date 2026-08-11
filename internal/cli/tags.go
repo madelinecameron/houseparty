@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	"houseparty/internal/registry"
 	"houseparty/internal/ui"
 )
 
@@ -27,9 +26,12 @@ func runTags(ctx *Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	envs, err := selectEnvs(reg, args)
+	envs, only, err := selectEnvs(reg, args)
 	if err != nil {
 		return err
+	}
+	if only != "" {
+		return errWholeEnv("tags")
 	}
 
 	// host -> set of tags (a box may back multiple services).
@@ -65,25 +67,6 @@ func runTags(ctx *Context, args []string) error {
 	fmt.Fprintln(ctx.Out, ui.Bold("ACL tagOwners snippet"), ui.Dim("(paste into your tailnet policy)"))
 	fmt.Fprintln(ctx.Out, aclSnippet(sortedKeys(allTags)))
 	return nil
-}
-
-func selectEnvs(reg *registry.Registry, args []string) ([]*registry.Env, error) {
-	switch {
-	case len(args) >= 2:
-		m, err := reg.Resolve(args[0], args[1], "")
-		if err != nil {
-			return nil, err
-		}
-		return []*registry.Env{m.Env}, nil
-	case len(args) == 1:
-		proj, err := pickProject(reg, args[0])
-		if err != nil {
-			return nil, err
-		}
-		return reg.EnvsOf(proj), nil
-	default:
-		return reg.Envs, nil
-	}
 }
 
 func aclSnippet(tags []string) string {

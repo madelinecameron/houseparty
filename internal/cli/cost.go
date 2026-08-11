@@ -27,6 +27,11 @@ counted as zero.
   houseparty cost acme prod    # scope to an env
   houseparty cost --json
 
+Scoping narrows what is priced, not what is known: orphanhood is judged against
+the whole registry, so another project's resources are never counted as orphans.
+Orphans themselves are reported at any scope, since a resource in no manifest
+belongs to no project.
+
 Amounts mix provider billing currencies (Hetzner is EUR) and are a ballpark,
 not an invoice.`,
 	Run: runCost,
@@ -40,22 +45,12 @@ func runCost(ctx *Context, args []string) error {
 		return err
 	}
 
-	var envs []*registry.Env
-	switch {
-	case len(args) >= 2:
-		m, err := reg.Resolve(args[0], args[1], "")
-		if err != nil {
-			return err
-		}
-		envs = []*registry.Env{m.Env}
-	case len(args) == 1:
-		proj, err := pickProject(reg, args[0])
-		if err != nil {
-			return err
-		}
-		envs = reg.EnvsOf(proj)
-	default:
-		envs = reg.Envs
+	envs, only, err := selectEnvs(reg, args)
+	if err != nil {
+		return err
+	}
+	if only != "" {
+		return errWholeEnv("cost")
 	}
 
 	book, err := cost.DefaultBook()
@@ -73,7 +68,9 @@ func runCost(ctx *Context, args []string) error {
 		}
 	}
 
-	rep := cost.Estimate(envs, res, book)
+	// As in `status`: orphanhood is judged against the whole registry, not the
+	// scope, or every scoped run calls other projects' resources orphans.
+	rep := cost.Estimate(envs, registry.Own(reg.Envs), res, book)
 	rep.Unchecked = skipped
 
 	if ctx.JSON {

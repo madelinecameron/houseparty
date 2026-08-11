@@ -16,9 +16,18 @@ var cmdImport = &Command{
 	Short: "Adopt live provider resources into the registry as service manifests",
 	Long: `Enumerate resources from every provider whose token is set (or just the
 named one) and turn each into a service manifest. A resource is bucketed into a
-project/env by its name using the convention <project>-<env>-<service>; names
-that don't match are skipped and reported. Kind maps to role (server→app,
-postgres→postgres, redis→redis, worker→worker, …).
+project/env by its name using the convention <project>-<env>-<service>, where
+the environment segment marks where the project name ends:
+
+  acme-prod-web              -> acme / prod / web
+  example-acme-prod-api    -> example-acme / prod / api
+  acme-prod-web-worker       -> acme / prod / web-worker
+
+Both the project and the service may contain dashes; the environment may not.
+Recognized environments default to dev, staging, prod and internal — set
+'environments:' in the config to change that. A name with no environment
+segment is skipped and reported rather than guessed at. Kind maps to role
+(server→app, postgres→postgres, redis→redis, worker→worker, …).
 
 Dry-run by default: it prints what it would create and writes nothing. Re-run
 with --apply to write the manifests.
@@ -87,12 +96,13 @@ func runImport(ctx *Context, args []string) error {
 	byEnv := map[importEnvKey][]*registry.Service{}
 	var order []importEnvKey
 
+	envNames := ctx.Cfg.Envs()
 	for _, r := range res {
-		project, env, service, ok := parseResourceName(r.Name)
+		project, env, service, ok := parseResourceName(r.Name, envNames)
 		if !ok {
 			plan.Skipped = append(plan.Skipped, skippedResource{
 				Provider: r.Provider, Resource: r.Name,
-				Reason: "name is not <project>-<env>-<service>",
+				Reason: "no environment segment (" + strings.Join(envNames, "/") + ") in the name",
 			})
 			continue
 		}
@@ -164,14 +174,42 @@ func writeManifests(ctx *Context, order []importEnvKey, byEnv map[importEnvKey][
 }
 
 // parseResourceName splits a provider resource name into project/env/service by
-// the <project>-<env>-<service> convention. The service segment may itself
-// contain dashes; project and env are the first two segments.
-func parseResourceName(name string) (project, env, service string, ok bool) {
+// the <project>-<env>-<service> convention, where the environment segment is
+// what marks the boundary. Both project and service may contain dashes:
+// "example-acme-prod-service" is project "example-acme", env "prod",
+// service "service".
+//
+// Taking project and env as simply the first two segments — as this did — meant
+// a hyphenated project could not be expressed at all, and worse, that anything
+// with three segments parsed as *something*. "dev-spec-house" silently became
+// project "dev", env "spec", and would have been written to the registry under
+// a project that does not exist. Requiring a known environment means a name
+// that does not follow the convention is now reported as skipped instead of
+// being invented.
+//
+// The scan starts at the second segment so the project is never empty, and the
+// first environment match wins, so a service may itself be called "dev". The
+// last segment is never considered, since a service name is required.
+func parseResourceName(name string, envs []string) (project, env, service string, ok bool) {
 	parts := strings.Split(name, "-")
-	if len(parts) < 3 || parts[0] == "" || parts[1] == "" {
+	if len(parts) < 3 {
 		return "", "", "", false
 	}
-	return parts[0], parts[1], strings.Join(parts[2:], "-"), true
+	known := make(map[string]bool, len(envs))
+	for _, e := range envs {
+		known[strings.ToLower(e)] = true
+	}
+	for i := 1; i < len(parts)-1; i++ {
+		if !known[strings.ToLower(parts[i])] {
+			continue
+		}
+		// A leading dash would leave the project empty, e.g. "-prod-web".
+		if project = strings.Join(parts[:i], "-"); project == "" {
+			return "", "", "", false
+		}
+		return project, parts[i], strings.Join(parts[i+1:], "-"), true
+	}
+	return "", "", "", false
 }
 
 // serviceFromResource builds a registry service from a resource, choosing a
@@ -197,8 +235,9 @@ func serviceFromResource(r providers.Resource, service string) *registry.Service
 		// Render exposes both the connected git repo and the deployed commit via
 		// its API — so provenance can read the running revision AND compare it to
 		// the repo tip out of the box. Only git-linked services carry a repo;
-		// managed Postgres and image-only services don't, and get no source.
-		if r.Repo != "" && role != registry.RolePostgres && role != registry.RoleRedis {
+		// managed Postgres, image-only services and bare machines don't, and get
+		// no source — a box that deploys nothing has no revision to read.
+		if r.Repo != "" && !hasNoDeployedRevision(role) {
 			svc.Source = &registry.Source{
 				Repo:         r.Repo,
 				Branch:       r.Branch,
@@ -213,6 +252,23 @@ func serviceFromResource(r providers.Resource, service string) *registry.Service
 	return svc
 }
 
+// hasNoDeployedRevision reports whether a role is one that never runs deployed
+// code, and so should never be given a source block for provenance to read.
+func hasNoDeployedRevision(role registry.Role) bool {
+	switch role {
+	case registry.RolePostgres, registry.RoleRedis, registry.RoleMachine:
+		return true
+	}
+	return false
+}
+
+// kindToRole maps a provider's resource kind to a role.
+//
+// Note that no kind maps to RoleMachine: providers report a development VM and
+// an application server both as "server", so nothing here can tell them apart.
+// Rather than guess from the environment segment — dev environments do host
+// real services — import labels these "app" and leaves the correction to the
+// operator, which the dry-run plan shows before anything is written.
 func kindToRole(kind string) registry.Role {
 	switch strings.ToLower(kind) {
 	case "server", "instance", "web", "app":
@@ -280,7 +336,7 @@ func printImport(ctx *Context, plan importPlan, applied bool) {
 	}
 
 	if len(plan.Skipped) > 0 {
-		fmt.Fprintf(w, ui.Dim("skipped %d (name not <project>-<env>-<service>):\n"), len(plan.Skipped))
+		fmt.Fprintf(w, ui.Dim("skipped %d (no <project>-<env>-<service> environment segment):\n"), len(plan.Skipped))
 		for _, s := range plan.Skipped {
 			fmt.Fprintf(w, ui.Dim("  %s  %s\n"), s.Provider, s.Resource)
 		}

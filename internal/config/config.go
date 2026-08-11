@@ -26,6 +26,12 @@ type Config struct {
 	FabricPath string `yaml:"fabric_path,omitempty"`
 	// DefaultSSHUser is used when a service does not specify one.
 	DefaultSSHUser string `yaml:"default_ssh_user,omitempty"`
+	// Environments names the segments that mark where a project name ends in a
+	// provider resource name, so `import` can split example-acme-prod-web
+	// into the project "example-acme". Empty falls back to
+	// DefaultEnvironments; set it to adopt an env name the fleet uses that the
+	// default list does not know about.
+	Environments []string `yaml:"environments,omitempty"`
 	// Providers holds where to read each provider's credentials from. Values are
 	// env-var names (default) so tokens never live in the config file.
 	Providers ProviderCreds `yaml:"providers,omitempty"`
@@ -39,6 +45,24 @@ type ProviderCreds struct {
 	HetznerTokenEnv string `yaml:"hetzner_token_env,omitempty"`
 	VultrTokenEnv   string `yaml:"vultr_token_env,omitempty"`
 	RenderTokenEnv  string `yaml:"render_token_env,omitempty"`
+}
+
+// DefaultEnvironments are the environment names `import` recognizes when
+// splitting a provider resource name.
+//
+// The list is deliberately short. Every name here is one a project can never
+// use as its own last segment, so adding a fashionable-sounding word costs
+// more than it looks: with "test" in the list, a project genuinely called
+// "acme-test" becomes unimportable. Extend it per-fleet via the config's
+// `environments:` key rather than growing this.
+var DefaultEnvironments = []string{"dev", "staging", "prod", "internal"}
+
+// Envs returns the configured environment names, or the defaults.
+func (c *Config) Envs() []string {
+	if len(c.Environments) > 0 {
+		return c.Environments
+	}
+	return DefaultEnvironments
 }
 
 // Defaults returns the baseline config before any file/env/flag overrides.

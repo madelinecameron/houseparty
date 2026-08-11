@@ -38,7 +38,7 @@ func runFabric(ctx *Context, args []string) error {
 	write := popFlag(&args, "--write")
 	file := popStringFlag(&args, "--file")
 
-	m, err := loadFabric(file)
+	m, err := discoverFabric(file)
 	if err != nil {
 		return err
 	}
@@ -60,9 +60,10 @@ func runFabric(ctx *Context, args []string) error {
 	return nil
 }
 
-// loadFabric reads the manifest from a local file, or discovers it over the
-// tailnet when no file is given.
-func loadFabric(file string) (*discovery.Manifest, error) {
+// discoverFabric reads the manifest from a local file, or discovers it over
+// the tailnet when no file is given. Named apart from fleet.go's loadFabric,
+// which loads the toolchain contract — a different fabric concern entirely.
+func discoverFabric(file string) (*discovery.Manifest, error) {
 	if file != "" {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -123,20 +124,8 @@ func applyFabric(ctx *Context, m *discovery.Manifest) error {
 	return nil
 }
 
-// popFlag removes a boolean flag from args if present, returning whether it was.
-func popFlag(args *[]string, name string) bool {
-	out := (*args)[:0]
-	found := false
-	for _, a := range *args {
-		if a == name {
-			found = true
-			continue
-		}
-		out = append(out, a)
-	}
-	*args = out
-	return found
-}
+// popFlag lives in cost.go — this file had grown its own identical copy while
+// the two branches were apart.
 
 // popStringFlag removes "--name value" from args, returning the value ("" if
 // absent). Mirrors popFlag for a flag that takes a value.

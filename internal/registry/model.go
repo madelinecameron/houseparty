@@ -35,7 +35,13 @@ const (
 	RoleRedis    Role = "redis"
 	RoleProxy    Role = "proxy"
 	RoleCron     Role = "cron"
-	RoleOther    Role = "other"
+	// RoleMachine is a box that hosts nothing long-running — a development VM,
+	// a jump host, a build machine. It exists to be shelled into. Every other
+	// role names something that serves; this is the one that does not, and
+	// without it such a box has to be filed as "app" (which makes it the env's
+	// Primary) or as "other" (which says nothing).
+	RoleMachine Role = "machine"
+	RoleOther   Role = "other"
 )
 
 // Env is one project/environment manifest — the unit of a single YAML file.
@@ -48,8 +54,49 @@ type Env struct {
 	Services []*Service        `yaml:"services" json:"services"`
 	Meta     map[string]string `yaml:"meta,omitempty" json:"meta,omitempty"`
 
+	// Dev says where this project is checked out and how to drive it locally.
+	// Present only on the env somebody actually works in — usually `dev`.
+	Dev *Dev `yaml:"dev,omitempty" json:"dev,omitempty"`
+
 	// SourceFile is populated by the loader; it is not read from YAML.
 	SourceFile string `yaml:"-" json:"source_file,omitempty"`
+}
+
+// Dev is the local working copy: where the repository is and how it answers the
+// development contract.
+//
+// Deliberately thin. The registry's job is to say *where* the project is, not
+// to describe how it starts — that lives in the repository's own Makefile,
+// where it stays correct because the people changing the project are the people
+// changing it. A registry that also encoded start commands would be a second
+// place to update and the one that silently goes stale.
+type Dev struct {
+	// Path to the working copy, absolute or relative to the registry root. `~`
+	// is expanded.
+	Path string `yaml:"path" json:"path"`
+
+	// Runner is how the contract verbs are invoked. Only "make" today, named
+	// rather than assumed so a repository that genuinely cannot use make has
+	// somewhere to say so.
+	Runner string `yaml:"runner,omitempty" json:"runner,omitempty"`
+
+	// Auth names the login seat an agent should ask for by default. Empty means
+	// the least privileged credential stored for the project.
+	Auth string `yaml:"auth,omitempty" json:"auth,omitempty"`
+
+	// Signup is where an agent registers when it has no credential — the app's
+	// own registration page. Recording it here saves the agent hunting for it,
+	// and makes explicit that signing up through the front door is the intended
+	// path rather than seeding a database.
+	Signup string `yaml:"signup,omitempty" json:"signup,omitempty"`
+}
+
+// RunnerOrDefault is the command family used to drive the contract.
+func (d *Dev) RunnerOrDefault() string {
+	if d == nil || d.Runner == "" {
+		return "make"
+	}
+	return d.Runner
 }
 
 // Service is a single addressable piece of an environment: a box, a managed
@@ -168,11 +215,19 @@ func (e *Env) Find(name string) *Service {
 }
 
 // Primary returns the service `join <project> <env>` connects to when no
-// service is named: the first shell-reachable app/proxy, else the first
-// service with a host.
+// service is named, in descending order of "what did they probably mean":
+// what serves traffic, then a plain machine, then anything with a host.
 func (e *Env) Primary() *Service {
 	for _, s := range e.Services {
 		if (s.Role == RoleApp || s.Role == RoleProxy) && s.Host != "" {
+			return s
+		}
+	}
+	// A machine hosts nothing, so it never outranks what does — but it exists
+	// to be shelled into, which beats falling through to a managed database
+	// that only opens a client.
+	for _, s := range e.Services {
+		if s.Role == RoleMachine && s.Host != "" {
 			return s
 		}
 	}
