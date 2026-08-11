@@ -3,10 +3,10 @@ package cli
 import (
 	"fmt"
 
+	"example.invalid/legacy/fabric/tailnet"
 	"houseparty/internal/providers"
 	"houseparty/internal/reconcile"
 	"houseparty/internal/registry"
-	"houseparty/internal/tsnet"
 	"houseparty/internal/ui"
 )
 
@@ -64,8 +64,8 @@ func runStatus(ctx *Context, args []string) error {
 func gatherLive(ctx *Context) reconcile.Inputs {
 	in := reconcile.Inputs{}
 
-	if tsnet.Available() {
-		if st, err := tsnet.Fetch(); err != nil {
+	if tailnet.Available() {
+		if st, err := tailnet.Fetch(); err != nil {
 			in.TailscaleSkipped = err.Error()
 		} else {
 			in.Status = st

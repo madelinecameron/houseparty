@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"time"
 
+	"example.invalid/legacy/fabric/tailnet"
 	"houseparty/internal/config"
 	"houseparty/internal/fabric"
 	"houseparty/internal/fleet"
 	"houseparty/internal/poppybridge"
-	"houseparty/internal/tsnet"
 	"houseparty/internal/ui"
 )
 
@@ -90,10 +90,10 @@ func gatherInstalled(ctx *Context) ([]poppybridge.MachineTools, string) {
 // tagLookup returns a machine→tags function backed by live Tailscale, or nil
 // when Tailscale can't be reached (fleet then skips 'where' scoping).
 func tagLookup(ctx *Context) func(string) []string {
-	if !tsnet.Available() {
+	if !tailnet.Available() {
 		return nil
 	}
-	st, err := tsnet.Fetch()
+	st, err := tailnet.Fetch()
 	if err != nil {
 		fmt.Fprintln(ctx.Err, ui.Dim("skipped tailscale tag scoping: "+err.Error()))
 		return nil

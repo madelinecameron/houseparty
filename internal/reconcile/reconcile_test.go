@@ -3,9 +3,9 @@ package reconcile
 import (
 	"testing"
 
+	"example.invalid/legacy/fabric/tailnet"
 	"houseparty/internal/providers"
 	"houseparty/internal/registry"
-	"houseparty/internal/tsnet"
 )
 
 func env() *registry.Env {
@@ -24,7 +24,7 @@ func env() *registry.Env {
 func scopeOf(envs ...*registry.Env) []*registry.Env { return envs }
 
 func TestMissingHostIsError(t *testing.T) {
-	in := Inputs{Status: &tsnet.Status{}} // empty tailnet
+	in := Inputs{Status: &tailnet.Status{}} // empty tailnet
 	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	if rep.Max() < SevError {
 		t.Fatalf("expected an error finding, got max=%v", rep.Max())
@@ -41,8 +41,8 @@ func TestMissingHostIsError(t *testing.T) {
 }
 
 func TestOnlineHostIsOK(t *testing.T) {
-	in := Inputs{Status: &tsnet.Status{
-		Nodes: []*tsnet.Node{{Host: "acme-prod-web", Online: true, Addrs: []string{"100.64.0.1"}, Tags: []string{"tag:acme", "tag:prod"}}},
+	in := Inputs{Status: &tailnet.Status{
+		Nodes: []*tailnet.Node{{Host: "acme-prod-web", Online: true, Addrs: []string{"100.64.0.1"}, Tags: []string{"tag:acme", "tag:prod"}}},
 	}}
 	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	if rep.Max() >= SevError {
@@ -51,8 +51,8 @@ func TestOnlineHostIsOK(t *testing.T) {
 }
 
 func TestMissingTagIsWarn(t *testing.T) {
-	in := Inputs{Status: &tsnet.Status{
-		Nodes: []*tsnet.Node{{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme"}}}, // missing tag:prod
+	in := Inputs{Status: &tailnet.Status{
+		Nodes: []*tailnet.Node{{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme"}}}, // missing tag:prod
 	}}
 	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	var warned bool
@@ -68,7 +68,7 @@ func TestMissingTagIsWarn(t *testing.T) {
 
 func TestSuspendedProviderResourceWarns(t *testing.T) {
 	in := Inputs{
-		Status:    &tsnet.Status{Nodes: []*tsnet.Node{{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}}}},
+		Status:    &tailnet.Status{Nodes: []*tailnet.Node{{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}}}},
 		Resources: []providers.Resource{{Provider: "render", ID: "dpg-x", Name: "acme-db", Kind: "postgres", Status: "suspended"}},
 	}
 	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
@@ -84,8 +84,8 @@ func TestSuspendedProviderResourceWarns(t *testing.T) {
 }
 
 func TestUntrackedTaggedNodeIsInfo(t *testing.T) {
-	in := Inputs{Status: &tsnet.Status{
-		Nodes: []*tsnet.Node{
+	in := Inputs{Status: &tailnet.Status{
+		Nodes: []*tailnet.Node{
 			{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}},
 			{Host: "mystery-box", Online: true, Tags: []string{"tag:unknown"}},
 		},
@@ -104,8 +104,8 @@ func TestUntrackedTaggedNodeIsInfo(t *testing.T) {
 
 func TestUntaggedNodeNotFlagged(t *testing.T) {
 	// A laptop/phone with no tags must not be nagged about.
-	in := Inputs{Status: &tsnet.Status{
-		Nodes: []*tsnet.Node{
+	in := Inputs{Status: &tailnet.Status{
+		Nodes: []*tailnet.Node{
 			{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}},
 			{Host: "example-laptop", Online: true},
 		},
@@ -131,7 +131,7 @@ func TestScopedRunDoesNotOrphanOtherProjects(t *testing.T) {
 		},
 	}
 	in := Inputs{
-		Status: &tsnet.Status{Nodes: []*tsnet.Node{
+		Status: &tailnet.Status{Nodes: []*tailnet.Node{
 			{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}},
 			{Host: "globex-prod-web", Online: true, Tags: []string{"tag:globex"}},
 		}},
@@ -156,7 +156,7 @@ func TestScopedRunDoesNotOrphanOtherProjects(t *testing.T) {
 // the run is scoped, or narrowing `status` would hide real drift.
 func TestScopedRunStillReportsTrueOrphans(t *testing.T) {
 	in := Inputs{
-		Status: &tsnet.Status{Nodes: []*tsnet.Node{
+		Status: &tailnet.Status{Nodes: []*tailnet.Node{
 			{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}},
 			{Host: "mystery-box", Online: true, Tags: []string{"tag:unknown"}},
 		}},

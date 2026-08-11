@@ -17,12 +17,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"example.invalid/legacy/fabric/tailnet"
 	"fmt"
-	"io"
-	"strings"
-
-	"time"
-
 	"houseparty/internal/config"
 	"houseparty/internal/connect"
 	"houseparty/internal/cost"
@@ -35,7 +31,9 @@ import (
 	"houseparty/internal/reconcile"
 	"houseparty/internal/registry"
 	"houseparty/internal/secrets"
-	"houseparty/internal/tsnet"
+	"io"
+	"strings"
+	"time"
 )
 
 const protocolVersion = "2024-11-05"
@@ -243,8 +241,8 @@ func (s *Server) toolStatus(raw json.RawMessage) (string, error) {
 	}
 
 	in := reconcile.Inputs{}
-	if tsnet.Available() {
-		if st, err := tsnet.Fetch(); err == nil {
+	if tailnet.Available() {
+		if st, err := tailnet.Fetch(); err == nil {
 			in.Status = st
 		} else {
 			in.TailscaleSkipped = err.Error()
@@ -372,8 +370,8 @@ func (s *Server) toolFleet(_ json.RawMessage) (string, error) {
 	}
 
 	var tagsOf func(string) []string
-	if tsnet.Available() {
-		if st, err := tsnet.Fetch(); err == nil {
+	if tailnet.Available() {
+		if st, err := tailnet.Fetch(); err == nil {
 			tagsOf = func(m string) []string {
 				if n := st.Lookup(m); n != nil {
 					return n.Tags

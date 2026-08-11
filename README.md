@@ -110,6 +110,7 @@ This keeps the registry safe to commit and safe to hand an agent.
 | `find <p> <e> [svc]` | full details for an env or service (`--json` supported) |
 | `tags [p] [e]` | derive per-host Tailscale tags + an ACL snippet |
 | `config [init]` | show/scaffold configuration |
+| `fabric [--file] [--write]` | discover the shared fabric.yaml and self-configure from it |
 
 **Reconcile intent against reality** — each diffs the registry against a different
 slice of the world, and all are read-only. Scoping one to a project narrows what
