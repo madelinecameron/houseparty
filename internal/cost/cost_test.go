@@ -186,3 +186,21 @@ func TestEstimate_ScopeDoesNotOrphanOtherProjects(t *testing.T) {
 		t.Fatalf("acme = %v, want 5.00", rep.ByProject["acme"])
 	}
 }
+
+// A resource standing for several identical machines must price as all of them.
+// A Kubernetes cluster is reported once but billed per node; pricing it as one
+// under-reports by its node count — for a 2-node cluster, by half.
+func TestEstimate_PricesMultiUnitResources(t *testing.T) {
+	envs := env("clawband", "prod", svc("cluster", "vultr", "c1"))
+	res := []providers.Resource{
+		{Provider: "vultr", ID: "c1", Name: "acme-prod-cluster", Kind: "kubernetes", Size: "vc2-1c-1gb", Units: 2},
+	}
+	rep := Estimate(envs, registry.Own(envs), res, testBook())
+
+	if got := rep.ByProject["clawband"]; got != 10.00 {
+		t.Fatalf("2 nodes at $5.00 = %v, want 10.00", got)
+	}
+	if rep.TotalUSD != 10.00 {
+		t.Fatalf("total = %v, want 10.00", rep.TotalUSD)
+	}
+}

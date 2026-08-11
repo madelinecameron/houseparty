@@ -42,15 +42,16 @@ func (c Clawband) Name() string { return c.provider }
 // and nothing else.
 var clawbandCapabilities = map[string][]string{
 	"hetzner": {"hetzner.list_servers"},
-	"vultr":   {"vultr.list_instances"},
+	"vultr":   {"vultr.list_instances", "vultr.list_kubernetes_clusters"},
 	"render":  {"render.list_services", "render.list_postgres"},
 }
 
 var clawbandParams = map[string]map[string]any{
-	"hetzner.list_servers": {"per_page": 50},
-	"vultr.list_instances": {"per_page": 100},
-	"render.list_services": {"limit": 100},
-	"render.list_postgres": {"limit": 100},
+	"hetzner.list_servers":           {"per_page": 50},
+	"vultr.list_instances":           {"per_page": 100},
+	"vultr.list_kubernetes_clusters": {},
+	"render.list_services":           {"limit": 100},
+	"render.list_postgres":           {"limit": 100},
 }
 
 // DetectClawband asks the gateway which providers this key can read and returns
@@ -93,12 +94,21 @@ func (c Clawband) List() ([]Resource, error) {
 	var out []Resource
 	switch c.provider {
 	case "vultr":
-		for _, tool := range c.tools["vultr.list_instances"] {
+		for i, tool := range c.tools["vultr.list_instances"] {
 			var body vultrInstances
 			if err := c.call(tool, "vultr.list_instances", &body); err != nil {
 				return nil, err
 			}
-			out = append(out, body.resources()...)
+			// Fold Kubernetes nodes into their cluster, per account. The
+			// clusters capability is optional: without it the nodes are still
+			// listed, just unattributed.
+			var clusters vultrClusters
+			if ks := c.tools["vultr.list_kubernetes_clusters"]; i < len(ks) {
+				if err := c.call(ks[i], "vultr.list_kubernetes_clusters", &clusters); err != nil {
+					clusters = vultrClusters{}
+				}
+			}
+			out = append(out, vultrResources(body, clusters)...)
 		}
 	case "hetzner":
 		for _, tool := range c.tools["hetzner.list_servers"] {

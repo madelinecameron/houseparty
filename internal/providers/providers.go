@@ -30,6 +30,12 @@ type Resource struct {
 	// Size is the provider size/plan slug (hetzner "cx22", vultr "vc2-1c-1gb",
 	// render "starter"). Used to price a resource from the cost book.
 	Size string
+	// Units is how many billable units of Size this resource represents. Zero
+	// or one means a single machine; a Kubernetes cluster reported as one
+	// resource is N nodes of one plan, and is billed as N. Without this a
+	// cluster would price as a single node and under-report by a factor of its
+	// node count.
+	Units int
 	// MonthlyUSD is the monthly price the provider stated inline (Hetzner gives
 	// this per server type); 0 means unknown, so cost estimation falls back to
 	// the embedded price book keyed by Size.
