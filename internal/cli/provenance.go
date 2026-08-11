@@ -66,26 +66,11 @@ func runProvenance(ctx *Context, args []string) error {
 		return err
 	}
 
-	var envs []*registry.Env
-	var only string // limit to one service when given
-	switch {
-	case len(args) >= 3:
-		m, err := reg.Resolve(args[0], args[1], args[2])
-		if err != nil {
-			return err
-		}
-		envs = []*registry.Env{m.Env}
-		only = m.Service.Name
-	case len(args) == 2:
-		m, err := reg.Resolve(args[0], args[1], "")
-		if err != nil {
-			return err
-		}
-		envs = []*registry.Env{m.Env}
-	default:
-		// No project/env: report the whole registry. Lets a caller (e.g. the
-		// dashboard board) read every service's provenance in one invocation.
-		envs = reg.Envs
+	// With no project/env this reports the whole registry, which lets a caller
+	// (e.g. an operations dashboard) read every service's provenance in one shot.
+	envs, only, err := selectEnvs(reg, args)
+	if err != nil {
+		return err
 	}
 
 	// Tier 2: consult poppy's fleet once for at-risk source work. One-directional

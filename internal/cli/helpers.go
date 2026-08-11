@@ -34,6 +34,45 @@ func (c *Context) resolve(args []string, want string) (*registry.Match, error) {
 	return reg.Resolve(project, env, service)
 }
 
+// selectEnvs scopes a registry-wide reporter to its positional args. It is the
+// shape every reporter shares — status, cost, tags and provenance all accept
+// "everything", one project, one env, or one service — so they resolve scope
+// here rather than each hand-rolling the same switch.
+//
+// The returned service name is empty unless a third argument narrowed the
+// scope; callers filter their per-service loop on it.
+func selectEnvs(reg *registry.Registry, args []string) ([]*registry.Env, string, error) {
+	switch {
+	case len(args) >= 3:
+		m, err := reg.Resolve(args[0], args[1], args[2])
+		if err != nil {
+			return nil, "", err
+		}
+		return []*registry.Env{m.Env}, m.Service.Name, nil
+	case len(args) == 2:
+		m, err := reg.Resolve(args[0], args[1], "")
+		if err != nil {
+			return nil, "", err
+		}
+		return []*registry.Env{m.Env}, "", nil
+	case len(args) == 1:
+		proj, err := pickProject(reg, args[0])
+		if err != nil {
+			return nil, "", err
+		}
+		return reg.EnvsOf(proj), "", nil
+	default:
+		return reg.Envs, "", nil
+	}
+}
+
+// errWholeEnv is the refusal a whole-env reporter gives when handed a service.
+// Saying so beats silently ignoring the argument and printing the whole env as
+// though it had been honored.
+func errWholeEnv(cmd string) error {
+	return fmt.Errorf("%s operates on a whole env; drop the service argument", cmd)
+}
+
 func serviceSuffix(want string) string {
 	switch want {
 	case "service":

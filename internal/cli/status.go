@@ -5,7 +5,6 @@ import (
 
 	"houseparty/internal/providers"
 	"houseparty/internal/reconcile"
-	"houseparty/internal/registry"
 	"houseparty/internal/tsnet"
 	"houseparty/internal/ui"
 )
@@ -32,22 +31,12 @@ func runStatus(ctx *Context, args []string) error {
 		return err
 	}
 
-	var envs []*registry.Env
-	switch {
-	case len(args) >= 2:
-		m, err := reg.Resolve(args[0], args[1], "")
-		if err != nil {
-			return err
-		}
-		envs = []*registry.Env{m.Env}
-	case len(args) == 1:
-		proj, err := pickProject(reg, args[0])
-		if err != nil {
-			return err
-		}
-		envs = reg.EnvsOf(proj)
-	default:
-		envs = reg.Envs
+	envs, only, err := selectEnvs(reg, args)
+	if err != nil {
+		return err
+	}
+	if only != "" {
+		return errWholeEnv("status")
 	}
 
 	in := gatherLive(ctx)

@@ -6,7 +6,6 @@ import (
 
 	"houseparty/internal/cost"
 	"houseparty/internal/providers"
-	"houseparty/internal/registry"
 	"houseparty/internal/ui"
 )
 
@@ -40,22 +39,12 @@ func runCost(ctx *Context, args []string) error {
 		return err
 	}
 
-	var envs []*registry.Env
-	switch {
-	case len(args) >= 2:
-		m, err := reg.Resolve(args[0], args[1], "")
-		if err != nil {
-			return err
-		}
-		envs = []*registry.Env{m.Env}
-	case len(args) == 1:
-		proj, err := pickProject(reg, args[0])
-		if err != nil {
-			return err
-		}
-		envs = reg.EnvsOf(proj)
-	default:
-		envs = reg.Envs
+	envs, only, err := selectEnvs(reg, args)
+	if err != nil {
+		return err
+	}
+	if only != "" {
+		return errWholeEnv("cost")
 	}
 
 	book, err := cost.DefaultBook()
