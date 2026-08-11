@@ -2,7 +2,9 @@ name: standard-web
 description: >
   Opinionated single-box web stack: Docker + Caddy (auto-TLS) + Postgres + Redis,
   joined to your tailnet with the right tags, firewalled to Tailscale-only except
-  80/443. This is the "idealized stack" houseparty standardizes on.
+  80/443. Caddy serves the public web; Postgres and Redis bind to the box's
+  tailnet address, so a client reaches them directly over Tailscale and not at
+  all from the internet. This is the "idealized stack" houseparty standardizes on.
 
 base:
   os: ubuntu-24.04
@@ -64,6 +66,23 @@ bootstrap: |
 
   # --- App directory + Caddy/Postgres/Redis via compose ---
   install -d -m 0755 /srv/${project}
+
+  # The data services bind to this box's tailnet address, so a client (psql,
+  # DBeaver) reaches them directly over Tailscale while they stay unreachable
+  # from the public internet. Binding 127.0.0.1 would force everyone through an
+  # SSH tunnel; binding 0.0.0.0 would make ufw the only thing standing between
+  # Postgres and the internet. Compose substitutes TS_IP from this .env file.
+  #
+  # An empty TS_IP would render as ":5432:5432", which Docker publishes on EVERY
+  # interface — so refuse to continue rather than silently expose the database.
+  TS_IP="$(tailscale ip -4 2>/dev/null | head -1 || true)"
+  if [ -z "$TS_IP" ]; then
+    echo "no tailnet IPv4 address after 'tailscale up' — refusing to write the compose env," >&2
+    echo "because an empty bind address would publish Postgres and Redis publicly." >&2
+    exit 1
+  fi
+  printf 'TS_IP=%s\n' "$TS_IP" > /srv/${project}/.env
+
   cat > /srv/${project}/docker-compose.yml <<'COMPOSE'
   services:
     caddy:
@@ -80,13 +99,13 @@ bootstrap: |
         POSTGRES_USER: ${project}
         POSTGRES_DB: ${project}_${env}
       volumes: ["pgdata:/var/lib/postgresql/data"]
-      ports: ["127.0.0.1:5432:5432"]
+      ports: ["${TS_IP}:5432:5432"]
     cache:
       image: redis:7
       restart: unless-stopped
       command: ["redis-server", "--appendonly", "yes"]
       volumes: ["redisdata:/data"]
-      ports: ["127.0.0.1:6379:6379"]
+      ports: ["${TS_IP}:6379:6379"]
   volumes:
     caddy_data: {}
     pgdata: {}
