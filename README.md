@@ -165,6 +165,13 @@ Caddy + Postgres + Redis behind Tailscale, firewalled to Tailscale-only except
 2. a **registry manifest** so the box is find-able and join-able the moment it
    boots.
 
+Caddy takes 80/443 on every interface; **Postgres and Redis bind to the box's
+tailnet address**, so `psql` or a GUI client connects straight over Tailscale
+with no tunnel, while nothing on the public internet can reach them. The bind
+address is read once at boot (`tailscale ip -4`) into a compose `.env`, and the
+bootstrap aborts rather than continue if it comes back empty — an empty bind
+address would publish the databases on every interface.
+
 ```sh
 houseparty init acme staging                        # offline: writes script + manifest
 houseparty init acme prod --provision hetzner \     # actually creates the box
