@@ -182,3 +182,40 @@ func TestScopedRunStillReportsTrueOrphans(t *testing.T) {
 		t.Error("a provider resource in no manifest should still be reported")
 	}
 }
+
+// A service on a provider that was never queried must not be reported as
+// deleted. With one provider configured and another not — the normal case once
+// inventory can come from a gateway per-provider — the unchecked provider's
+// services would otherwise all be flagged as gone.
+func TestUncheckedProviderIsNotReportedMissing(t *testing.T) {
+	env := &registry.Env{
+		Project: "globex", Env: "prod",
+		Services: []*registry.Service{
+			{Name: "api", Role: registry.RoleApp, Connect: registry.ConnectRenderSSH, Provider: "render", ProviderID: "srv-1"},
+			{Name: "box", Role: registry.RoleApp, Connect: registry.ConnectTailscaleSSH, Provider: "vultr", ProviderID: "v-1", Host: "globex-prod-box"},
+		},
+	}
+	in := Inputs{
+		// Vultr was gathered; render was not. The vultr box is genuinely gone.
+		Resources:        []providers.Resource{},
+		ProvidersChecked: []string{"vultr"},
+		ProvidersSkipped: []string{"render (set RENDER_API_KEY)"},
+	}
+	rep := Run(scopeOf(env), registry.Own(scopeOf(env)), in)
+
+	for _, f := range rep.Findings {
+		if f.Ref == "globex/prod/api" && f.Severity == SevError {
+			t.Errorf("render was never queried, so its service cannot be known missing: %s", f.Message)
+		}
+	}
+	// The checked provider still reports its genuinely-absent resource.
+	var sawVultr bool
+	for _, f := range rep.Findings {
+		if f.Ref == "globex/prod/box" && f.Severity == SevError {
+			sawVultr = true
+		}
+	}
+	if !sawVultr {
+		t.Error("a resource missing from a provider that WAS checked must still be an error")
+	}
+}

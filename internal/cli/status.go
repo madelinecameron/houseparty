@@ -77,6 +77,9 @@ func gatherLive(ctx *Context) reconcile.Inputs {
 	active, skipped := providers.Detected()
 	in.ProvidersSkipped = skipped
 	if len(active) > 0 {
+		for _, p := range active {
+			in.ProvidersChecked = append(in.ProvidersChecked, p.Name())
+		}
 		res, errs := providers.GatherAll(active)
 		in.Resources = res
 		for _, e := range errs {

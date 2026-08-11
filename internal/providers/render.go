@@ -7,31 +7,56 @@ type Render struct{ Token string }
 
 func (Render) Name() string { return "render" }
 
+// renderServices and renderPostgres are Render's two list payloads, named so
+// the Clawband transport decodes the same passthrough shapes and shares the
+// resources() mappers below.
+type renderServices []struct {
+	Service struct {
+		ID             string `json:"id"`
+		Name           string `json:"name"`
+		Type           string `json:"type"`
+		Region         string `json:"region"`
+		Suspended      string `json:"suspended"`
+		Repo           string `json:"repo"`
+		Branch         string `json:"branch"`
+		ServiceDetails struct {
+			Plan string `json:"plan"`
+		} `json:"serviceDetails"`
+	} `json:"service"`
+}
+
+type renderPostgres []struct {
+	Postgres struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Status string `json:"status"`
+		Region string `json:"region"`
+		Plan   string `json:"plan"`
+	} `json:"postgres"`
+}
+
 func (r Render) List() ([]Resource, error) {
 	if r.Token == "" {
 		return nil, fmt.Errorf("no token")
 	}
 	auth := "Bearer " + r.Token
-	var out []Resource
 
-	// Services (web, worker, cron, static).
-	var services []struct {
-		Service struct {
-			ID             string `json:"id"`
-			Name           string `json:"name"`
-			Type           string `json:"type"`
-			Region         string `json:"region"`
-			Suspended      string `json:"suspended"`
-			Repo           string `json:"repo"`
-			Branch         string `json:"branch"`
-			ServiceDetails struct {
-				Plan string `json:"plan"`
-			} `json:"serviceDetails"`
-		} `json:"service"`
-	}
+	var services renderServices
 	if err := getJSON("https://api.render.com/v1/services?limit=100", "Authorization", auth, &services); err != nil {
 		return nil, err
 	}
+	out := services.resources()
+
+	var pg renderPostgres
+	if err := getJSON("https://api.render.com/v1/postgres?limit=100", "Authorization", auth, &pg); err != nil {
+		// Postgres listing is best-effort; a services-only result is still useful.
+		return out, nil
+	}
+	return append(out, pg.resources()...), nil
+}
+
+func (services renderServices) resources() []Resource {
+	var out []Resource
 	for _, s := range services {
 		status := "active"
 		if s.Service.Suspended == "suspended" {
@@ -49,21 +74,11 @@ func (r Render) List() ([]Resource, error) {
 			Branch:   s.Service.Branch,
 		})
 	}
+	return out
+}
 
-	// Managed Postgres.
-	var pg []struct {
-		Postgres struct {
-			ID     string `json:"id"`
-			Name   string `json:"name"`
-			Status string `json:"status"`
-			Region string `json:"region"`
-			Plan   string `json:"plan"`
-		} `json:"postgres"`
-	}
-	if err := getJSON("https://api.render.com/v1/postgres?limit=100", "Authorization", auth, &pg); err != nil {
-		// Postgres listing is best-effort; a services-only result is still useful.
-		return out, nil
-	}
+func (pg renderPostgres) resources() []Resource {
+	var out []Resource
 	for _, p := range pg {
 		out = append(out, Resource{
 			Provider: "render",
@@ -75,7 +90,7 @@ func (r Render) List() ([]Resource, error) {
 			Size:     p.Postgres.Plan,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // DeployCommit returns the git commit SHA of the most recent deploy for a Render

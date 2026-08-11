@@ -58,11 +58,38 @@ func Detected() (active []Provider, skipped []string) {
 		{"VULTR_API_KEY", func(t string) Provider { return &Vultr{Token: t} }},
 		{"RENDER_API_KEY", func(t string) Provider { return &Render{Token: t} }},
 	}
+
+	// Ask the gateway what this key may read. Nothing is configured per
+	// provider: the grants on the key already say, so being told would only be
+	// a chance to disagree with them.
+	viaGateway := map[string]bool{}
+	cbURL, cbToken := os.Getenv("CLAWBAND_URL"), os.Getenv("CLAWBAND_TOKEN")
+	if cbURL != "" && cbToken != "" {
+		found, err := DetectClawband(cbURL, cbToken)
+		if err != nil {
+			// Fall through to direct tokens rather than failing the command:
+			// a gateway outage should degrade houseparty, not stop it.
+			skipped = append(skipped, fmt.Sprintf("clawband (%s)", err))
+		}
+		for _, p := range found {
+			active = append(active, p)
+			viaGateway[p.Name()] = true
+		}
+	}
+
 	for _, c := range candidates {
+		name := c.mk("").Name()
+		if viaGateway[name] {
+			continue // already read through the gateway, with no local credential
+		}
 		if tok := os.Getenv(c.env); tok != "" {
 			active = append(active, c.mk(tok))
+			continue
+		}
+		if cbToken != "" {
+			skipped = append(skipped, fmt.Sprintf("%s (set %s, or grant it on the clawband key)", name, c.env))
 		} else {
-			skipped = append(skipped, fmt.Sprintf("%s (set %s)", c.mk("").Name(), c.env))
+			skipped = append(skipped, fmt.Sprintf("%s (set %s)", name, c.env))
 		}
 	}
 	return active, skipped
