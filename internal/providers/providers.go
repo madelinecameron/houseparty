@@ -98,12 +98,24 @@ func Detected() (active []Provider, skipped []string) {
 // GatherAll lists resources from every active provider, collecting per-provider
 // errors rather than failing the whole sweep.
 func GatherAll(provs []Provider) (resources []Resource, errs []error) {
+	resources, _, errs = Gather(provs)
+	return resources, errs
+}
+
+// Gather is GatherAll plus the names of the providers that answered.
+//
+// A provider that errored is deliberately absent from gathered: its inventory
+// is unknown, not empty. Treating a failed listing as an empty one reports
+// every service on that provider as deleted — one decode error became seven
+// phantom deletions before this distinction existed.
+func Gather(provs []Provider) (resources []Resource, gathered []string, errs []error) {
 	for _, p := range provs {
 		rs, err := p.List()
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err))
 			continue
 		}
+		gathered = append(gathered, p.Name())
 		resources = append(resources, rs...)
 	}
 	sort.Slice(resources, func(i, j int) bool {
@@ -112,5 +124,5 @@ func GatherAll(provs []Provider) (resources []Resource, errs []error) {
 		}
 		return resources[i].Name < resources[j].Name
 	})
-	return resources, errs
+	return resources, gathered, errs
 }

@@ -110,14 +110,14 @@ func (c Clawband) List() ([]Resource, error) {
 		}
 	case "render":
 		for _, tool := range c.tools["render.list_services"] {
-			var body renderServices
+			var body clawbandRenderServices
 			if err := c.call(tool, "render.list_services", &body); err != nil {
 				return nil, err
 			}
 			out = append(out, body.resources()...)
 		}
 		for _, tool := range c.tools["render.list_postgres"] {
-			var body renderPostgres
+			var body clawbandRenderPostgres
 			if err := c.call(tool, "render.list_postgres", &body); err != nil {
 				// Best-effort, matching the direct transport.
 				continue
@@ -128,6 +128,83 @@ func (c Clawband) List() ([]Resource, error) {
 		return nil, fmt.Errorf("clawband: no capability mapping for provider %q", c.provider)
 	}
 	return out, nil
+}
+
+// --- Render, which the gateway reshapes --------------------------------------
+//
+// Vultr and Hetzner connectors pass their provider's payload through verbatim,
+// so those decode into the same types the direct transport uses. Render's does
+// not: it unwraps each `{"service": {...}}` envelope and returns a cursor-paged
+// object, and it reports region and plan under serviceDetails rather than on
+// the service itself. Assuming passthrough here produced a decode error that
+// emptied the Render inventory — which then read as seven deleted services.
+
+type clawbandRenderServices struct {
+	Services []struct {
+		ID             string `json:"id"`
+		Name           string `json:"name"`
+		Type           string `json:"type"`
+		Region         string `json:"region"`
+		Suspended      string `json:"suspended"`
+		Repo           string `json:"repo"`
+		Branch         string `json:"branch"`
+		ServiceDetails struct {
+			Plan   string `json:"plan"`
+			Region string `json:"region"`
+		} `json:"serviceDetails"`
+	} `json:"services"`
+}
+
+func (b clawbandRenderServices) resources() []Resource {
+	out := make([]Resource, 0, len(b.Services))
+	for _, s := range b.Services {
+		status := "active"
+		if s.Suspended == "suspended" {
+			status = "suspended"
+		}
+		region := s.Region
+		if region == "" {
+			region = s.ServiceDetails.Region
+		}
+		out = append(out, Resource{
+			Provider: "render",
+			ID:       s.ID,
+			Name:     s.Name,
+			Kind:     s.Type,
+			Status:   status,
+			Region:   region,
+			Size:     s.ServiceDetails.Plan,
+			Repo:     s.Repo,
+			Branch:   s.Branch,
+		})
+	}
+	return out
+}
+
+type clawbandRenderPostgres struct {
+	Postgres []struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Status string `json:"status"`
+		Region string `json:"region"`
+		Plan   string `json:"plan"`
+	} `json:"postgres"`
+}
+
+func (b clawbandRenderPostgres) resources() []Resource {
+	out := make([]Resource, 0, len(b.Postgres))
+	for _, p := range b.Postgres {
+		out = append(out, Resource{
+			Provider: "render",
+			ID:       p.ID,
+			Name:     p.Name,
+			Kind:     "postgres",
+			Status:   p.Status,
+			Region:   p.Region,
+			Size:     p.Plan,
+		})
+	}
+	return out
 }
 
 // --- MCP transport -----------------------------------------------------------
@@ -160,7 +237,7 @@ func clawbandRPC(baseURL, token, method string, params any, out any) error {
 		return err
 	}
 
-	req, err := http.NewRequest("POST", strings.TrimSuffix(baseURL, "/")+"/mcp", bytes.NewReader(body))
+	req, err := http.NewRequest("POST", clawbandEndpoint(baseURL), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -176,12 +253,12 @@ func clawbandRPC(baseURL, token, method string, params any, out any) error {
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("clawband: %s: %s: %s", method, resp.Status, clawbandTruncate(string(raw), 300))
+		return fmt.Errorf("clawband: %s: %s%s", method, resp.Status, clawbandBodyHint(raw))
 	}
 
 	var env rpcEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("clawband: %s: decode: %w", method, err)
+		return fmt.Errorf("clawband: %s: decode%s", method, clawbandBodyHint(raw))
 	}
 	if env.Error != nil {
 		return fmt.Errorf("clawband: %s: %s", method, env.Error.Message)
@@ -245,6 +322,32 @@ func clawbandSlug(s string) string {
 		s = strings.ReplaceAll(s, "__", "_")
 	}
 	return s
+}
+
+// clawbandBodyHint renders a failing response for a human. An HTML body means
+// the request reached a web app rather than the API, which is the symptom of a
+// CLAWBAND_URL pointing at the console instead of the backend — worth saying
+// outright, because the alternative is pasting a page of markup at someone.
+func clawbandBodyHint(raw []byte) string {
+	body := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(strings.ToLower(body), "<!doctype html") || strings.HasPrefix(body, "<html") {
+		return ": got an HTML page, not JSON — CLAWBAND_URL looks like the web console rather than the API host"
+	}
+	if body == "" {
+		return ""
+	}
+	return ": " + clawbandTruncate(body, 300)
+}
+
+// clawbandEndpoint builds the JSON-RPC URL, tolerating a base that already ends
+// in /mcp. That is the address clawband's own UI shows for MCP clients, so it is
+// the natural thing to paste — and appending blindly produced /mcp/mcp, which a
+// fronting web app answers with a 404 page. A wall of HTML is a terrible way to
+// learn you added one path segment too many.
+func clawbandEndpoint(baseURL string) string {
+	base := strings.TrimSuffix(baseURL, "/")
+	base = strings.TrimSuffix(base, "/mcp")
+	return strings.TrimSuffix(base, "/") + "/mcp"
 }
 
 func clawbandTruncate(s string, n int) string {

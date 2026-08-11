@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -178,7 +179,7 @@ func TestClawbandRenderDegradesWhenPostgresFails(t *testing.T) {
 	g := &stubGateway{
 		tools: []string{"render_list_services__globex", "render_list_postgres__globex"},
 		results: map[string]string{
-			"render_list_services__globex": `[{"service":{"id":"srv-1","name":"api","type":"web_service","region":"oregon"}}]`,
+			"render_list_services__globex": `{"next_cursor":"x","services":[{"id":"srv-1","name":"api","type":"web_service","suspended":"not_suspended","serviceDetails":{"plan":"starter","region":"oregon"}}]}`,
 		},
 		errors: map[string]string{"render_list_postgres__globex": "permission denied"},
 	}
@@ -218,5 +219,98 @@ func TestClawbandSlugMatchesGatewayNaming(t *testing.T) {
 	}
 	if got := clawbandSlug("render.list_postgres"); got != "render_list_postgres" {
 		t.Errorf("slug = %q", got)
+	}
+}
+
+// The address clawband's UI shows for MCP clients already ends in /mcp, so
+// pasting it is the obvious mistake; appending blindly produced /mcp/mcp and a
+// 404 HTML page from the fronting web app.
+func TestClawbandEndpointToleratesMCPSuffix(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://api.example.net", "https://api.example.net/mcp"},
+		{"https://api.example.net/", "https://api.example.net/mcp"},
+		{"https://example.net/mcp", "https://example.net/mcp"},
+		{"https://example.net/mcp/", "https://example.net/mcp"},
+	} {
+		if got := clawbandEndpoint(tc.in); got != tc.want {
+			t.Errorf("clawbandEndpoint(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// An HTML body means the request hit a web app, not the API. Saying so beats
+// printing a page of markup, which is what sent this debugging sideways.
+func TestClawbandHTMLResponseExplainsItself(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(404)
+		w.Write([]byte(`<!DOCTYPE html><html lang="en" class="example"><head>`))
+	}))
+	defer srv.Close()
+
+	_, err := DetectClawband(srv.URL, "k")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "web console rather than the API host") {
+		t.Errorf("error should name the likely cause, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "DOCTYPE") {
+		t.Errorf("error should not dump markup, got: %v", err)
+	}
+}
+
+// Render's connector does NOT pass the provider payload through: it unwraps
+// each {"service": {...}} envelope into a cursor-paged {"services": [...]}
+// object and reports region/plan under serviceDetails. Assuming passthrough —
+// as the Vultr and Hetzner connectors do — produced a decode error that emptied
+// the Render inventory, which reconcile then read as seven deleted services.
+//
+// These fixtures use synthetic gateway responses.
+func TestClawbandRenderRealPayloadShape(t *testing.T) {
+	g := &stubGateway{
+		tools: []string{"render_list_services__globex", "render_list_postgres__globex"},
+		results: map[string]string{
+			"render_list_services__globex": `{"next_cursor":"page-web","services":[
+				{"id":"srv-example-web","name":"acme-prod-web","type":"web_service",
+				 "branch":"master","repo":"https://github.com/example-org/acme",
+				 "suspended":"not_suspended",
+				 "serviceDetails":{"plan":"free","region":"oregon"}}]}`,
+			"render_list_postgres__globex": `{"next_cursor":"page-db","postgres":[
+				{"id":"dpg-example-db","name":"acme-prod-db",
+				 "status":"suspended","region":"oregon","plan":"basic_256mb"}]}`,
+		},
+	}
+	srv := g.server(t)
+	defer srv.Close()
+
+	found, err := DetectClawband(srv.URL, "k")
+	if err != nil || len(found) != 1 {
+		t.Fatalf("discover: %v", err)
+	}
+	got, err := found[0].List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want service + postgres, got %d: %+v", len(got), got)
+	}
+
+	svc := got[0]
+	if svc.ID != "srv-example-web" || svc.Name != "acme-prod-web" || svc.Kind != "web_service" {
+		t.Errorf("service mismapped: %+v", svc)
+	}
+	// region and plan live under serviceDetails in this shape.
+	if svc.Region != "oregon" || svc.Size != "free" {
+		t.Errorf("serviceDetails fields not read: region=%q size=%q", svc.Region, svc.Size)
+	}
+	// Repo/branch feed `import` writing a source block for provenance.
+	if svc.Repo == "" || svc.Branch != "master" {
+		t.Errorf("git link lost: repo=%q branch=%q", svc.Repo, svc.Branch)
+	}
+
+	db := got[1]
+	if db.Kind != "postgres" || db.Status != "suspended" || db.Size != "basic_256mb" {
+		t.Errorf("postgres mismapped: %+v", db)
 	}
 }
