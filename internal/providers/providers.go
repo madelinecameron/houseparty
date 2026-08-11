@@ -51,18 +51,44 @@ type Provider interface {
 // token (so the CLI can tell the user what it could not check).
 func Detected() (active []Provider, skipped []string) {
 	candidates := []struct {
-		env string
-		mk  func(string) Provider
+		env     string
+		account string // Clawband integration account, per provider
+		mk      func(string) Provider
 	}{
-		{"HETZNER_TOKEN", func(t string) Provider { return &Hetzner{Token: t} }},
-		{"VULTR_API_KEY", func(t string) Provider { return &Vultr{Token: t} }},
-		{"RENDER_API_KEY", func(t string) Provider { return &Render{Token: t} }},
+		{"HETZNER_TOKEN", "CLAWBAND_HETZNER_ACCOUNT", func(t string) Provider { return &Hetzner{Token: t} }},
+		{"VULTR_API_KEY", "CLAWBAND_VULTR_ACCOUNT", func(t string) Provider { return &Vultr{Token: t} }},
+		{"RENDER_API_KEY", "CLAWBAND_RENDER_ACCOUNT", func(t string) Provider { return &Render{Token: t} }},
 	}
+
+	cbToken := os.Getenv("CLAWBAND_TOKEN")
+	cbURL := os.Getenv("CLAWBAND_URL")
+
 	for _, c := range candidates {
+		name := c.mk("").Name()
+
+		// Prefer the gateway when it is configured for this provider: it means
+		// houseparty holds no credential for it at all. A direct token stays
+		// usable as a fallback, so a gateway outage degrades rather than blinds.
+		if account := os.Getenv(c.account); cbToken != "" && account != "" {
+			if cbURL == "" {
+				skipped = append(skipped, fmt.Sprintf("%s (set CLAWBAND_URL)", name))
+				continue
+			}
+			active = append(active, &Clawband{
+				BaseURL: cbURL, Token: cbToken, Provider: name, AccountID: account,
+			})
+			continue
+		}
+
 		if tok := os.Getenv(c.env); tok != "" {
 			active = append(active, c.mk(tok))
+			continue
+		}
+
+		if cbToken != "" {
+			skipped = append(skipped, fmt.Sprintf("%s (set %s or %s)", name, c.env, c.account))
 		} else {
-			skipped = append(skipped, fmt.Sprintf("%s (set %s)", c.mk("").Name(), c.env))
+			skipped = append(skipped, fmt.Sprintf("%s (set %s)", name, c.env))
 		}
 	}
 	return active, skipped

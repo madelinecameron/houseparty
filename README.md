@@ -181,6 +181,34 @@ houseparty init acme prod --provision hetzner \     # actually creates the box
 Customize the stack by dropping `stacks/standard-web.yaml` (see
 `stacks/standard-web.yaml.example`).
 
+## Provider credentials, or none at all
+
+Inventory reads use `HETZNER_TOKEN`, `VULTR_API_KEY` and `RENDER_API_KEY`.
+Use read-only credentials for discovery wherever the provider supports them.
+
+The alternative is to read inventory through a Clawband
+execution gateway, so **houseparty holds no provider credential**. Clawband keeps
+the key encrypted and enforces a per-key tool allowlist, which is how a Vultr
+credential becomes effectively read-only: a key permitted only
+`vultr.list_instances` cannot delete an instance.
+
+```sh
+export CLAWBAND_URL=https://clawband.your-tailnet.ts.net
+export CLAWBAND_TOKEN=...                 # a Clawband key, not a provider key
+export CLAWBAND_VULTR_ACCOUNT=...         # integration_account_id per provider
+export CLAWBAND_HETZNER_ACCOUNT=...
+export CLAWBAND_RENDER_ACCOUNT=...
+```
+
+Configured per provider: with only `CLAWBAND_VULTR_ACCOUNT` set, Vultr comes
+through the gateway while the others still use their direct tokens if present.
+The gateway is preferred where configured; the direct token remains a fallback,
+so an outage degrades that provider rather than blinding houseparty.
+
+A provider that is neither configured nor tokened is *skipped*, and skipped is
+not the same as empty — `status` will not report a service as deleted just
+because its provider was never queried.
+
 ## Agents (MCP)
 
 houseparty is also an MCP server, so agents operate infra through typed tools:

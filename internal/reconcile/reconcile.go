@@ -63,7 +63,25 @@ type Inputs struct {
 	Resources []providers.Resource
 	// ProvidersSkipped are provider names whose creds were absent.
 	ProvidersSkipped []string
+	// ProvidersChecked names the providers whose inventory is present in
+	// Resources. Empty means "assume everything in Resources is complete",
+	// which keeps older callers and tests behaving as before.
+	ProvidersChecked []string
 	TailscaleSkipped string // non-empty reason if tailscale was not consulted
+}
+
+// checked reports whether a provider's inventory was actually gathered, and so
+// whether a missing resource means the resource is gone rather than unlooked-for.
+func (in Inputs) checked(provider string) bool {
+	if len(in.ProvidersChecked) == 0 {
+		return true
+	}
+	for _, p := range in.ProvidersChecked {
+		if p == provider {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Report) add(sev Severity, ref, msg string) {
@@ -162,8 +180,12 @@ func reconcileService(rep *Report, env *registry.Env, svc *registry.Service, ref
 		}
 	}
 
-	// Provider checks for services with a known provider id.
-	if in.Resources != nil && svc.ProviderID != "" {
+	// Provider checks for services with a known provider id — but only for
+	// providers whose inventory was actually gathered. Absence is only evidence
+	// of deletion if we looked: with one provider configured and another not,
+	// every service on the unchecked provider would otherwise be reported as
+	// deleted, which is both alarming and wrong.
+	if in.Resources != nil && svc.ProviderID != "" && in.checked(svc.Provider) {
 		var found *providers.Resource
 		for i := range in.Resources {
 			if in.Resources[i].Provider == svc.Provider && in.Resources[i].ID == svc.ProviderID {
