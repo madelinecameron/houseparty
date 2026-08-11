@@ -56,11 +56,13 @@ func runTags(ctx *Context, args []string) error {
 		return nil
 	}
 
-	fmt.Fprintln(ctx.Out, ui.Bold("Per-host tags"), ui.Dim("(run on each box, or via `houseparty run`)"))
+	fmt.Fprintln(ctx.Out, ui.Bold("Per-host tags"), ui.Dim("(run on each box; add the tagOwners below to your ACL first)"))
 	for _, host := range sortedKeys(hostTags) {
 		tags := sortedKeys(hostTags[host])
 		fmt.Fprintf(ctx.Out, "  %s\n", ui.Cyan(host))
-		fmt.Fprintf(ctx.Out, "    sudo tailscale set --advertise-tags=%s\n", strings.Join(tags, ","))
+		// `tailscale set` has no --advertise-tags; the flag lives on `up`, and
+		// re-tagging re-authenticates the node, so this cannot be a `set`.
+		fmt.Fprintf(ctx.Out, "    sudo tailscale up --advertise-tags=%s\n", strings.Join(tags, ","))
 	}
 
 	fmt.Fprintln(ctx.Out)
