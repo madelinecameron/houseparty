@@ -97,20 +97,14 @@ func Run(envs []*registry.Env, in Inputs) *Report {
 		rep.Unchecked = append(rep.Unchecked, s)
 	}
 
-	// Index which hosts / provider ids the registry claims, to spot untracked
-	// reality afterwards.
-	claimedHosts := map[string]bool{}
-	claimedProvIDs := map[string]bool{}
+	// What the registry claims, so untracked reality stands out afterwards.
+	// Shared with the cost estimator so "untracked" and "orphan" cannot drift
+	// apart into two different definitions.
+	claims := registry.Own(envs)
 
 	for _, env := range envs {
 		for _, svc := range env.Services {
 			ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
-			if svc.Host != "" {
-				claimedHosts[shortHost(svc.Host)] = true
-			}
-			if svc.ProviderID != "" {
-				claimedProvIDs[svc.Provider+"/"+svc.ProviderID] = true
-			}
 			reconcileService(rep, env, svc, ref, in)
 		}
 	}
@@ -118,7 +112,10 @@ func Run(envs []*registry.Env, in Inputs) *Report {
 	// Untracked reality: things that exist but no manifest references.
 	if in.Status != nil {
 		for _, n := range in.Status.Nodes {
-			if n.Host == "" || claimedHosts[shortHost(n.Host)] {
+			if n.Host == "" {
+				continue
+			}
+			if _, claimed := claims.Host(n.Host); claimed {
 				continue
 			}
 			// Only flag nodes that look like project infra (carry a tag), to
@@ -129,7 +126,7 @@ func Run(envs []*registry.Env, in Inputs) *Report {
 		}
 	}
 	for _, res := range in.Resources {
-		if claimedProvIDs[res.Provider+"/"+res.ID] {
+		if _, claimed := claims.Resource(res.Provider, res.ID); claimed {
 			continue
 		}
 		rep.add(SevInfo, res.Name, fmt.Sprintf("%s resource %q (%s) is not in any manifest", res.Provider, res.Name, res.Kind))
@@ -217,5 +214,3 @@ func isDown(status string) bool {
 		return true
 	}
 }
-
-func shortHost(h string) string { return strings.SplitN(strings.TrimSuffix(h, "."), ".", 2)[0] }

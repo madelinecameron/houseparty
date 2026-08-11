@@ -77,21 +77,13 @@ type Report struct {
 func Estimate(envs []*registry.Env, res []providers.Resource, book Book) *Report {
 	rep := &Report{ByProject: map[string]float64{}}
 
-	// Index declared provider ids -> the service ref that owns them.
-	owner := map[string]registry.Ref{} // "provider/id" -> ref
-	for _, env := range envs {
-		for _, svc := range env.Services {
-			if svc.ProviderID != "" {
-				owner[svc.Provider+"/"+svc.ProviderID] = registry.Ref{
-					Project: env.Project, Env: env.Env, Service: svc.Name,
-				}
-			}
-		}
-	}
+	// An orphan is exactly what `status` calls untracked, so both read the same
+	// index rather than each deciding for itself what the registry claims.
+	claims := registry.Own(envs)
 
 	for _, r := range res {
 		monthly, priced := book.price(r)
-		ref, owned := owner[r.Provider+"/"+r.ID]
+		ref, owned := claims.Resource(r.Provider, r.ID)
 		line := Line{
 			Provider:   r.Provider,
 			Name:       r.Name,
