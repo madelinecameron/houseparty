@@ -61,6 +61,7 @@ type Command struct {
 var commands = []*Command{
 	cmdFind, cmdJoin, cmdLs, cmdRun, cmdStatus, cmdRegister,
 	cmdDeploy, cmdInit, cmdTags, cmdValidate, cmdCost, cmdProvenance, cmdFleet, cmdMCP, cmdConfig, cmdImport,
+	cmdDev, cmdAuth,
 }
 
 // Main is the entrypoint. It returns a process exit code.
@@ -142,7 +143,11 @@ func Main(args []string) int {
 	}
 
 	if err := cmd.Run(ctx, subArgs); err != nil {
-		ui.Errorf("%v", err)
+		// An empty message means the command already printed everything useful
+		// and only needs the exit code — `dev check` in CI, for instance.
+		if err.Error() != "" {
+			ui.Errorf("%v", err)
+		}
 		return 1
 	}
 	return 0

@@ -146,9 +146,11 @@ func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) 
 		return s.toolProvenance(rawArgs)
 	case "houseparty_fleet":
 		return s.toolFleet(rawArgs)
-	default:
-		return "", fmt.Errorf("unknown tool %q", name)
 	}
+	if out, handled, err := s.dispatchDev(name, rawArgs); handled {
+		return out, err
+	}
+	return "", fmt.Errorf("unknown tool %q", name)
 }
 
 func (s *Server) loadRegistry() (*registry.Registry, error) {

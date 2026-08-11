@@ -164,3 +164,98 @@ deploy return plans. Register writes manifests with secret references.
 make lint      # gofmt + vet + tests
 make race      # tests under the race detector
 ```
+
+## The development contract
+
+Deploying was solved; *starting something on your laptop* was not. Half this
+fleet had no entry point at all, and the half that did disagreed — some
+repositories had `run`, some `dev`, some `sim`, and twenty had only `lint`. An
+agent arriving at a project had to reverse-engineer how to start it every time.
+
+`houseparty dev` fixes that with a contract rather than a runner:
+
+```sh
+houseparty dev contract          # what the verbs mean and must guarantee
+houseparty dev list              # every project with a working copy
+houseparty dev up acme       # start it — returns only when it is usable
+houseparty dev url acme      # where it landed
+houseparty dev logs acme     # bounded, non-following
+houseparty dev down acme     # stop it, keeping the data
+houseparty dev check acme    # does this repo conform (--run to exercise it)
+```
+
+The registry says **where the checkout is**. The repository's own Makefile says
+**what starting means**. Nothing here knows whether a project is Compose, uv,
+dotnet or Expo underneath, which is the point — no single runner starts a Unity
+editor and a Postgres cluster, so Compose is one implementation of the contract
+rather than the interface to it.
+
+### The semantics are the load-bearing part
+
+The verb names are the easy half. These are the requirements, and each one is
+here because it is a failure that has actually happened:
+
+- **`up` blocks until the project is serving**, not until containers exist. The
+  most common agent failure by far is start, probe, connection refused, conclude
+  the project is broken. `docker compose up --wait` does this, and `dev check`
+  fails a Makefile that omits it.
+- **`up` is idempotent.** Agents retry.
+- **`logs` is bounded and does not follow.** An unbounded `logs` pulls a hundred
+  thousand lines into an agent's context; a following one blocks forever.
+- **`down` preserves data.** Wiping the database is a separate, explicitly named
+  target, so tidying up can never destroy state.
+- **`url` exists** because agents otherwise guess port 3000 and are wrong.
+
+`houseparty dev check` reads the Makefile for exactly these mistakes — a target
+that exists but misbehaves is worse than a missing one, because it looks
+conformant. `--run` goes further and exercises the contract for real: up, then
+status with no grace period, then a second up, then down twice.
+
+## Logging in, without a back door
+
+Agents need to be users of the apps they work on. The tempting answer is a
+dev-only endpoint that mints a session, and it is wrong twice over: it puts
+auth-bypass code in production repositories, and it means the login flow — the
+most security-critical path in the app — is the one path never exercised.
+
+So there is no bypass. The agent signs up and logs in through the app's own
+forms, exactly as a person does, and `houseparty auth` remembers what it used:
+
+```sh
+houseparty auth get acme      # least-privileged seat by default
+houseparty auth add acme agent@example.invalid <password> --role member
+houseparty auth worked acme agent@example.invalid
+houseparty auth list
+```
+
+**It is a cache, not a source of truth.** The account lives in a local database,
+so `make nuke` deletes it and leaves the entry behind. `get` therefore reports
+how long since the credential last worked, and the loop is self-healing:
+
+```
+get → try to log in → on failure: sign up through the app, add, retry
+```
+
+Nothing needs seeding, so no repository grows schema-aware fixture code that
+rots at the next migration. A fresh machine simply registers again.
+
+`get` returns the **least privileged** stored seat unless a role is named, since
+an agent handed owner rights for a task that needed none will eventually delete
+something.
+
+### Where this does not reach
+
+Apps that only sign in with OAuth have no
+password to store and no signup form to drive. Three options, in the order worth
+trying: point the app at a local IdP in its dev stack (a config change, no app
+code), use a real test account at the provider, or have agents work at the API
+layer with a token. The registry records the gap rather than letting `auth get`
+fail mysteriously.
+
+## MCP
+
+All of the above is exposed over MCP — `houseparty_dev`, `houseparty_dev_list`,
+`houseparty_dev_check`, `houseparty_auth_get/add/worked` — so an agent gets typed
+tools with schemas rather than a command vocabulary to memorise and write shell
+for. That is deliberate: the goal is fewer things an agent has to invent, not a
+cleverer CLI.

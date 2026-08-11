@@ -12,6 +12,10 @@ import (
 
 // toolDefs returns the MCP tool catalog with JSON Schemas.
 func toolDefs() []map[string]any {
+	return append(registryToolDefs(), devToolDefs()...)
+}
+
+func registryToolDefs() []map[string]any {
 	str := map[string]any{"type": "string"}
 	return []map[string]any{
 		{
