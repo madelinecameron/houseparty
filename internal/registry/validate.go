@@ -83,12 +83,48 @@ func (e *Env) Validate() error {
 				add("%s: %q looks like a raw secret — store a pointer (op://, render-env://, env://) instead", where, redact(ptr))
 			}
 		}
+		validateSource(add, s, where)
 	}
 
 	if len(errs) > 0 {
 		return fmt.Errorf("invalid manifest:\n    - %s", strings.Join(errs, "\n    - "))
 	}
 	return nil
+}
+
+var validRevisionFrom = map[string]bool{
+	RevisionFromKamal: true, RevisionFromRenderAPI: true,
+	RevisionFromFile: true, RevisionFromImageLabel: true,
+}
+
+// validateSource checks the optional source block: a known revision_from, and
+// that the chosen reader has what it needs (a shell for the box-based readers,
+// a render id for render-api). repo is public metadata and needs no secret guard.
+func validateSource(add func(string, ...any), s *Service, where string) {
+	src := s.Source
+	if src == nil {
+		return
+	}
+	if src.RevisionFrom == "" {
+		return // repo/branch documented, but no drift-reading configured — allowed
+	}
+	if !validRevisionFrom[src.RevisionFrom] {
+		add("%s: unknown source.revision_from %q (kamal|render-api|file|image-label)", where, src.RevisionFrom)
+		return
+	}
+	if src.Repo == "" {
+		add("%s: source.revision_from is set but source.repo is empty (nothing to compare against)", where)
+	}
+	switch src.RevisionFrom {
+	case RevisionFromRenderAPI:
+		if s.ProviderID == "" && (s.Deploy == nil || s.Deploy.Service == "") {
+			add("%s: source.revision_from=render-api needs provider_id or deploy.service (the srv-... id)", where)
+		}
+	case RevisionFromKamal, RevisionFromFile, RevisionFromImageLabel:
+		if !s.Shellable() {
+			add("%s: source.revision_from=%q reads the box over a shell, but connect=%q has none", where, src.RevisionFrom, s.Connect)
+		}
+	}
 }
 
 func mapValues(m map[string]string) []string {

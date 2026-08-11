@@ -16,9 +16,16 @@ import (
 	"io"
 	"strings"
 
+	"time"
+
 	"houseparty/internal/config"
 	"houseparty/internal/connect"
+	"houseparty/internal/cost"
 	"houseparty/internal/deploy"
+	"houseparty/internal/fabric"
+	"houseparty/internal/fleet"
+	"houseparty/internal/poppybridge"
+	"houseparty/internal/provenance"
 	"houseparty/internal/providers"
 	"houseparty/internal/reconcile"
 	"houseparty/internal/registry"
@@ -133,6 +140,12 @@ func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) 
 		return s.toolJoinCommand(rawArgs)
 	case "houseparty_deploy_plan":
 		return s.toolDeployPlan(rawArgs)
+	case "houseparty_cost":
+		return s.toolCost(rawArgs)
+	case "houseparty_provenance":
+		return s.toolProvenance(rawArgs)
+	case "houseparty_fleet":
+		return s.toolFleet(rawArgs)
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
@@ -238,6 +251,142 @@ func (s *Server) toolStatus(raw json.RawMessage) (string, error) {
 		in.Resources, _ = providers.GatherAll(active)
 	}
 	return jsonString(reconcile.Run(envs, in))
+}
+
+func (s *Server) toolCost(raw json.RawMessage) (string, error) {
+	var args struct {
+		Project string `json:"project"`
+		Env     string `json:"env"`
+	}
+	_ = json.Unmarshal(raw, &args)
+	reg, err := s.loadRegistry()
+	if err != nil {
+		return "", err
+	}
+	var envs []*registry.Env
+	switch {
+	case args.Project != "" && args.Env != "":
+		m, err := reg.Resolve(args.Project, args.Env, "")
+		if err != nil {
+			return "", err
+		}
+		envs = []*registry.Env{m.Env}
+	case args.Project != "":
+		envs = reg.EnvsOf(args.Project)
+	default:
+		envs = reg.Envs
+	}
+
+	book, err := cost.DefaultBook()
+	if err != nil {
+		return "", err
+	}
+	active, skipped := providers.Detected()
+	var res []providers.Resource
+	if len(active) > 0 {
+		res, _ = providers.GatherAll(active)
+	}
+	rep := cost.Estimate(envs, res, book)
+	rep.Unchecked = skipped
+	return jsonString(rep)
+}
+
+func (s *Server) toolProvenance(raw json.RawMessage) (string, error) {
+	var args struct {
+		Project string `json:"project"`
+		Env     string `json:"env"`
+		Service string `json:"service"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "", err
+	}
+	reg, err := s.loadRegistry()
+	if err != nil {
+		return "", err
+	}
+	m, err := reg.Resolve(args.Project, args.Env, args.Service)
+	if err != nil {
+		return "", err
+	}
+	var svcs []*registry.Service
+	if m.Service != nil {
+		svcs = []*registry.Service{m.Service}
+	} else {
+		svcs = m.Env.Services
+	}
+
+	var plans []map[string]any
+	for _, sv := range svcs {
+		read, err := provenance.PlanRead(sv)
+		if err != nil {
+			plans = append(plans, map[string]any{"service": sv.Name, "error": err.Error()})
+			continue
+		}
+		if read == nil {
+			continue // no source declared — omit from the plan
+		}
+		entry := map[string]any{
+			"service":       sv.Name,
+			"revision_from": read.Method,
+			"reads_by":      read.Note,
+		}
+		if sv.Source != nil {
+			entry["repo"] = sv.Source.Repo
+			entry["branch"] = provenance.Branch(sv.Source)
+		}
+		plans = append(plans, entry)
+	}
+	return jsonString(plans)
+}
+
+func (s *Server) toolFleet(_ json.RawMessage) (string, error) {
+	path := s.Cfg.FabricPath
+	if path == "" {
+		path = fabric.DefaultPath(s.Cfg.RegistryPath, config.ConfigDir())
+	}
+	fab, err := fabric.Load(path)
+	if err != nil {
+		return "", err
+	}
+	if len(fab.Toolchain.Tools) == 0 {
+		return "", fmt.Errorf("%s has no toolchain.tools", fab.SourcePath())
+	}
+
+	var machines []poppybridge.MachineTools
+	note := ""
+	if poppybridge.Available() {
+		if f, err := poppybridge.Load(5 * time.Second); err == nil {
+			machines = f.Installed()
+		} else {
+			note = "poppy status --json failed: " + err.Error()
+		}
+	} else {
+		note = "poppy not on PATH — installed versions unknown"
+	}
+
+	var tagsOf func(string) []string
+	if tsnet.Available() {
+		if st, err := tsnet.Fetch(); err == nil {
+			tagsOf = func(m string) []string {
+				if n := st.Lookup(m); n != nil {
+					return n.Tags
+				}
+				return nil
+			}
+		}
+	}
+
+	rep := fleet.Reconcile(fab.Toolchain, machines, tagsOf)
+	out := map[string]any{
+		"channel":   fab.Toolchain.Channel,
+		"converged": rep.Converged(),
+		"machines":  rep.Rows,
+		"contract":  rep.Contract,
+	}
+	if note != "" {
+		out["note"] = note
+	}
+	return jsonString(out)
 }
 
 func (s *Server) toolJoinCommand(raw json.RawMessage) (string, error) {
