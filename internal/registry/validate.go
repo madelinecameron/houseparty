@@ -17,7 +17,8 @@ var validConnect = map[ConnectMethod]bool{
 
 var validRole = map[Role]bool{
 	RoleApp: true, RoleWorker: true, RolePostgres: true,
-	RoleRedis: true, RoleProxy: true, RoleCron: true, RoleOther: true,
+	RoleRedis: true, RoleProxy: true, RoleCron: true,
+	RoleMachine: true, RoleOther: true,
 }
 
 // Validate checks structural invariants of a single env manifest. It aggregates

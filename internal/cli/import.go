@@ -235,8 +235,9 @@ func serviceFromResource(r providers.Resource, service string) *registry.Service
 		// Render exposes both the connected git repo and the deployed commit via
 		// its API — so provenance can read the running revision AND compare it to
 		// the repo tip out of the box. Only git-linked services carry a repo;
-		// managed Postgres and image-only services don't, and get no source.
-		if r.Repo != "" && role != registry.RolePostgres && role != registry.RoleRedis {
+		// managed Postgres, image-only services and bare machines don't, and get
+		// no source — a box that deploys nothing has no revision to read.
+		if r.Repo != "" && !hasNoDeployedRevision(role) {
 			svc.Source = &registry.Source{
 				Repo:         r.Repo,
 				Branch:       r.Branch,
@@ -251,6 +252,23 @@ func serviceFromResource(r providers.Resource, service string) *registry.Service
 	return svc
 }
 
+// hasNoDeployedRevision reports whether a role is one that never runs deployed
+// code, and so should never be given a source block for provenance to read.
+func hasNoDeployedRevision(role registry.Role) bool {
+	switch role {
+	case registry.RolePostgres, registry.RoleRedis, registry.RoleMachine:
+		return true
+	}
+	return false
+}
+
+// kindToRole maps a provider's resource kind to a role.
+//
+// Note that no kind maps to RoleMachine: providers report a development VM and
+// an application server both as "server", so nothing here can tell them apart.
+// Rather than guess from the environment segment — dev environments do host
+// real services — import labels these "app" and leaves the correction to the
+// operator, which the dry-run plan shows before anything is written.
 func kindToRole(kind string) registry.Role {
 	switch strings.ToLower(kind) {
 	case "server", "instance", "web", "app":

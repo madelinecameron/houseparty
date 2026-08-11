@@ -30,7 +30,7 @@ Flags:
   --project        project name (required)
   --env            environment name (required)
   --service        service name (required)
-  --role           app|worker|postgres|redis|proxy|cron|other  (default: app)
+  --role           app|worker|postgres|redis|proxy|cron|machine|other  (default: app)
   --provider       hetzner|vultr|render|local|...
   --connect        tailscale-ssh|ssh|render-ssh|provider-api  (default: tailscale-ssh)
   --host           MagicDNS name / FQDN / IP
