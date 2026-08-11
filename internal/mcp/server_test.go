@@ -112,7 +112,7 @@ func TestToolCallFind(t *testing.T) {
 func TestJoinCommandNeverLeaksSecret(t *testing.T) {
 	s := testServer(t)
 	res := roundtrip(t, s,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"houseparty_join_command","arguments":{"project":"acme","env":"prod","service":"db"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"houseparty_join","arguments":{"project":"acme","env":"prod","service":"db"}}}`,
 	)
 	text := res[6]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if !strings.Contains(text, "op://vault/db/url") {

@@ -18,9 +18,14 @@ func env() *registry.Env {
 	}
 }
 
+// scopeOf is the common case in these tests: the scope is the whole registry,
+// so ownership is derived from the same envs. TestScopedRunDoesNotOrphanOther
+// covers the case where they differ.
+func scopeOf(envs ...*registry.Env) []*registry.Env { return envs }
+
 func TestMissingHostIsError(t *testing.T) {
 	in := Inputs{Status: &tsnet.Status{}} // empty tailnet
-	rep := Run([]*registry.Env{env()}, in)
+	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	if rep.Max() < SevError {
 		t.Fatalf("expected an error finding, got max=%v", rep.Max())
 	}
@@ -39,7 +44,7 @@ func TestOnlineHostIsOK(t *testing.T) {
 	in := Inputs{Status: &tsnet.Status{
 		Nodes: []*tsnet.Node{{Host: "acme-prod-web", Online: true, Addrs: []string{"100.64.0.1"}, Tags: []string{"tag:acme", "tag:prod"}}},
 	}}
-	rep := Run([]*registry.Env{env()}, in)
+	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	if rep.Max() >= SevError {
 		t.Fatalf("did not expect errors, got %+v", rep.Findings)
 	}
@@ -49,7 +54,7 @@ func TestMissingTagIsWarn(t *testing.T) {
 	in := Inputs{Status: &tsnet.Status{
 		Nodes: []*tsnet.Node{{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme"}}}, // missing tag:prod
 	}}
-	rep := Run([]*registry.Env{env()}, in)
+	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	var warned bool
 	for _, f := range rep.Findings {
 		if f.Severity == SevWarn && f.Ref == "acme/prod/web" {
@@ -66,7 +71,7 @@ func TestSuspendedProviderResourceWarns(t *testing.T) {
 		Status:    &tsnet.Status{Nodes: []*tsnet.Node{{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}}}},
 		Resources: []providers.Resource{{Provider: "render", ID: "dpg-x", Name: "acme-db", Kind: "postgres", Status: "suspended"}},
 	}
-	rep := Run([]*registry.Env{env()}, in)
+	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	var warned bool
 	for _, f := range rep.Findings {
 		if f.Severity == SevWarn && f.Ref == "acme/prod/db" {
@@ -85,7 +90,7 @@ func TestUntrackedTaggedNodeIsInfo(t *testing.T) {
 			{Host: "mystery-box", Online: true, Tags: []string{"tag:unknown"}},
 		},
 	}}
-	rep := Run([]*registry.Env{env()}, in)
+	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	var info bool
 	for _, f := range rep.Findings {
 		if f.Severity == SevInfo && f.Ref == "mystery-box" {
@@ -105,10 +110,75 @@ func TestUntaggedNodeNotFlagged(t *testing.T) {
 			{Host: "example-laptop", Online: true},
 		},
 	}}
-	rep := Run([]*registry.Env{env()}, in)
+	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
 	for _, f := range rep.Findings {
 		if f.Ref == "example-laptop" {
 			t.Fatalf("untagged personal node should not be flagged: %+v", f)
 		}
+	}
+}
+
+// Reconciling one env still sweeps the whole tailnet and every provider, so
+// ownership must be judged against the whole registry. Judging it against the
+// scope reported every other project as untracked drift — the more envs you
+// had, the more noise a narrow `status` produced.
+func TestScopedRunDoesNotOrphanOtherProjects(t *testing.T) {
+	other := &registry.Env{
+		Project: "globex", Env: "prod",
+		Services: []*registry.Service{
+			{Name: "web", Role: registry.RoleApp, Connect: registry.ConnectTailscaleSSH, Host: "globex-prod-web", Tags: []string{"tag:globex"}},
+			{Name: "db", Role: registry.RolePostgres, Connect: registry.ConnectProviderAPI, Provider: "render", ProviderID: "dpg-globex"},
+		},
+	}
+	in := Inputs{
+		Status: &tsnet.Status{Nodes: []*tsnet.Node{
+			{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}},
+			{Host: "globex-prod-web", Online: true, Tags: []string{"tag:globex"}},
+		}},
+		Resources: []providers.Resource{
+			{Provider: "render", ID: "dpg-x", Name: "acme-db", Kind: "postgres"},
+			{Provider: "render", ID: "dpg-globex", Name: "globex-db", Kind: "postgres"},
+		},
+	}
+
+	// Scope: acme only. Claims: the whole registry.
+	all := scopeOf(env(), other)
+	rep := Run(scopeOf(env()), registry.Own(all), in)
+
+	for _, f := range rep.Findings {
+		if f.Ref == "globex-prod-web" || f.Ref == "globex-db" {
+			t.Errorf("globex is in the registry but was reported untracked: %s", f.Message)
+		}
+	}
+}
+
+// The complement: something genuinely in no manifest is still reported when
+// the run is scoped, or narrowing `status` would hide real drift.
+func TestScopedRunStillReportsTrueOrphans(t *testing.T) {
+	in := Inputs{
+		Status: &tsnet.Status{Nodes: []*tsnet.Node{
+			{Host: "acme-prod-web", Online: true, Tags: []string{"tag:acme", "tag:prod"}},
+			{Host: "mystery-box", Online: true, Tags: []string{"tag:unknown"}},
+		}},
+		Resources: []providers.Resource{
+			{Provider: "hetzner", ID: "999", Name: "forgotten-vps", Kind: "server"},
+		},
+	}
+	rep := Run(scopeOf(env()), registry.Own(scopeOf(env())), in)
+
+	var sawNode, sawResource bool
+	for _, f := range rep.Findings {
+		if f.Ref == "mystery-box" {
+			sawNode = true
+		}
+		if f.Ref == "forgotten-vps" {
+			sawResource = true
+		}
+	}
+	if !sawNode {
+		t.Error("an untagged-by-any-manifest tailnet node should still be reported")
+	}
+	if !sawResource {
+		t.Error("a provider resource in no manifest should still be reported")
 	}
 }

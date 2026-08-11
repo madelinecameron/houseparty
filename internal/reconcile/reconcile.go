@@ -81,9 +81,16 @@ func (r *Report) Max() Severity {
 	return m
 }
 
-// Run reconciles the given envs against live inputs. Pass a single env for
+// Run reconciles scope against live inputs. Pass a single env for
 // `status <project> <env>`, or every env for a full sweep.
-func Run(envs []*registry.Env, in Inputs) *Report {
+//
+// claims is what the *whole* registry accounts for, which is not the same as
+// scope: reconciling one env still sweeps every live node and resource, and
+// another project's database is that project's, not untracked. Passing the
+// scope here instead would report the rest of the fleet as drift. Nil means
+// "nothing is claimed", so callers narrowing the scope must build it from the
+// full registry — see registry.Own.
+func Run(scope []*registry.Env, claims *registry.Ownership, in Inputs) *Report {
 	rep := &Report{}
 	if in.Status != nil {
 		rep.SourcesRun = append(rep.SourcesRun, "tailscale")
@@ -97,20 +104,13 @@ func Run(envs []*registry.Env, in Inputs) *Report {
 		rep.Unchecked = append(rep.Unchecked, s)
 	}
 
-	// Index which hosts / provider ids the registry claims, to spot untracked
-	// reality afterwards.
-	claimedHosts := map[string]bool{}
-	claimedProvIDs := map[string]bool{}
+	if claims == nil {
+		claims = registry.Own(nil)
+	}
 
-	for _, env := range envs {
+	for _, env := range scope {
 		for _, svc := range env.Services {
 			ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
-			if svc.Host != "" {
-				claimedHosts[shortHost(svc.Host)] = true
-			}
-			if svc.ProviderID != "" {
-				claimedProvIDs[svc.Provider+"/"+svc.ProviderID] = true
-			}
 			reconcileService(rep, env, svc, ref, in)
 		}
 	}
@@ -118,7 +118,10 @@ func Run(envs []*registry.Env, in Inputs) *Report {
 	// Untracked reality: things that exist but no manifest references.
 	if in.Status != nil {
 		for _, n := range in.Status.Nodes {
-			if n.Host == "" || claimedHosts[shortHost(n.Host)] {
+			if n.Host == "" {
+				continue
+			}
+			if _, claimed := claims.Host(n.Host); claimed {
 				continue
 			}
 			// Only flag nodes that look like project infra (carry a tag), to
@@ -129,7 +132,7 @@ func Run(envs []*registry.Env, in Inputs) *Report {
 		}
 	}
 	for _, res := range in.Resources {
-		if claimedProvIDs[res.Provider+"/"+res.ID] {
+		if _, claimed := claims.Resource(res.Provider, res.ID); claimed {
 			continue
 		}
 		rep.add(SevInfo, res.Name, fmt.Sprintf("%s resource %q (%s) is not in any manifest", res.Provider, res.Name, res.Kind))
@@ -217,5 +220,3 @@ func isDown(status string) bool {
 		return true
 	}
 }
-
-func shortHost(h string) string { return strings.SplitN(strings.TrimSuffix(h, "."), ".", 2)[0] }

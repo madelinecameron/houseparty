@@ -71,27 +71,39 @@ type Report struct {
 	Unchecked []string           `json:"unchecked,omitempty"`
 }
 
-// Estimate correlates the given envs against live provider resources. envs is
-// the scope (one project, one env, or the whole registry); res is the live
+// Estimate correlates scope against live provider resources. scope is what to
+// price (one project, one env, or the whole registry); res is the live
 // inventory already gathered by the provider sweep.
-func Estimate(envs []*registry.Env, res []providers.Resource, book Book) *Report {
+//
+// claims is what the *whole* registry accounts for. It is separate from scope
+// because the provider sweep is global: when scope is one project, another
+// project's server is out of scope but emphatically not an orphan, and pricing
+// it as one turns every scoped run into a false alarm. Nil means "nothing is
+// claimed", so callers narrowing the scope must build it from the full
+// registry — see registry.Own.
+//
+// An orphan is therefore a global fact — no manifest anywhere claims it — and
+// is reported whatever the scope, since a resource belonging to no project
+// cannot be scoped to one and is the case worth surfacing. Everything else in
+// the report is scoped.
+func Estimate(scope []*registry.Env, claims *registry.Ownership, res []providers.Resource, book Book) *Report {
 	rep := &Report{ByProject: map[string]float64{}}
+	if claims == nil {
+		claims = registry.Own(nil)
+	}
 
-	// Index declared provider ids -> the service ref that owns them.
-	owner := map[string]registry.Ref{} // "provider/id" -> ref
-	for _, env := range envs {
-		for _, svc := range env.Services {
-			if svc.ProviderID != "" {
-				owner[svc.Provider+"/"+svc.ProviderID] = registry.Ref{
-					Project: env.Project, Env: env.Env, Service: svc.Name,
-				}
-			}
-		}
+	inScope := map[string]bool{}
+	for _, env := range scope {
+		inScope[registry.Ref{Project: env.Project, Env: env.Env}.String()] = true
 	}
 
 	for _, r := range res {
+		ref, owned := claims.Resource(r.Provider, r.ID)
+		if owned && !inScope[registry.Ref{Project: ref.Project, Env: ref.Env}.String()] {
+			continue // someone else's, and they are not the one being priced
+		}
+
 		monthly, priced := book.price(r)
-		ref, owned := owner[r.Provider+"/"+r.ID]
 		line := Line{
 			Provider:   r.Provider,
 			Name:       r.Name,

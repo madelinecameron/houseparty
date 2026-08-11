@@ -22,7 +22,11 @@ noted.
 
   houseparty status                 # sweep everything
   houseparty status acme prod    # one environment
-  houseparty status --json`,
+  houseparty status --json
+
+Scoping narrows which services are reconciled, not what counts as known: the
+live sweep is global either way, and hosts or resources belonging to another
+project are that project's, not untracked.`,
 	Run: runStatus,
 }
 
@@ -32,26 +36,18 @@ func runStatus(ctx *Context, args []string) error {
 		return err
 	}
 
-	var envs []*registry.Env
-	switch {
-	case len(args) >= 2:
-		m, err := reg.Resolve(args[0], args[1], "")
-		if err != nil {
-			return err
-		}
-		envs = []*registry.Env{m.Env}
-	case len(args) == 1:
-		proj, err := pickProject(reg, args[0])
-		if err != nil {
-			return err
-		}
-		envs = reg.EnvsOf(proj)
-	default:
-		envs = reg.Envs
+	envs, only, err := selectEnvs(reg, args)
+	if err != nil {
+		return err
+	}
+	if only != "" {
+		return errWholeEnv("status")
 	}
 
 	in := gatherLive(ctx)
-	rep := reconcile.Run(envs, in)
+	// Ownership comes from the whole registry, never from envs: the live sweep
+	// is global, so scoping it would report every other project as drift.
+	rep := reconcile.Run(envs, registry.Own(reg.Envs), in)
 
 	if ctx.JSON {
 		return ctx.writeJSON(rep)

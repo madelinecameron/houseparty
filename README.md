@@ -102,26 +102,56 @@ This keeps the registry safe to commit and safe to hand an agent.
 
 ## Commands
 
+**Read the registry**
+
 | Command | What it does |
 |---|---|
 | `ls [project]` | list projects/envs/services |
 | `find <p> <e> [svc]` | full details for an env or service (`--json` supported) |
-| `join <p> <e> [svc]` | connect: ssh / render ssh / psql / redis-cli (`--dry-run`) |
-| `run <p> <e> <svc> -- <cmd>` | run a one-off command on a box |
-| `status [p] [e]` | reconcile registry vs Tailscale + providers |
-| `cost [p] [e]` | estimate monthly spend by project; flag orphan resources (`--orphans`) |
-| `provenance <p> <e> [svc]` | compare the running revision against the repo tip; flag at-risk source via poppy (`--dry-run`, `--no-poppy`) |
-| `fleet` | reconcile the fabric toolchain contract against what machines report installed via poppy; flag per-machine drift (`--json`). |
-| `register …` | add/update a service (flag-driven, agent-friendly) |
-| `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) |
-| `init <p> <e>` | scaffold + optionally provision the idealized stack |
 | `tags [p] [e]` | derive per-host Tailscale tags + an ACL snippet |
-| `validate` | parse+validate every manifest (use in CI) |
 | `config [init]` | show/scaffold configuration |
-| `mcp` | run the MCP server for agents |
+
+**Reconcile intent against reality** — each diffs the registry against a different
+slice of the world, and all are read-only. Scoping one to a project narrows what
+is *reported*, not what counts as known: the live sweep is always global, so
+another project's resources are never mistaken for untracked or orphaned.
+
+| Command | Diffs | Against |
+|---|---|---|
+| `validate` | manifests | the schema (use in CI) |
+| `status [p] [e]` | services | Tailscale nodes + provider inventory |
+| `cost [p] [e]` | spend | provider inventory, priced; flags orphans (`--orphans`) |
+| `provenance [p] [e] [svc]` | deployed revision | the repo tip; flags at-risk source via poppy (`--dry-run`, `--no-poppy`) |
+| `fleet` | machine toolchains | what poppy reports installed (`--json`). |
+
+**Change something**
+
+| Command | What it does |
+|---|---|
+| `join <p> <e> [svc]` | connect: ssh / render ssh / psql / redis-cli (`--dry-run`) |
+| `run <p> <e> <svc> -- <cmd>` | run a one-off command on a box (`join`, non-interactive) |
+| `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) |
+| `register …` | add/update a service (flag-driven, agent-friendly) |
+| `import [provider] [--apply]` | adopt live provider resources into the registry as manifests; dry-run by default |
+| `init <p> <e>` | scaffold + optionally provision the idealized stack |
+
+**Local development** — a separate concern from the prod-facing commands above,
+namespaced accordingly. See [the development contract](#the-development-contract).
+
+| Command | What it does |
+|---|---|
+| `dev <verb> [project]` | run a contract verb: `up`, `down`, `logs`, `status`, `url`, `test` |
+| `dev list` / `dev check` / `dev contract` | what has a working copy, does it conform, what the verbs mean |
+| `dev init [dir]` | scaffold the contract into a repository (`--dry-run`, `--register`) |
+| `dev auth <action>` | the login cache for local dev apps: `get`, `add`, `worked`, `list`, `forget` |
+
+Finally, `mcp` runs the MCP server for agents — see [Agents (MCP)](#agents-mcp).
 
 Names resolve by exact match, then unambiguous prefix, then subsequence — so
 `houseparty find ac pr` finds `acme/prod`.
+
+`status`, `cost` and `tags` operate on a whole env and will tell you so rather
+than quietly ignoring a service argument; `find` and `provenance` accept one.
 
 ## The idealized stack (`init`)
 
@@ -151,12 +181,42 @@ houseparty is also an MCP server, so agents operate infra through typed tools:
 claude mcp add houseparty -- houseparty mcp
 ```
 
-Tools: `houseparty_ls`, `houseparty_find`, `houseparty_status`,
-`houseparty_cost`, `houseparty_provenance`, `houseparty_register`,
-`houseparty_join_command`, `houseparty_deploy_plan`.
+Every tool is named `houseparty_<family>_<operation>`, and every description
+opens with the class of the call, so an agent knows what a tool will do before
+it makes it:
+
+- **`[read]`** — observes; changes nothing, anywhere.
+- **`[plan]`** — returns a command for the caller to run; changes nothing itself.
+- **`[act]`** — changes something: a manifest, a running process, a stored file.
+
+| Tool | Class | What it does |
+|---|---|---|
+| `houseparty_ls` | read | projects/envs/services |
+| `houseparty_find` | read | full details for an env or service |
+| `houseparty_status` | read | drift vs Tailscale + provider inventory |
+| `houseparty_cost` | read | monthly estimate + orphans |
+| `houseparty_fleet` | read | toolchain drift per machine |
+| `houseparty_join` | plan | the connect command, secrets redacted |
+| `houseparty_deploy` | plan | the deploy command(s) |
+| `houseparty_provenance` | plan | how the running revision would be read |
+| `houseparty_register` | act | writes a service manifest |
+| `houseparty_dev_list` | read | projects with a local working copy |
+| `houseparty_dev_check` | read | does a working copy conform to the contract |
+| `houseparty_dev_run` | act | run a contract verb (`up`/`down`/`logs`/`status`/`url`/`test`) |
+| `houseparty_auth_get` | read | a stored dev login |
+| `houseparty_auth_add` | act | record a dev login |
+| `houseparty_auth_worked` | act | confirm a dev login still works |
+
+A verb enum appears only in `houseparty_dev_run`, where the six contract verbs
+are one call parameterized by a string; operations with different arguments get
+their own tool.
 
 Only attach clients you trust with local development access. Join and
 deploy return plans. Register writes manifests with secret references.
+
+Not exposed over MCP: `run`, `init`, `import`, `validate`, `tags`, `config` —
+`init` and `import` because they provision and bulk-write, the rest because
+their answers are already reachable through the tools above.
 
 ## Development
 
@@ -164,3 +224,133 @@ deploy return plans. Register writes manifests with secret references.
 make lint      # gofmt + vet + tests
 make race      # tests under the race detector
 ```
+
+## The development contract
+
+Deploying was solved; *starting something on your laptop* was not. Half this
+fleet had no entry point at all, and the half that did disagreed — some
+repositories had `run`, some `dev`, some `sim`, and twenty had only `lint`. An
+agent arriving at a project had to reverse-engineer how to start it every time.
+
+`houseparty dev` fixes that with a contract rather than a runner:
+
+```sh
+houseparty dev contract          # what the verbs mean and must guarantee
+houseparty dev list              # every project with a working copy
+houseparty dev up acme       # start it — returns only when it is usable
+houseparty dev url acme      # where it landed
+houseparty dev logs acme     # bounded, non-following
+houseparty dev down acme     # stop it, keeping the data
+houseparty dev check acme    # does this repo conform (--run to exercise it)
+```
+
+The registry says **where the checkout is**. The repository's own Makefile says
+**what starting means**. Nothing here knows whether a project is Compose, uv,
+dotnet or Expo underneath, which is the point — no single runner starts a Unity
+editor and a Postgres cluster, so Compose is one implementation of the contract
+rather than the interface to it.
+
+### The semantics are the load-bearing part
+
+The verb names are the easy half. These are the requirements, and each one is
+here because it is a failure that has actually happened:
+
+- **`up` blocks until the project is serving**, not until containers exist. The
+  most common agent failure by far is start, probe, connection refused, conclude
+  the project is broken. `docker compose up --wait` does this, and `dev check`
+  fails a Makefile that omits it.
+- **`up` is idempotent.** Agents retry.
+- **`logs` is bounded and does not follow.** An unbounded `logs` pulls a hundred
+  thousand lines into an agent's context; a following one blocks forever.
+- **`down` preserves data.** Wiping the database is a separate, explicitly named
+  target, so tidying up can never destroy state.
+- **`url` exists** because agents otherwise guess port 3000 and are wrong.
+
+`houseparty dev check` reads the Makefile for exactly these mistakes — a target
+that exists but misbehaves is worse than a missing one, because it looks
+conformant. `--run` goes further and exercises the contract for real: up, then
+status with no grace period, then a second up, then down twice.
+
+`--path .` checks any directory with no registry entry, which is what makes it
+usable as a CI gate in repositories that have not been registered yet. There is
+a workflow to copy in `internal/devkit/templates/conformance.yml`, and a
+reference Makefile in `templates/compose.mk`.
+
+### Starting a new project
+
+```sh
+houseparty dev init --dry-run          # what it would write, and why
+houseparty dev init --register         # write it, and the registry entry
+```
+
+It generates the **contract** — the Makefile, the CI gate, the registry dev
+block — and never application code. A template that scaffolds a server with a
+router, an ORM and a logging setup is wrong within months and then keeps
+emitting stale code that gets copied forward; an agent writes a better and more
+current one in seconds. What an agent cannot infer is the conventions, and those
+are exactly what this writes.
+
+The template depends on how the project runs.
+
+| shape | when | readiness comes from |
+| --- | --- | --- |
+| `compose` | everything in containers | `compose up --wait` |
+| `process` | a binary plus a local dependency | a poll you write |
+| `hybrid` | datastores in compose, server on the host for hot reload | a poll, for the server |
+
+The shape is inferred — a compose file with no `build:` is a datastores-only
+stack, which is `hybrid` rather than `compose` — and every guess is printed, so
+a wrong one is obvious rather than silent. It ends by running the checker over
+what it just wrote, because the whole justification is that it produces
+conformant repositories and that should be demonstrated rather than asserted.
+
+The generated workflow runs the contract check on pushes and pull requests.
+
+## Logging in, without a back door
+
+Agents need to be users of the apps they work on. The tempting answer is a
+dev-only endpoint that mints a session, and it is wrong twice over: it puts
+auth-bypass code in production repositories, and it means the login flow — the
+most security-critical path in the app — is the one path never exercised.
+
+So there is no bypass. The agent signs up and logs in through the app's own
+forms, exactly as a person does, and `houseparty auth` remembers what it used:
+
+```sh
+houseparty dev auth get acme      # least-privileged seat by default
+houseparty dev auth add acme agent@example.invalid <password> --role member
+houseparty dev auth worked acme agent@example.invalid
+houseparty dev auth list
+```
+
+**It is a cache, not a source of truth.** The account lives in a local database,
+so `make nuke` deletes it and leaves the entry behind. `get` therefore reports
+how long since the credential last worked, and the loop is self-healing:
+
+```
+get → try to log in → on failure: sign up through the app, add, retry
+```
+
+Nothing needs seeding, so no repository grows schema-aware fixture code that
+rots at the next migration. A fresh machine simply registers again.
+
+`get` returns the **least privileged** stored seat unless a role is named, since
+an agent handed owner rights for a task that needed none will eventually delete
+something.
+
+### Where this does not reach
+
+Apps that only sign in with OAuth have no
+password to store and no signup form to drive. Three options, in the order worth
+trying: point the app at a local IdP in its dev stack (a config change, no app
+code), use a real test account at the provider, or have agents work at the API
+layer with a token. The registry records the gap rather than letting `auth get`
+fail mysteriously.
+
+## MCP
+
+All of the above is exposed over MCP — `houseparty_dev_run`, `houseparty_dev_list`,
+`houseparty_dev_check`, `houseparty_auth_get/add/worked` — so an agent gets typed
+tools with schemas rather than a command vocabulary to memorise and write shell
+for. That is deliberate: the goal is fewer things an agent has to invent, not a
+cleverer CLI.
