@@ -6,6 +6,7 @@ import (
 
 	"houseparty/internal/cost"
 	"houseparty/internal/providers"
+	"houseparty/internal/registry"
 	"houseparty/internal/ui"
 )
 
@@ -25,6 +26,11 @@ counted as zero.
   houseparty cost acme         # scope to a project
   houseparty cost acme prod    # scope to an env
   houseparty cost --json
+
+Scoping narrows what is priced, not what is known: orphanhood is judged against
+the whole registry, so another project's resources are never counted as orphans.
+Orphans themselves are reported at any scope, since a resource in no manifest
+belongs to no project.
 
 Amounts mix provider billing currencies (Hetzner is EUR) and are a ballpark,
 not an invoice.`,
@@ -62,7 +68,9 @@ func runCost(ctx *Context, args []string) error {
 		}
 	}
 
-	rep := cost.Estimate(envs, res, book)
+	// As in `status`: orphanhood is judged against the whole registry, not the
+	// scope, or every scoped run calls other projects' resources orphans.
+	rep := cost.Estimate(envs, registry.Own(reg.Envs), res, book)
 	rep.Unchecked = skipped
 
 	if ctx.JSON {

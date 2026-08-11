@@ -257,7 +257,7 @@ func (s *Server) toolStatus(raw json.RawMessage) (string, error) {
 	if len(active) > 0 {
 		in.Resources, _ = providers.GatherAll(active)
 	}
-	return jsonString(reconcile.Run(envs, in))
+	return jsonString(reconcile.Run(envs, registry.Own(reg.Envs), in))
 }
 
 func (s *Server) toolCost(raw json.RawMessage) (string, error) {
@@ -293,7 +293,7 @@ func (s *Server) toolCost(raw json.RawMessage) (string, error) {
 	if len(active) > 0 {
 		res, _ = providers.GatherAll(active)
 	}
-	rep := cost.Estimate(envs, res, book)
+	rep := cost.Estimate(envs, registry.Own(reg.Envs), res, book)
 	rep.Unchecked = skipped
 	return jsonString(rep)
 }

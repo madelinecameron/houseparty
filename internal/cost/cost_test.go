@@ -34,7 +34,7 @@ func TestEstimate_AttributesByProviderID(t *testing.T) {
 	res := []providers.Resource{
 		{Provider: "hetzner", ID: "42", Name: "acme-prod-web", Kind: "server", Size: "cx22", MonthlyUSD: 4.5},
 	}
-	rep := Estimate(envs, res, testBook())
+	rep := Estimate(envs, registry.Own(envs), res, testBook())
 
 	if got := rep.ByProject["acme"]; got != 4.5 {
 		t.Fatalf("acme spend = %v, want 4.5", got)
@@ -57,7 +57,7 @@ func TestEstimate_OrphanDetectionAndPricing(t *testing.T) {
 		{Provider: "hetzner", ID: "42", Name: "web", Kind: "server", MonthlyUSD: 4.5},
 		{Provider: "vultr", ID: "abc", Name: "forgotten-box", Kind: "server", Size: "vc2-1c-1gb"},
 	}
-	rep := Estimate(envs, res, testBook())
+	rep := Estimate(envs, registry.Own(envs), res, testBook())
 
 	if len(rep.Orphans) != 1 {
 		t.Fatalf("expected 1 orphan, got %d", len(rep.Orphans))
@@ -85,7 +85,7 @@ func TestEstimate_UnpricedNeverCountedAsZeroSilently(t *testing.T) {
 		// Size not in the book and no inline price → unpriced.
 		{Provider: "vultr", ID: "xyz", Name: "cache", Kind: "server", Size: "vc2-99c-huge"},
 	}
-	rep := Estimate(envs, res, testBook())
+	rep := Estimate(envs, registry.Own(envs), res, testBook())
 
 	if len(rep.Unpriced) != 1 {
 		t.Fatalf("expected 1 unpriced, got %d", len(rep.Unpriced))
@@ -111,7 +111,7 @@ func TestEstimate_InlinePriceBeatsBook(t *testing.T) {
 	res := []providers.Resource{
 		{Provider: "vultr", ID: "1", Name: "s", Size: "vc2-1c-1gb", MonthlyUSD: 6.00},
 	}
-	rep := Estimate(envs, res, testBook())
+	rep := Estimate(envs, registry.Own(envs), res, testBook())
 	if rep.TotalUSD != 6.00 {
 		t.Fatalf("inline price should win: total = %v, want 6.00", rep.TotalUSD)
 	}
@@ -121,7 +121,7 @@ func TestEstimate_DeclaredButGoneContributesNothing(t *testing.T) {
 	// Service declares a provider_id that no live resource matches (reconcile
 	// would flag this as an error). Cost simply attributes nothing to it.
 	envs := env("acme", "prod", svc("web", "hetzner", "gone"))
-	rep := Estimate(envs, nil, testBook())
+	rep := Estimate(envs, registry.Own(envs), nil, testBook())
 
 	if rep.TotalUSD != 0 || len(rep.Lines) != 0 {
 		t.Fatalf("a declared-but-absent resource must contribute nothing: %+v", rep)
@@ -137,11 +137,52 @@ func TestEstimate_OrphansSortedByCostDescending(t *testing.T) {
 		{Provider: "render", ID: "b", Name: "mid", Size: "starter"},     // 7.00
 		{Provider: "hetzner", ID: "c", Name: "pricey", MonthlyUSD: 20},  // 20.00
 	}
-	rep := Estimate(nil, res, testBook())
+	rep := Estimate(nil, registry.Own(nil), res, testBook())
 	if len(rep.Orphans) != 3 {
 		t.Fatalf("expected 3 orphans, got %d", len(rep.Orphans))
 	}
 	if rep.Orphans[0].Name != "pricey" || rep.Orphans[2].Name != "cheap" {
 		t.Fatalf("orphans not sorted by cost desc: %v, %v", rep.Orphans[0].Name, rep.Orphans[2].Name)
+	}
+}
+
+// Scoping to one project must not turn every other project's resources into
+// orphans. The provider sweep is global, so a scoped estimate sees resources
+// it is not pricing; those belong to someone, and calling them orphans made
+// `houseparty cost <project>` report the rest of the fleet as a money leak.
+func TestEstimate_ScopeDoesNotOrphanOtherProjects(t *testing.T) {
+	acme := env("acme", "prod", svc("web", "vultr", "1"))
+	globex := env("globex", "prod", svc("web", "vultr", "2"))
+	all := append(append([]*registry.Env{}, acme...), globex...)
+
+	res := []providers.Resource{
+		{Provider: "vultr", ID: "1", Name: "acme-web", Kind: "server", Size: "vc2-1c-1gb"},
+		{Provider: "vultr", ID: "2", Name: "globex-web", Kind: "server", Size: "vc2-1c-1gb"},
+		{Provider: "vultr", ID: "9", Name: "forgotten", Kind: "server", Size: "vc2-1c-1gb"},
+	}
+
+	rep := Estimate(acme, registry.Own(all), res, testBook())
+
+	if len(rep.Orphans) != 1 {
+		t.Fatalf("expected exactly the unclaimed resource as an orphan, got %d: %+v", len(rep.Orphans), rep.Orphans)
+	}
+	if rep.Orphans[0].Name != "forgotten" {
+		t.Fatalf("orphan = %q, want forgotten", rep.Orphans[0].Name)
+	}
+	// globex is owned but out of scope: not priced, not attributed, not listed.
+	if _, ok := rep.ByProject["globex"]; ok {
+		t.Error("out-of-scope project leaked into ByProject")
+	}
+	for _, l := range rep.Lines {
+		if l.Name == "globex-web" {
+			t.Error("out-of-scope resource leaked into Lines")
+		}
+	}
+	// acme ($5) + the true orphan ($5); globex's $5 is excluded.
+	if rep.TotalUSD != 10.00 {
+		t.Fatalf("total = %v, want 10.00 (scoped spend + true orphan)", rep.TotalUSD)
+	}
+	if rep.ByProject["acme"] != 5.00 {
+		t.Fatalf("acme = %v, want 5.00", rep.ByProject["acme"])
 	}
 }

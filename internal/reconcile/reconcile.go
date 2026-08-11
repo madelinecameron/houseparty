@@ -81,9 +81,16 @@ func (r *Report) Max() Severity {
 	return m
 }
 
-// Run reconciles the given envs against live inputs. Pass a single env for
+// Run reconciles scope against live inputs. Pass a single env for
 // `status <project> <env>`, or every env for a full sweep.
-func Run(envs []*registry.Env, in Inputs) *Report {
+//
+// claims is what the *whole* registry accounts for, which is not the same as
+// scope: reconciling one env still sweeps every live node and resource, and
+// another project's database is that project's, not untracked. Passing the
+// scope here instead would report the rest of the fleet as drift. Nil means
+// "nothing is claimed", so callers narrowing the scope must build it from the
+// full registry — see registry.Own.
+func Run(scope []*registry.Env, claims *registry.Ownership, in Inputs) *Report {
 	rep := &Report{}
 	if in.Status != nil {
 		rep.SourcesRun = append(rep.SourcesRun, "tailscale")
@@ -97,12 +104,11 @@ func Run(envs []*registry.Env, in Inputs) *Report {
 		rep.Unchecked = append(rep.Unchecked, s)
 	}
 
-	// What the registry claims, so untracked reality stands out afterwards.
-	// Shared with the cost estimator so "untracked" and "orphan" cannot drift
-	// apart into two different definitions.
-	claims := registry.Own(envs)
+	if claims == nil {
+		claims = registry.Own(nil)
+	}
 
-	for _, env := range envs {
+	for _, env := range scope {
 		for _, svc := range env.Services {
 			ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
 			reconcileService(rep, env, svc, ref, in)
