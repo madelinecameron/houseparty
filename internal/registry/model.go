@@ -83,8 +83,37 @@ type Service struct {
 	Deploy  *Deploy           `yaml:"deploy,omitempty" json:"deploy,omitempty"`
 	Backups *Backups          `yaml:"backups,omitempty" json:"backups,omitempty"`
 	Health  *Health           `yaml:"health,omitempty" json:"health,omitempty"`
+	Source  *Source           `yaml:"source,omitempty" json:"source,omitempty"`
 	Meta    map[string]string `yaml:"meta,omitempty" json:"meta,omitempty"`
 }
+
+// Source ties a service to the git repository it ships from, so `provenance`
+// can compare the revision actually running against the repo's latest commit.
+// repo is public metadata (a git URL), never a secret.
+type Source struct {
+	// Repo is a canonicalizable git remote URL. It also correlates to poppy's
+	// repoId (the workstation/code plane) for the provenance→poppy bridge.
+	Repo string `yaml:"repo,omitempty" json:"repo,omitempty"`
+	// Branch is the branch prod tracks; defaults to "main".
+	Branch string `yaml:"branch,omitempty" json:"branch,omitempty"`
+	// RevisionFrom selects how the deployed revision is read:
+	// kamal | render-api | file | image-label.
+	RevisionFrom string `yaml:"revision_from,omitempty" json:"revision_from,omitempty"`
+	// RevisionPath is the file read for revision_from: file; defaults to
+	// <deploy.path>/REVISION.
+	RevisionPath string `yaml:"revision_path,omitempty" json:"revision_path,omitempty"`
+	// Container names the running container inspected for revision_from:
+	// image-label; defaults to the service name.
+	Container string `yaml:"container,omitempty" json:"container,omitempty"`
+}
+
+// RevisionFrom enumerates how `provenance` reads a service's running revision.
+const (
+	RevisionFromKamal      = "kamal"
+	RevisionFromRenderAPI  = "render-api"
+	RevisionFromFile       = "file"
+	RevisionFromImageLabel = "image-label"
+)
 
 // Deploy captures how a service ships new code.
 type Deploy struct {

@@ -68,6 +68,21 @@ func TestLoadAndProjects(t *testing.T) {
 	}
 }
 
+func TestLoadSkipsFabricYAML(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, "globex/prod.yaml", globexProd)
+	// fabric.yaml lives at the registry root by design; its tailnet/closet/
+	// toolchain fields must not be parsed as a service manifest.
+	writeManifest(t, root, "fabric.yaml", "tailnet: t.ts.net\ncloset:\n  host: c\ntoolchain: {}\n")
+	reg, err := Load(root)
+	if err != nil {
+		t.Fatalf("load with fabric.yaml present: %v", err)
+	}
+	if len(reg.Envs) != 1 {
+		t.Fatalf("want 1 env (fabric.yaml skipped), got %d", len(reg.Envs))
+	}
+}
+
 func TestResolveExactPrefixSubsequence(t *testing.T) {
 	reg := loadTemp(t)
 	cases := []struct {
@@ -142,6 +157,47 @@ func TestValidateShellNeedsHost(t *testing.T) {
 	e := &Env{Project: "p", Env: "e", Services: []*Service{{Name: "x", Role: RoleApp, Connect: ConnectTailscaleSSH}}}
 	if err := e.Validate(); err == nil {
 		t.Fatal("expected error: tailscale-ssh without host")
+	}
+}
+
+func TestValidateSourceUnknownRevisionFrom(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "h",
+		Source: &Source{Repo: "r", RevisionFrom: "made-up"},
+	}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected error for unknown revision_from")
+	}
+}
+
+func TestValidateSourceRenderAPINeedsID(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "api", Role: RoleApp, Connect: ConnectProviderAPI,
+		Source: &Source{Repo: "r", RevisionFrom: RevisionFromRenderAPI},
+	}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected error: render-api needs provider_id or deploy.service")
+	}
+}
+
+func TestValidateSourceShellReaderNeedsShell(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "db", Role: RolePostgres, Connect: ConnectProviderAPI, Host: "h",
+		Source: &Source{Repo: "r", RevisionFrom: RevisionFromKamal},
+	}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("expected error: kamal reader needs a shellable connect method")
+	}
+}
+
+func TestValidateSourceValid(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "h",
+		Deploy: &Deploy{Method: "kamal", Path: "/srv/app"},
+		Source: &Source{Repo: "git@github.com:example-org/app.git", Branch: "main", RevisionFrom: RevisionFromKamal},
+	}}}
+	if err := e.Validate(); err != nil {
+		t.Fatalf("valid source should pass: %v", err)
 	}
 }
 
