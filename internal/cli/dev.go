@@ -32,6 +32,7 @@ Expo underneath.
   houseparty dev list               # every project with a working copy
   houseparty dev contract           # what the verbs mean and must guarantee
   houseparty dev check [project]    # does this repo conform (--run to exercise it)
+  houseparty dev check --path .     # ...or any directory, no registry needed
 
 With no project, a verb applies to the project whose working copy contains the
 current directory.`,
@@ -228,22 +229,47 @@ func devList(ctx *Context) error {
 
 func devCheck(ctx *Context, args []string) error {
 	exercise := false
+	path := ""
 	var name []string
-	for _, a := range args {
-		if a == "--run" || a == "-run" {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--run" || a == "-run":
 			exercise = true
-			continue
+		case a == "--path" || a == "-path":
+			if i+1 < len(args) {
+				path = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--path="):
+			path = strings.TrimPrefix(a, "--path=")
+		default:
+			name = append(name, a)
 		}
-		name = append(name, a)
 	}
 
-	env, err := devEnvFor(ctx, name)
-	if err != nil {
-		return err
-	}
-	dir, err := devDir(ctx, env)
-	if err != nil {
-		return err
+	// --path checks a directory directly, with no registry involved. That is
+	// what makes this usable as a CI gate in the 80-odd repositories that have
+	// no dev block yet — and a gate only those repos can run is a gate that
+	// never gets adopted.
+	label := ""
+	dir := path
+	if dir == "" {
+		env, err := devEnvFor(ctx, name)
+		if err != nil {
+			return err
+		}
+		if dir, err = devDir(ctx, env); err != nil {
+			return err
+		}
+		label = env.Project
+	} else {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		dir = abs
+		label = filepath.Base(dir)
 	}
 
 	rep, err := devkit.Check(dir)
@@ -251,7 +277,7 @@ func devCheck(ctx *Context, args []string) error {
 		return err
 	}
 
-	fmt.Fprintf(ctx.Out, "%s  %s\n", env.Project, ui.Dim(dir))
+	fmt.Fprintf(ctx.Out, "%s  %s\n", label, ui.Dim(dir))
 	if !rep.HasMake {
 		fmt.Fprintln(ctx.Out, "  "+ui.Bad("no Makefile — nothing here answers the contract"))
 		return errConform

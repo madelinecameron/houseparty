@@ -211,6 +211,13 @@ that exists but misbehaves is worse than a missing one, because it looks
 conformant. `--run` goes further and exercises the contract for real: up, then
 status with no grace period, then a second up, then down twice.
 
+`--path .` checks any directory with no registry entry, which is what makes it
+usable as a CI gate in repositories that have not been registered yet. There is
+a workflow to copy in `internal/devkit/templates/conformance.yml`, and a
+reference Makefile in `templates/compose.mk`.
+
+The generated workflow runs the contract check on pushes and pull requests.
+
 ## Logging in, without a back door
 
 Agents need to be users of the apps they work on. The tempting answer is a

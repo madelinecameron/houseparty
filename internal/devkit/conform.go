@@ -131,12 +131,13 @@ func smells(body string, present map[string]bool) []Finding {
 				})
 			}
 		}
-		if strings.Contains(joined, "&") && !strings.Contains(joined, "&&") {
+		if backgrounds(up) && !waitsForReadiness(joined) {
 			out = append(out, Finding{
 				Verb: "up",
-				What: "backgrounds a process with &",
-				Why: "nothing then waits for readiness, and `down` has no reliable way to " +
-					"stop what was started",
+				What: "backgrounds a process without waiting for it",
+				Why: "nothing then confirms the project came up, so `up` returns on a project " +
+					"that is not yet serving. Backgrounding is fine — poll the health endpoint " +
+					"afterwards and fail if it never answers.",
 			})
 		}
 	}
@@ -153,7 +154,7 @@ func smells(body string, present map[string]bool) []Finding {
 					"default to --tail or --since",
 			})
 		}
-		if regexp.MustCompile(`(^|\s)(-f|--follow)(\s|$)`).MatchString(joined) {
+		if follows(logs) {
 			out = append(out, Finding{
 				Verb: "logs",
 				What: "follows by default",
@@ -174,6 +175,66 @@ func smells(body string, present map[string]bool) []Finding {
 		}
 	}
 	return out
+}
+
+// bgRe matches a shell background operator: a bare `&` that is neither half of
+// `&&` nor part of a redirection like `2>&1`. It can sit mid-line —
+// `nohup ./server & echo $! > pid` backgrounds just as much as a trailing one.
+var bgRe = regexp.MustCompile(`(^|[^&>])&(\s|$)`)
+
+// backgrounds reports whether any recipe line launches something in the
+// background.
+//
+// Checked per line rather than over the joined recipe: an `&&` somewhere else
+// in the target is unrelated, and testing the whole text made this answer right
+// only by accident.
+func backgrounds(lines []string) bool {
+	for _, l := range lines {
+		if bgRe.MatchString(strings.TrimSuffix(strings.TrimSpace(l), `\`)) {
+			return true
+		}
+	}
+	return false
+}
+
+// waitsForReadiness reports whether a recipe polls for the thing it started.
+//
+// Backgrounding is not the sin; returning before the project answers is. A
+// target that launches a process and then loops until it responds keeps the
+// contract exactly as well as `--wait` does, and flagging it would push people
+// towards worse implementations purely to satisfy this checker.
+func waitsForReadiness(recipe string) bool {
+	for _, marker := range []string{
+		"--wait", "healthz", "/health", "pg_isready", "wait-for", "nc -z", "until ",
+	} {
+		if strings.Contains(recipe, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+var followRe = regexp.MustCompile(`(^|\s)(-f|--follow)(\s|$)`)
+
+// follows reports whether a logs recipe tails forever.
+//
+// `-f` is ambiguous in a Makefile: `test -f` and `[ -f` are file-existence
+// checks, and matching those flagged a target whose tail was already bounded.
+// Only the parts of a line that are not a file test are considered.
+func follows(lines []string) bool {
+	for _, l := range lines {
+		trimmed := strings.TrimPrefix(strings.TrimSpace(l), "@")
+		for _, part := range strings.Split(trimmed, "&&") {
+			part = strings.TrimSpace(part)
+			if strings.HasPrefix(part, "test ") || strings.HasPrefix(part, "[ ") {
+				continue
+			}
+			if followRe.MatchString(part) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // recipesOf maps each target to its recipe lines.

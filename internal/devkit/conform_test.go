@@ -96,7 +96,7 @@ func TestComposeUpWithoutWaitIsCaught(t *testing.T) {
 func TestBackgroundingIsCaught(t *testing.T) {
 	body := strings.Replace(conforming, "docker compose up -d --wait", "./server &", 1)
 	rep, _ := Check(write(t, body))
-	if !hasFinding(rep, "up", "&") {
+	if !hasFinding(rep, "up", "background") {
 		t.Fatalf("a backgrounded process was accepted: %+v", rep.Findings)
 	}
 }
