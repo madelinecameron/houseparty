@@ -3,6 +3,7 @@ package cli
 import (
 	"testing"
 
+	"houseparty/internal/config"
 	"houseparty/internal/providers"
 	"houseparty/internal/registry"
 )
@@ -19,9 +20,27 @@ func TestParseResourceName(t *testing.T) {
 		{"marketing-site", "", "", "", false},                        // only two segments
 		{"single", "", "", "", false},
 		{"-prod-web", "", "", "", false}, // empty project
+
+		// The project may contain dashes; the environment segment ends it.
+		{"example-acme-prod-service", "example-acme", "prod", "service", true},
+		{"a-b-c-d-dev-web", "a-b-c-d", "dev", "web", true},
+		{"acme-internal-api", "tools", "internal", "service", true},
+
+		// A name with no environment segment is skipped, not guessed at. This is
+		// the case the old positional split invented a project for.
+		{"dev-example", "", "", "", false},
+		{"vm-template-v1", "", "", "", false},
+		{"example-acme", "", "", "", false},
+
+		// The first environment wins, so a service may be named for one.
+		{"acme-prod-dev-box", "acme", "prod", "dev-box", true},
+		// ...and a project may not start with one, since that leaves it empty.
+		{"prod-tools-prod-api", "prod-tools", "prod", "api", true},
+		// The last segment is the service, so it is never read as the env.
+		{"acme-widget-prod", "", "", "", false},
 	}
 	for _, tc := range cases {
-		p, e, s, ok := parseResourceName(tc.name)
+		p, e, s, ok := parseResourceName(tc.name, config.DefaultEnvironments)
 		if ok != tc.ok || p != tc.project || e != tc.env || s != tc.service {
 			t.Errorf("parseResourceName(%q) = (%q,%q,%q,%v), want (%q,%q,%q,%v)",
 				tc.name, p, e, s, ok, tc.project, tc.env, tc.service, tc.ok)
@@ -56,7 +75,7 @@ func TestServiceFromResourceProducesValidManifests(t *testing.T) {
 		{Provider: "hetzner", ID: "99", Name: "globex-prod-batch", Kind: "worker", IPv4: "203.0.113.43"},
 	}
 	for _, r := range resources {
-		_, _, service, ok := parseResourceName(r.Name)
+		_, _, service, ok := parseResourceName(r.Name, config.DefaultEnvironments)
 		if !ok {
 			t.Fatalf("fixture %q should parse", r.Name)
 		}
