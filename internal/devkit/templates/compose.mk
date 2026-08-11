@@ -41,11 +41,12 @@ status:
 
 ## url: where the project is listening, one per line
 url:
-	@echo http://localhost:8080
+	@echo http://localhost:{{PORT}}
+	@echo http://localhost:{{PORT}}{{HEALTH_PATH}}
 
 ## test: the project's own suite
 test:
-	@echo "no tests wired up yet" && exit 1
+	{{TEST_COMMAND}}
 
 ## help: list targets
 help:

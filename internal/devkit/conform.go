@@ -205,7 +205,8 @@ func backgrounds(lines []string) bool {
 // towards worse implementations purely to satisfy this checker.
 func waitsForReadiness(recipe string) bool {
 	for _, marker := range []string{
-		"--wait", "healthz", "/health", "pg_isready", "wait-for", "nc -z", "until ",
+		"curl", "wget", "--wait", "healthz", "/health", "DEV_HEALTH",
+		"pg_isready", "wait-for", "nc -z", "until ",
 	} {
 		if strings.Contains(recipe, marker) {
 			return true
@@ -237,14 +238,26 @@ func follows(lines []string) bool {
 	return false
 }
 
-// recipesOf maps each target to its recipe lines.
+// commentRe matches a make recipe comment: `@# ...` or `# ...` after the tab.
+//
+// These have to be stripped before any smell check runs. A `down` target whose
+// comment explains *why it does not pass -v* was reported as destroying volumes
+// — the checker read the explanation as the command. A checker that punishes
+// documentation is a checker that gets documentation deleted.
+var commentRe = regexp.MustCompile(`^@?#.*$`)
+
+// recipesOf maps each target to its recipe lines, comments removed.
 func recipesOf(body string) map[string][]string {
 	out := map[string][]string{}
 	var current string
 	for _, line := range strings.Split(body, "\n") {
 		if strings.HasPrefix(line, "\t") {
 			if current != "" {
-				out[current] = append(out[current], strings.TrimSpace(line))
+				trimmed := strings.TrimSpace(line)
+				if commentRe.MatchString(trimmed) {
+					continue
+				}
+				out[current] = append(out[current], trimmed)
 			}
 			continue
 		}

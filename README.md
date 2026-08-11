@@ -216,6 +216,34 @@ usable as a CI gate in repositories that have not been registered yet. There is
 a workflow to copy in `internal/devkit/templates/conformance.yml`, and a
 reference Makefile in `templates/compose.mk`.
 
+### Starting a new project
+
+```sh
+houseparty dev init --dry-run          # what it would write, and why
+houseparty dev init --register         # write it, and the registry entry
+```
+
+It generates the **contract** — the Makefile, the CI gate, the registry dev
+block — and never application code. A template that scaffolds a server with a
+router, an ORM and a logging setup is wrong within months and then keeps
+emitting stale code that gets copied forward; an agent writes a better and more
+current one in seconds. What an agent cannot infer is the conventions, and those
+are exactly what this writes.
+
+The template depends on how the project runs.
+
+| shape | when | readiness comes from |
+| --- | --- | --- |
+| `compose` | everything in containers | `compose up --wait` |
+| `process` | a binary plus a local dependency | a poll you write |
+| `hybrid` | datastores in compose, server on the host for hot reload | a poll, for the server |
+
+The shape is inferred — a compose file with no `build:` is a datastores-only
+stack, which is `hybrid` rather than `compose` — and every guess is printed, so
+a wrong one is obvious rather than silent. It ends by running the checker over
+what it just wrote, because the whole justification is that it produces
+conformant repositories and that should be demonstrated rather than asserted.
+
 The generated workflow runs the contract check on pushes and pull requests.
 
 ## Logging in, without a back door

@@ -89,3 +89,36 @@ func TestRedirectionIsNotBackgrounding(t *testing.T) {
 		t.Fatalf("`2>&1` was read as backgrounding: %+v", rep.Findings)
 	}
 }
+
+func TestACommentExplainingTheRuleIsNotAViolation(t *testing.T) {
+	// The compose template's `down` carries a comment saying why it does not
+	// pass -v. The checker read the explanation as the command and reported the
+	// exact opposite of the truth. A checker that punishes documentation is a
+	// checker that gets documentation deleted.
+	body := strings.Replace(bounded, "docker compose down",
+		"@# No -v here. Wiping the database is `make nuke`.\n\tdocker compose down", 1)
+	rep, _ := Check(write(t, body))
+	if hasFinding(rep, "down", "volume") {
+		t.Fatalf("a comment about -v was read as passing -v: %+v", rep.Findings)
+	}
+}
+
+func TestACommentDoesNotHideARealViolation(t *testing.T) {
+	body := strings.Replace(bounded, "docker compose down",
+		"@# this one really does wipe\n\tdocker compose down -v", 1)
+	rep, _ := Check(write(t, body))
+	if !hasFinding(rep, "down", "volume") {
+		t.Fatal("stripping comments also hid the real command")
+	}
+}
+
+func TestAPollAgainstAVariableCountsAsWaiting(t *testing.T) {
+	// The generated process template polls a variable, so neither the literal
+	// health path nor --wait appears anywhere in the recipe.
+	body := strings.Replace(bounded, "docker compose up -d --wait",
+		"nohup ./server & echo $$! > app.pid\n\t@for i in $$(seq 1 60); do curl -fsS $(DEV_HEALTH) >/dev/null && exit 0; sleep 1; done; exit 1", 1)
+	rep, _ := Check(write(t, body))
+	if hasFinding(rep, "up", "background") {
+		t.Fatalf("a readiness poll against a variable was not recognised: %+v", rep.Findings)
+	}
+}

@@ -33,6 +33,9 @@ Expo underneath.
   houseparty dev contract           # what the verbs mean and must guarantee
   houseparty dev check [project]    # does this repo conform (--run to exercise it)
   houseparty dev check --path .     # ...or any directory, no registry needed
+  houseparty dev init [dir]         # scaffold the contract into a repository
+                                    # (--dry-run first; --register writes the
+                                    # registry entry too)
 
 With no project, a verb applies to the project whose working copy contains the
 current directory.`,
@@ -53,6 +56,8 @@ func runDev(ctx *Context, args []string) error {
 		return devList(ctx)
 	case "check":
 		return devCheck(ctx, rest)
+	case "init":
+		return devInit(ctx, rest)
 	}
 
 	if _, err := devkit.Lookup(verb); err != nil {
