@@ -195,15 +195,18 @@ credential becomes effectively read-only: a key permitted only
 ```sh
 export CLAWBAND_URL=https://clawband.your-tailnet.ts.net
 export CLAWBAND_TOKEN=...                 # a Clawband key, not a provider key
-export CLAWBAND_VULTR_ACCOUNT=...         # integration_account_id per provider
-export CLAWBAND_HETZNER_ACCOUNT=...
-export CLAWBAND_RENDER_ACCOUNT=...
 ```
 
-Configured per provider: with only `CLAWBAND_VULTR_ACCOUNT` set, Vultr comes
-through the gateway while the others still use their direct tokens if present.
-The gateway is preferred where configured; the direct token remains a fallback,
-so an outage degrades that provider rather than blinding houseparty.
+That is the whole configuration. Nothing is declared per provider: the key's
+grants already say which accounts it may reach, so houseparty calls `tools/list`
+and asks. Grant it `vultr.list_instances` and Vultr arrives through the gateway;
+grant nothing else and the other providers fall back to their direct tokens if
+present, so a gateway outage degrades one provider rather than blinding the tool.
+
+Asking rather than being told also means a key holding **two accounts for the
+same provider** is read from both. Naming one account in config would have
+silently halved the inventory — and a half inventory reads as "these resources
+do not exist" rather than "I did not look".
 
 A provider that is neither configured nor tokened is *skipped*, and skipped is
 not the same as empty — `status` will not report a service as deleted just

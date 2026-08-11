@@ -51,42 +51,43 @@ type Provider interface {
 // token (so the CLI can tell the user what it could not check).
 func Detected() (active []Provider, skipped []string) {
 	candidates := []struct {
-		env     string
-		account string // Clawband integration account, per provider
-		mk      func(string) Provider
+		env string
+		mk  func(string) Provider
 	}{
-		{"HETZNER_TOKEN", "CLAWBAND_HETZNER_ACCOUNT", func(t string) Provider { return &Hetzner{Token: t} }},
-		{"VULTR_API_KEY", "CLAWBAND_VULTR_ACCOUNT", func(t string) Provider { return &Vultr{Token: t} }},
-		{"RENDER_API_KEY", "CLAWBAND_RENDER_ACCOUNT", func(t string) Provider { return &Render{Token: t} }},
+		{"HETZNER_TOKEN", func(t string) Provider { return &Hetzner{Token: t} }},
+		{"VULTR_API_KEY", func(t string) Provider { return &Vultr{Token: t} }},
+		{"RENDER_API_KEY", func(t string) Provider { return &Render{Token: t} }},
 	}
 
-	cbToken := os.Getenv("CLAWBAND_TOKEN")
-	cbURL := os.Getenv("CLAWBAND_URL")
+	// Ask the gateway what this key may read. Nothing is configured per
+	// provider: the grants on the key already say, so being told would only be
+	// a chance to disagree with them.
+	viaGateway := map[string]bool{}
+	cbURL, cbToken := os.Getenv("CLAWBAND_URL"), os.Getenv("CLAWBAND_TOKEN")
+	if cbURL != "" && cbToken != "" {
+		found, err := DetectClawband(cbURL, cbToken)
+		if err != nil {
+			// Fall through to direct tokens rather than failing the command:
+			// a gateway outage should degrade houseparty, not stop it.
+			skipped = append(skipped, fmt.Sprintf("clawband (%s)", err))
+		}
+		for _, p := range found {
+			active = append(active, p)
+			viaGateway[p.Name()] = true
+		}
+	}
 
 	for _, c := range candidates {
 		name := c.mk("").Name()
-
-		// Prefer the gateway when it is configured for this provider: it means
-		// houseparty holds no credential for it at all. A direct token stays
-		// usable as a fallback, so a gateway outage degrades rather than blinds.
-		if account := os.Getenv(c.account); cbToken != "" && account != "" {
-			if cbURL == "" {
-				skipped = append(skipped, fmt.Sprintf("%s (set CLAWBAND_URL)", name))
-				continue
-			}
-			active = append(active, &Clawband{
-				BaseURL: cbURL, Token: cbToken, Provider: name, AccountID: account,
-			})
-			continue
+		if viaGateway[name] {
+			continue // already read through the gateway, with no local credential
 		}
-
 		if tok := os.Getenv(c.env); tok != "" {
 			active = append(active, c.mk(tok))
 			continue
 		}
-
 		if cbToken != "" {
-			skipped = append(skipped, fmt.Sprintf("%s (set %s or %s)", name, c.env, c.account))
+			skipped = append(skipped, fmt.Sprintf("%s (set %s, or grant it on the clawband key)", name, c.env))
 		} else {
 			skipped = append(skipped, fmt.Sprintf("%s (set %s)", name, c.env))
 		}
