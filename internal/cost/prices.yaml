@@ -24,3 +24,23 @@ render:
   basic_256mb: 6.00
   basic_1gb: 20.00
   pro_4gb: 45.00
+
+# AWS on-demand, us-east-1, rounded to the nearest cent at 730 hours/month.
+# Region-agnostic like every other entry here, so a resource in a pricier region
+# is under-stated — coarse by design, and better than reporting a live database
+# as unpriced, which reads as free.
+aws:
+  # EC2 (Graviton and small x86, which is what shows up in practice)
+  t4g.nano: 3.07
+  t4g.micro: 6.13
+  t4g.small: 12.26
+  t4g.medium: 24.53
+  t3.micro: 7.59
+  t3.small: 15.18
+  t3.medium: 30.37
+  # RDS single-AZ
+  db.t4g.micro: 11.68
+  db.t4g.small: 23.36
+  db.t4g.medium: 46.72
+  db.t3.micro: 13.14
+  db.t3.small: 26.28

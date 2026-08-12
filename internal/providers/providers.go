@@ -83,6 +83,12 @@ func Detected() (active []Provider, skipped []string) {
 		}
 	}
 
+	// AWS is not token-in-an-env-var like the others: it goes through the aws
+	// CLI, and is opt-in per profile x region.
+	awsActive, awsSkipped := awsDetected()
+	active = append(active, awsActive...)
+	skipped = append(skipped, awsSkipped...)
+
 	for _, c := range candidates {
 		name := c.mk("").Name()
 		if viaGateway[name] {
