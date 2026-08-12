@@ -1,5 +1,5 @@
 // Package providers reads live inventory from the hosting providers houseparty
-// spans (Hetzner, Vultr, Render). It is strictly read-only here: reconcile uses
+// spans (Hetzner, Vultr, Render, AWS). It is strictly read-only here: reconcile uses
 // it to detect drift between the registry and what actually exists. Credentials
 // come from environment variables; a provider with no token is simply skipped.
 package providers
@@ -13,7 +13,7 @@ import (
 // Resource is a provider-agnostic view of one live thing (a VPS or a managed
 // service) used for drift detection and cost estimation.
 type Resource struct {
-	Provider string // hetzner|vultr|render
+	Provider string // hetzner|vultr|render|aws
 	ID       string // provider-native id
 	Name     string // provider-native name/label
 	Kind     string // server|postgres|redis|web|worker|...
