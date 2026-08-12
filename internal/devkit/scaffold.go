@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-//go:embed templates/*.mk templates/conformance.yml
+//go:embed templates/*.mk templates/conformance.yml templates/architecture-hint.md
 var templates embed.FS
 
 // Shape is how a project starts. This — not the language — is the axis that
@@ -44,7 +44,8 @@ var Shapes = []Shape{ShapeCompose, ShapeProcess, ShapeHybrid}
 // Scaffold describes what to generate.
 //
 // Deliberately small. This generates the *contract* — the Makefile, the CI
-// gate, the registry entry — and never application code. A template that
+// gate, the registry entry — plus the stack hint, and never application code.
+// A template that
 // scaffolds a server with a router, an ORM and a logging setup is wrong within
 // months and then goes on generating stale code that gets copied forward; an
 // agent writes a better and more current one in seconds. What an agent cannot
@@ -207,6 +208,31 @@ func Render(s Scaffold) (Plan, error) {
 	plan.Files = append(plan.Files, PlannedFile{
 		Path:  filepath.Join(s.Dir, ".github", "workflows", "dev-contract.yml"),
 		Bytes: len(wf), Content: string(wf),
+	})
+
+	// The stack hint is the other half of what an agent cannot infer. The
+	// Makefile says how to run this repository; this says what to build it out
+	// of, which is the question every new repository re-answers from scratch
+	// and answers differently. Unlike the Makefile it is advice, not contract —
+	// `dev check` never reads it — but writing it at init is what makes the
+	// default cheaper than the alternative, which is the only thing that makes
+	// a default hold.
+	hint, err := templates.ReadFile("templates/architecture-hint.md")
+	if err != nil {
+		return plan, err
+	}
+	name := s.Project
+	if name == "" {
+		name = filepath.Base(s.Dir)
+	}
+	hintBody := strings.NewReplacer(
+		"{{PROJECT}}", name,
+		"{{PORT}}", fmt.Sprint(s.Port),
+		"{{HEALTH_PATH}}", s.Health,
+	).Replace(string(hint))
+	plan.Files = append(plan.Files, PlannedFile{
+		Path:  filepath.Join(s.Dir, "ARCHITECTURE_HINT.md"),
+		Bytes: len(hintBody), Content: hintBody,
 	})
 
 	if s.Shape != ShapeCompose {
