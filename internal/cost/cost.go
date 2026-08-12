@@ -37,12 +37,19 @@ func DefaultBook() (Book, error) {
 // price returns the monthly cost for a resource and whether it could be priced:
 // the provider's inline figure when present, else a book lookup by size.
 func (b Book) price(r providers.Resource) (float64, bool) {
+	// A resource may stand for several identical machines — a Kubernetes
+	// cluster is reported once but billed per node. Pricing it as one would
+	// under-report by its node count.
+	units := r.Units
+	if units < 1 {
+		units = 1
+	}
 	if r.MonthlyUSD > 0 {
-		return r.MonthlyUSD, true
+		return r.MonthlyUSD * float64(units), true
 	}
 	if sizes, ok := b[r.Provider]; ok {
 		if p, ok := sizes[r.Size]; ok {
-			return p, true
+			return p * float64(units), true
 		}
 	}
 	return 0, false

@@ -77,11 +77,11 @@ func gatherLive(ctx *Context) reconcile.Inputs {
 	active, skipped := providers.Detected()
 	in.ProvidersSkipped = skipped
 	if len(active) > 0 {
-		for _, p := range active {
-			in.ProvidersChecked = append(in.ProvidersChecked, p.Name())
-		}
-		res, errs := providers.GatherAll(active)
+		res, gathered, errs := providers.Gather(active)
 		in.Resources = res
+		// Only providers that answered count as checked. One that errored has an
+		// unknown inventory, not an empty one.
+		in.ProvidersChecked = gathered
 		for _, e := range errs {
 			fmt.Fprintln(ctx.Err, ui.Warn(e.Error()))
 		}
