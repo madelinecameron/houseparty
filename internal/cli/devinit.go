@@ -13,12 +13,13 @@ import (
 
 // devInit scaffolds the contract into a repository.
 //
-// It generates the Makefile, the CI gate and the registry entry — and never
-// application code. A template that scaffolds a server with a router, an ORM
-// and a logging setup is wrong within months and then keeps generating stale
-// code that gets copied forward; an agent writes a better and more current one
-// in seconds. What an agent cannot infer is the conventions, and those are
-// precisely what this writes.
+// It generates the Makefile, the CI gate, the registry entry and the stack
+// hint — and never application code. A template that scaffolds a server with a
+// router, an ORM and a logging setup is wrong within months and then keeps
+// generating stale code that gets copied forward; an agent writes a better and
+// more current one in seconds. What an agent cannot infer is the conventions,
+// and those are precisely what this writes: the Makefile fixes how the
+// repository is run, ARCHITECTURE_HINT.md fixes what it is built out of.
 func devInit(ctx *Context, args []string) error {
 	pos, flags := splitFlags(args)
 

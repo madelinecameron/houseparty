@@ -144,7 +144,7 @@ namespaced accordingly. See [the development contract](#the-development-contract
 |---|---|
 | `dev <verb> [project]` | run a contract verb: `up`, `down`, `logs`, `status`, `url`, `test` |
 | `dev list` / `dev check` / `dev contract` | what has a working copy, does it conform, what the verbs mean |
-| `dev init [dir]` | scaffold the contract into a repository (`--dry-run`, `--register`) |
+| `dev init [dir]` | scaffold the contract and the stack hint into a repository (`--dry-run`, `--register`) |
 | `dev auth <action>` | the login cache for local dev apps: `get`, `add`, `worked`, `list`, `forget` |
 
 Finally, `mcp` runs the MCP server for agents — see [Agents (MCP)](#agents-mcp).
@@ -360,11 +360,24 @@ houseparty dev init --register         # write it, and the registry entry
 ```
 
 It generates the **contract** — the Makefile, the CI gate, the registry dev
-block — and never application code. A template that scaffolds a server with a
-router, an ORM and a logging setup is wrong within months and then keeps
-emitting stale code that gets copied forward; an agent writes a better and more
-current one in seconds. What an agent cannot infer is the conventions, and those
-are exactly what this writes.
+block — plus `ARCHITECTURE_HINT.md`, and never application code. A template that
+scaffolds a server with a router, an ORM and a logging setup is wrong within
+months and then keeps emitting stale code that gets copied forward; an agent
+writes a better and more current one in seconds. What an agent cannot infer is
+the conventions, and those are exactly what this writes.
+
+`ARCHITECTURE_HINT.md` is the second half of that. The Makefile fixes *how* a
+repository is run; the hint fixes *what it is built out of* — language, router,
+database, migrations, job queue, frontend framework, package manager, lint and
+format config, CI shape, the wire format for errors and lists. It is the one
+question every new repository re-answers from scratch, and answers differently,
+which is how a fleet ends up with four ways to paginate and three lint configs
+that disagree about semicolons.
+
+It is **advice, not contract**: `dev check` never reads it, and a repository
+that deletes it still conforms. The enforcement is social — a deviation is
+expected to be written down in the file's `Deviations` section, so a later
+reader can tell a decision from an accident.
 
 The template depends on how the project runs.
 

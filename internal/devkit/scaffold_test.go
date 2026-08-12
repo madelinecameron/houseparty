@@ -89,6 +89,63 @@ func TestTheConformanceWorkflowIsGenerated(t *testing.T) {
 	}
 }
 
+func TestTheArchitectureHintIsGenerated(t *testing.T) {
+	plan, _ := Render(Scaffold{Dir: "/code/thing", Shape: ShapeHybrid, Project: "thing",
+		Port: 4321, Health: "/status", Test: "t", Run: "r"})
+	var body string
+	for _, f := range plan.Files {
+		if filepath.Base(f.Path) == "ARCHITECTURE_HINT.md" {
+			body = f.Content
+		}
+	}
+	if body == "" {
+		t.Fatal("no architecture hint generated")
+	}
+	// The point of the file is to name choices, not to gesture at having some.
+	for _, want := range []string{"thing", "4321", "/status", "Postgres", "Deviations"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("hint never mentions %q", want)
+		}
+	}
+}
+
+func TestTheArchitectureHintIsNamedWithoutAProject(t *testing.T) {
+	// Render is reachable without a registry project, and a header reading
+	// "Architecture hint — {{PROJECT}}" would be worse than no header.
+	plan, _ := Render(Scaffold{Dir: "/code/thing", Shape: ShapeProcess, Test: "t", Run: "r"})
+	for _, f := range plan.Files {
+		if filepath.Base(f.Path) == "ARCHITECTURE_HINT.md" &&
+			!strings.Contains(f.Content, "Architecture hint — thing") {
+			t.Fatalf("hint header did not fall back to the directory name:\n%s",
+				strings.SplitN(f.Content, "\n", 2)[0])
+		}
+	}
+}
+
+func TestTheArchitectureHintIsAdviceRatherThanContract(t *testing.T) {
+	// `dev check` must not start failing repositories for a missing or edited
+	// hint: it is a judgement, and the checker only does facts.
+	dir := t.TempDir()
+	plan, err := Render(Scaffold{Dir: dir, Shape: ShapeCompose, Test: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Write(plan, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "ARCHITECTURE_HINT.md")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Conforms() {
+		t.Fatalf("removing the hint broke conformance: missing=%v findings=%+v",
+			rep.Missing, rep.Findings)
+	}
+}
+
 // --- inference ----------------------------------------------------------------
 
 func TestComposeThatBuildsTheRepoIsTheComposeShape(t *testing.T) {

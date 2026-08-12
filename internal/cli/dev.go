@@ -33,9 +33,9 @@ Expo underneath.
   houseparty dev contract           # what the verbs mean and must guarantee
   houseparty dev check [project]    # does this repo conform (--run to exercise it)
   houseparty dev check --path .     # ...or any directory, no registry needed
-  houseparty dev init [dir]         # scaffold the contract into a repository
-                                    # (--dry-run first; --register writes the
-                                    # registry entry too)
+  houseparty dev init [dir]         # scaffold the contract and the stack hint
+                                    # into a repository (--dry-run first;
+                                    # --register writes the registry entry too)
   houseparty dev auth <action>      # the login cache for these local apps
                                     # (get|add|worked|list|forget)
 
