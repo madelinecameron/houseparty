@@ -94,8 +94,8 @@ func (e *Env) Validate() error {
 }
 
 var validRevisionFrom = map[string]bool{
-	RevisionFromKamal: true, RevisionFromRenderAPI: true,
-	RevisionFromFile: true, RevisionFromImageLabel: true,
+	RevisionFromImageLabel: true, RevisionFromRenderAPI: true,
+	RevisionFromFile: true,
 }
 
 // validateSource checks the optional source block: a known revision_from, and
@@ -110,7 +110,7 @@ func validateSource(add func(string, ...any), s *Service, where string) {
 		return // repo/branch documented, but no drift-reading configured — allowed
 	}
 	if !validRevisionFrom[src.RevisionFrom] {
-		add("%s: unknown source.revision_from %q (kamal|render-api|file|image-label)", where, src.RevisionFrom)
+		add("%s: unknown source.revision_from %q (image-label|render-api|file)", where, src.RevisionFrom)
 		return
 	}
 	if src.Repo == "" {
@@ -121,7 +121,7 @@ func validateSource(add func(string, ...any), s *Service, where string) {
 		if s.ProviderID == "" && (s.Deploy == nil || s.Deploy.Service == "") {
 			add("%s: source.revision_from=render-api needs provider_id or deploy.service (the srv-... id)", where)
 		}
-	case RevisionFromKamal, RevisionFromFile, RevisionFromImageLabel:
+	case RevisionFromFile, RevisionFromImageLabel:
 		if !s.Shellable() {
 			add("%s: source.revision_from=%q reads the box over a shell, but connect=%q has none", where, src.RevisionFrom, s.Connect)
 		}

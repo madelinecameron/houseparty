@@ -153,7 +153,15 @@ func Run(scope []*registry.Env, claims *registry.Ownership, in Inputs) *Report {
 		if _, claimed := claims.Resource(res.Provider, res.ID); claimed {
 			continue
 		}
-		rep.add(SevInfo, res.Name, fmt.Sprintf("%s resource %q (%s) is not in any manifest", res.Provider, res.Name, res.Kind))
+		// A cluster reported as one resource is N machines, and an unclaimed
+		// one costs N times what its line suggests. Saying so here is the
+		// difference between "adopt this sometime" and "this is the biggest
+		// thing you are not tracking".
+		desc := res.Kind
+		if res.Units > 1 {
+			desc = fmt.Sprintf("%s, %d nodes", res.Kind, res.Units)
+		}
+		rep.add(SevInfo, res.Name, fmt.Sprintf("%s resource %q (%s) is not in any manifest", res.Provider, res.Name, desc))
 	}
 
 	sort.SliceStable(rep.Findings, func(i, j int) bool {

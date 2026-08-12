@@ -82,18 +82,6 @@ func PlanRead(svc *registry.Service) (*Read, error) {
 		return nil, nil
 	}
 	switch src.RevisionFrom {
-	case registry.RevisionFromKamal:
-		cmd := "kamal app version"
-		dir := deployPath(svc)
-		if dir != "" {
-			cmd = "cd " + shellQuote(dir) + " && " + cmd
-		}
-		return &Read{
-			Method:    src.RevisionFrom,
-			RemoteCmd: []string{"sh", "-c", cmd},
-			Note:      fmt.Sprintf("kamal app version on %s", svc.Host),
-		}, nil
-
 	case registry.RevisionFromFile:
 		path := src.RevisionPath
 		if path == "" {

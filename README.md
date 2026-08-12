@@ -26,8 +26,8 @@ place that knows what exists. houseparty is the semantic index on top:
 
 - **Tailscale** already gives you the network, stable names, identity, and SSH.
 - **The registry** adds the meaning Tailscale can't: "acme-prod's Postgres is
-  a Render managed instance, connection string at `render-env://…`, deployed via
-  Kamal, owned by project X."
+  a Render managed instance, connection string at `render-env://…`, deployed by
+  compose on the box, owned by project X."
 - **The CLI/MCP** turns that into one-liners and typed agent tools.
 
 ## Install
@@ -72,11 +72,12 @@ services:
     host: acme-prod-web          # MagicDNS short name
     provider_id: "90000001"         # correlates registry <-> live for reconcile
     tags: [tag:acme, tag:prod, tag:web]
-    deploy: { method: kamal, path: /srv/acme }
+    deploy: { method: compose, path: /srv/acme, service: app }
     source:                         # what `provenance` compares against
       repo: git@github.com:example-org/acme.git
       branch: main
-      revision_from: kamal          # kamal | render-api | file | image-label
+      revision_from: image-label    # image-label | render-api | file
+      container: app
 
   - name: db
     role: postgres
@@ -158,12 +159,15 @@ than quietly ignoring a service argument; `find` and `provenance` accept one.
 
 `init` renders a stack template (`stacks/`, default `standard-web`: Docker +
 Caddy + Postgres + Redis behind Tailscale, firewalled to Tailscale-only except
-80/443) into two artifacts:
+80/443) into three artifacts:
 
-1. a **cloud-init bootstrap** script (installs Docker + Tailscale with the right
-   tags, brings up the stack), and
-2. a **registry manifest** so the box is find-able and join-able the moment it
-   boots.
+1. a **docker-compose file** describing what actually runs on the box — its own
+   reviewable, diffable file, not a heredoc buried in a shell script;
+2. a **cloud-init bootstrap** script (installs Docker + Tailscale with the right
+   tags, installs that same compose file, brings the stack up), and
+3. a **registry manifest** so the box is find-able and join-able the moment it
+   boots. Compose-managed services carry `deploy: {method: compose, service: …}`,
+   so `houseparty deploy acme prod db` pulls and recreates just that container.
 
 Caddy takes 80/443 on every interface; **Postgres and Redis bind to the box's
 tailnet address**, so `psql` or a GUI client connects straight over Tailscale
@@ -173,10 +177,17 @@ bootstrap aborts rather than continue if it comes back empty — an empty bind
 address would publish the databases on every interface.
 
 ```sh
-houseparty init acme staging                        # offline: writes script + manifest
+houseparty init acme staging                        # offline: writes compose + script + manifest
 houseparty init acme prod --provision hetzner \     # actually creates the box
     --server-type cx22 --location nbg1 --ts-authkey $TS_AUTHKEY
+houseparty init acme prod --provision vultr \       # …or on Vultr
+    --server-type vc2-1c-2gb --location ewr --ts-authkey $TS_AUTHKEY
 ```
+
+Secrets stay off the box's compose file: anything the template leaves as
+`${VAR}` is interpolated by compose from `/srv/<project>/.env`, which the
+bootstrap generates on first boot (the Postgres password is never in the
+registry, the template, or the rendered artifacts).
 
 Customize the stack by dropping `stacks/standard-web.yaml` (see
 `stacks/standard-web.yaml.example`).

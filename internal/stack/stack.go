@@ -1,8 +1,9 @@
-// Package stack renders an "idealized stack" template into two artifacts: a
-// cloud-init bootstrap script for a fresh box, and a registry manifest that
-// makes the resulting services immediately find-able and join-able. Templates
-// live in the embedded stacks/ dir (or a user override dir) so the opinionated
-// default is versioned and swappable.
+// Package stack renders an "idealized stack" template into three artifacts: a
+// cloud-init bootstrap script for a fresh box, the docker-compose file that
+// describes what actually runs on it, and a registry manifest that makes the
+// resulting services immediately find-able and join-able. Templates live in the
+// embedded stacks/ dir (or a user override dir) so the opinionated default is
+// versioned and swappable.
 package stack
 
 import (
@@ -27,8 +28,12 @@ type Stack struct {
 	Base        struct {
 		OS string `yaml:"os"`
 	} `yaml:"base"`
-	Services  []*registry.Service `yaml:"services"`
-	Bootstrap string              `yaml:"bootstrap"`
+	Services []*registry.Service `yaml:"services"`
+	// Compose is the docker-compose file for the box, kept as its own artifact
+	// rather than buried in a bootstrap heredoc so it can be reviewed, diffed,
+	// and copied to the box independently. Bootstrap splices it in at ${compose}.
+	Compose   string `yaml:"compose"`
+	Bootstrap string `yaml:"bootstrap"`
 }
 
 // Vars are the substitution values for rendering.
@@ -106,11 +111,12 @@ func parse(data []byte) (*Stack, error) {
 // Rendered is the result of applying Vars to a Stack.
 type Rendered struct {
 	Bootstrap string
+	Compose   string
 	Env       *registry.Env
 }
 
-// Render substitutes vars into the bootstrap script and scaffolds a manifest
-// Env whose services point at the new box.
+// Render substitutes vars into the compose file and the bootstrap script, and
+// scaffolds a manifest Env whose services point at the new box.
 func (s *Stack) Render(v Vars) (*Rendered, error) {
 	if v.Project == "" || v.Env == "" {
 		return nil, fmt.Errorf("render: project and env are required")
@@ -140,10 +146,42 @@ func (s *Stack) Render(v Vars) (*Rendered, error) {
 		}
 		env.Services = append(env.Services, &svc)
 	}
+	// Substitute each artifact separately, then splice: the compose file is
+	// already fully rendered when it lands in the bootstrap, so a compose value
+	// that legitimately contains ${...} (a runtime env var reference) is never
+	// mistaken for a stack placeholder.
+	compose := repl.Replace(s.Compose)
 	return &Rendered{
-		Bootstrap: repl.Replace(s.Bootstrap),
+		Bootstrap: spliceCompose(repl.Replace(s.Bootstrap), compose),
+		Compose:   compose,
 		Env:       env,
 	}, nil
+}
+
+// spliceCompose substitutes the rendered compose file for every ${compose} in
+// the bootstrap, re-indenting it to the indentation of the placeholder line so
+// the result stays valid YAML inside an indented heredoc.
+func spliceCompose(bootstrap, compose string) string {
+	const marker = "${compose}"
+	if !strings.Contains(bootstrap, marker) {
+		return bootstrap
+	}
+	lines := strings.Split(bootstrap, "\n")
+	for i, line := range lines {
+		idx := strings.Index(line, marker)
+		if idx < 0 {
+			continue
+		}
+		indent := line[:idx]
+		if strings.TrimSpace(indent) != "" {
+			// Not a line whose only content is the placeholder; substitute inline.
+			lines[i] = strings.ReplaceAll(line, marker, compose)
+			continue
+		}
+		lines[i] = indent + strings.ReplaceAll(
+			strings.TrimRight(compose, "\n"), "\n", "\n"+indent)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func substSlice(r *strings.Replacer, in []string) []string {

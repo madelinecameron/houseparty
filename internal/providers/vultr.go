@@ -2,6 +2,10 @@ package providers
 
 import "fmt"
 
+// vultrAPI is the API v2 base URL. It is a var so tests can point the client at
+// a local server without a live account.
+var vultrAPI = "https://api.vultr.com/v2"
+
 // Vultr reads instances from the Vultr API v2.
 type Vultr struct{ Token string }
 
@@ -45,13 +49,13 @@ func (v Vultr) List() ([]Resource, error) {
 	}
 	auth := "Bearer " + v.Token
 	var instances vultrInstances
-	if err := getJSON("https://api.vultr.com/v2/instances?per_page=100", "Authorization", auth, &instances); err != nil {
+	if err := getJSON(vultrAPI+"/instances?per_page=100", "Authorization", auth, &instances); err != nil {
 		return nil, err
 	}
 	// Kubernetes awareness is best-effort: without it the node instances are
 	// still reported, just as unattributed servers.
 	var clusters vultrClusters
-	if err := getJSON("https://api.vultr.com/v2/kubernetes/clusters", "Authorization", auth, &clusters); err != nil {
+	if err := getJSON(vultrAPI+"/kubernetes/clusters", "Authorization", auth, &clusters); err != nil {
 		return instances.resources(), nil
 	}
 	return vultrResources(instances, clusters), nil
@@ -59,16 +63,8 @@ func (v Vultr) List() ([]Resource, error) {
 
 // vultrResources folds Kubernetes nodes into the clusters that own them.
 //
-// VKE node instances are named <pool-label>-<hash> by the control plane, so a
-// pool labelled "default" produces machines called "default-000000000001" that
-// match no manifest and read as expensive orphans — which is exactly how a
-// production cluster first appeared here. They are also the wrong unit to track:
-// nodes are replaced on upgrade, scaling and repair, so their ids and names are
-// ephemeral while the cluster's are stable.
-//
-// So the cluster is reported as one resource, priced as its node count, and the
-// member instances are dropped from the listing. Registering a cluster means one
-// manifest entry keyed on the cluster id, which survives node recycling.
+// VKE replaces nodes during scaling and upgrades. Track the stable cluster
+// ID and count each member once when computing cost.
 func vultrResources(instances vultrInstances, clusters vultrClusters) []Resource {
 	member := map[string]bool{}
 	var out []Resource

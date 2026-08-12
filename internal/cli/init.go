@@ -17,27 +17,29 @@ var cmdInit = &Command{
 	Name:  "init",
 	Args:  "<project> <env> [flags]",
 	Short: "Scaffold (and optionally provision) the idealized stack for an env",
-	Long: `Render an idealized-stack template into a cloud-init bootstrap script and
-a registry manifest, so a new environment is find-able and join-able the moment
-it boots.
+	Long: `Render an idealized-stack template into a cloud-init bootstrap script, the
+docker-compose file the box will run, and a registry manifest — so a new
+environment is find-able and join-able the moment it boots.
 
-By default init is offline: it writes the bootstrap script + manifest and prints
-next steps. Add --provision <provider> to actually create the box (Hetzner
-supported) with the bootstrap injected as cloud-init and Tailscale auto-join.
+By default init is offline: it writes the bootstrap script + compose file +
+manifest and prints next steps. Add --provision <provider> to actually create the
+box (hetzner, vultr) with the bootstrap injected as cloud-init and Tailscale
+auto-join.
 
   houseparty init acme staging
   houseparty init acme prod --provision hetzner --server-type cx22 --location nbg1
+  houseparty init acme prod --provision vultr --server-type vc2-1c-2gb --location ewr
 
 Flags:
   --stack NAME        stack template (default: standard-web)
   --host NAME         MagicDNS short name for the box (default: <project>-<env>-web)
-  --provision PROV    create the box now (hetzner)
-  --server-type T     provider server type (hetzner default: cx22)
-  --location L        provider location (hetzner default: nbg1)
-  --image IMG         base image (hetzner default: ubuntu-24.04)
+  --provision PROV    create the box now (hetzner|vultr)
+  --server-type T     provider server type (hetzner: cx22, vultr: vc2-1c-2gb)
+  --location L        provider location (hetzner: nbg1, vultr: ewr)
+  --image IMG         base image (default: ubuntu-24.04; vultr also takes an os_id)
   --ts-authkey KEY    Tailscale auth key (or env TS_AUTHKEY); required to provision
   --ssh-key ID        provider SSH key id/name to inject (repeatable, comma-ok)
-  --out DIR           where to write the bootstrap script (default: ./.houseparty/init)
+  --out DIR           where the bootstrap + compose files are written (default: ./.houseparty/init)
   --force             overwrite an existing manifest`,
 	Run: runInit,
 }
@@ -99,7 +101,8 @@ func runInit(ctx *Context, args []string) error {
 	}
 	rendered.Env.Owner = ctx.Cfg.DefaultSSHUser
 
-	// Write the bootstrap script.
+	// Write the bootstrap script and, when the stack declares one, the compose
+	// file it installs — reviewable on its own before any box exists.
 	if err := os.MkdirAll(*outDir, 0o755); err != nil {
 		return err
 	}
@@ -108,6 +111,15 @@ func runInit(ctx *Context, args []string) error {
 		return err
 	}
 	fmt.Fprintln(ctx.Out, ui.OK("wrote bootstrap "+scriptPath))
+
+	var composePath string
+	if strings.TrimSpace(rendered.Compose) != "" {
+		composePath = filepath.Join(*outDir, fmt.Sprintf("%s-%s-docker-compose.yml", project, env))
+		if err := os.WriteFile(composePath, []byte(rendered.Compose), 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintln(ctx.Out, ui.OK("wrote compose "+composePath))
+	}
 
 	// Write the manifest.
 	manifestPath := filepath.Join(ctx.Cfg.RegistryPath, project, env+".yaml")
@@ -126,7 +138,7 @@ func runInit(ctx *Context, args []string) error {
 	}
 
 	if *provision == "" {
-		printInitNextSteps(ctx, project, env, *host, scriptPath, tags)
+		printInitNextSteps(ctx, project, env, *host, scriptPath, composePath, tags)
 		return nil
 	}
 
@@ -151,6 +163,18 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	if a.authKey == "" {
 		return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY")
 	}
+	def, canProvision := providers.ProvisionDefaults(provName)
+	if !canProvision {
+		return fmt.Errorf("provider %q cannot provision (supported: hetzner, vultr)", provName)
+	}
+	// A dry run describes the box without touching the API, so it must not
+	// require a token the operator only needs for the real thing.
+	if ctx.DryRun {
+		fmt.Fprintf(ctx.Out, "would create %s box %q (type=%s location=%s image=%s) with cloud-init bootstrap\n",
+			provName, a.host, orVal(a.serverType, def.ServerType), orVal(a.location, def.Location), orVal(a.image, def.Image))
+		return nil
+	}
+
 	active, _ := providers.Detected()
 	var prov providers.Provisioner
 	for _, p := range active {
@@ -161,13 +185,7 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 		}
 	}
 	if prov == nil {
-		return fmt.Errorf("provider %q is not available for provisioning (need credentials in env, and hetzner is the only supported provisioner today)", provName)
-	}
-
-	if ctx.DryRun {
-		fmt.Fprintf(ctx.Out, "would create %s box %q (type=%s location=%s) with cloud-init bootstrap\n",
-			provName, a.host, orVal(a.serverType, "cx22"), orVal(a.location, "nbg1"))
-		return nil
+		return fmt.Errorf("provider %q has no credentials in the environment (set %s)", provName, tokenEnvFor(provName))
 	}
 
 	fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("creating %s box %q…", provName, a.host)))
@@ -199,13 +217,18 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	return nil
 }
 
-func printInitNextSteps(ctx *Context, project, env, host, scriptPath string, tags []string) {
+func printInitNextSteps(ctx *Context, project, env, host, scriptPath, composePath string, tags []string) {
 	w := ctx.Out
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, ui.Bold("Next steps"))
-	fmt.Fprintf(w, "  1. Review the bootstrap: %s\n", scriptPath)
+	if composePath != "" {
+		fmt.Fprintf(w, "  1. Review what the box will run: %s\n", composePath)
+		fmt.Fprintf(w, "     …and how it gets there: %s\n", scriptPath)
+	} else {
+		fmt.Fprintf(w, "  1. Review the bootstrap: %s\n", scriptPath)
+	}
 	fmt.Fprintf(w, "  2. Provision automatically:  houseparty init %s %s --provision hetzner --ts-authkey <key>\n", project, env)
-	fmt.Fprintln(w, "     …or run the bootstrap yourself on any fresh Ubuntu box (set TS_AUTHKEY first).")
+	fmt.Fprintf(w, "     (or --provision vultr) …or run the bootstrap yourself on any fresh Ubuntu box.\n")
 	fmt.Fprintf(w, "  3. Ensure your ACL owns these tags: %s\n", strings.Join(tags, ", "))
 	fmt.Fprintf(w, "     houseparty tags %s %s\n", project, env)
 }
@@ -256,4 +279,19 @@ func orVal(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// tokenEnvFor names the environment variable providers.Detected reads for a
+// provider, so a missing credential says exactly what to set.
+func tokenEnvFor(prov string) string {
+	switch prov {
+	case "hetzner":
+		return "HETZNER_TOKEN"
+	case "vultr":
+		return "VULTR_API_KEY"
+	case "render":
+		return "RENDER_API_KEY"
+	default:
+		return "the provider's token env var"
+	}
 }

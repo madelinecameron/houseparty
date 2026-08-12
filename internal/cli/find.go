@@ -162,7 +162,7 @@ func deployDesc(d *registry.Deploy) string {
 	switch d.Method {
 	case "render":
 		return "render " + d.Service
-	case "kamal", "compose", "script":
+	case "compose", "script":
 		if d.Path != "" {
 			return d.Method + " @ " + d.Path
 		}

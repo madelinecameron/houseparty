@@ -25,21 +25,20 @@ func Build(svc *registry.Service) (*Plan, error) {
 		return nil, fmt.Errorf("service %q has no deploy config", svc.Name)
 	}
 	switch d.Method {
-	case "kamal":
-		// Kamal reads config/deploy.yml in the app dir and ships over SSH itself.
-		return &Plan{
-			Argv: []string{"kamal", "deploy"},
-			Dir:  d.Path,
-			Env:  d.Env,
-			Note: fmt.Sprintf("kamal deploy %s from %s", svc.Name, orDot(d.Path)),
-		}, nil
 	case "compose":
-		// docker compose pull + up -d, executed on the target box via ssh.
+		// docker compose pull + up -d, executed on the target box via ssh. When
+		// deploy.service names a compose service, only that container is pulled and
+		// recreated — several registry services usually share one compose file.
+		target, note := "", fmt.Sprintf("whole stack for %s", svc.Name)
+		if d.Service != "" {
+			target = " " + d.Service
+			note = fmt.Sprintf("compose service %s", d.Service)
+		}
 		return &Plan{
-			Argv:   []string{"sh", "-c", "docker compose pull && docker compose up -d"},
+			Argv:   []string{"sh", "-c", fmt.Sprintf("docker compose pull%s && docker compose up -d%s", target, target)},
 			Dir:    d.Path,
 			Remote: svc,
-			Note:   fmt.Sprintf("docker compose up -d for %s on %s", svc.Name, svc.Host),
+			Note:   fmt.Sprintf("docker compose up -d (%s) on %s", note, svc.Host),
 		}, nil
 	case "render":
 		id := d.Service
@@ -64,13 +63,6 @@ func Build(svc *registry.Service) (*Plan, error) {
 			Note: fmt.Sprintf("run deploy script for %s", svc.Name),
 		}, nil
 	default:
-		return nil, fmt.Errorf("service %q: unknown deploy method %q (kamal|compose|render|script)", svc.Name, d.Method)
+		return nil, fmt.Errorf("service %q: unknown deploy method %q (compose|render|script)", svc.Name, d.Method)
 	}
-}
-
-func orDot(p string) string {
-	if p == "" {
-		return "."
-	}
-	return p
 }

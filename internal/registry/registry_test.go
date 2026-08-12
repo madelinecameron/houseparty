@@ -183,18 +183,28 @@ func TestValidateSourceRenderAPINeedsID(t *testing.T) {
 func TestValidateSourceShellReaderNeedsShell(t *testing.T) {
 	e := &Env{Project: "p", Env: "e", Services: []*Service{{
 		Name: "db", Role: RolePostgres, Connect: ConnectProviderAPI, Host: "h",
-		Source: &Source{Repo: "r", RevisionFrom: RevisionFromKamal},
+		Source: &Source{Repo: "r", RevisionFrom: RevisionFromImageLabel},
 	}}}
 	if err := e.Validate(); err == nil {
-		t.Fatal("expected error: kamal reader needs a shellable connect method")
+		t.Fatal("expected error: image-label reader needs a shellable connect method")
+	}
+}
+
+func TestValidateSourceRejectsKamal(t *testing.T) {
+	e := &Env{Project: "p", Env: "e", Services: []*Service{{
+		Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "h",
+		Source: &Source{Repo: "r", RevisionFrom: "kamal"},
+	}}}
+	if err := e.Validate(); err == nil {
+		t.Fatal("kamal was removed; revision_from=kamal should not validate")
 	}
 }
 
 func TestValidateSourceValid(t *testing.T) {
 	e := &Env{Project: "p", Env: "e", Services: []*Service{{
 		Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "h",
-		Deploy: &Deploy{Method: "kamal", Path: "/srv/app"},
-		Source: &Source{Repo: "git@github.com:example-org/app.git", Branch: "main", RevisionFrom: RevisionFromKamal},
+		Deploy: &Deploy{Method: "compose", Path: "/srv/app", Service: "app"},
+		Source: &Source{Repo: "git@github.com:example-org/app.git", Branch: "main", RevisionFrom: RevisionFromImageLabel},
 	}}}
 	if err := e.Validate(); err != nil {
 		t.Fatalf("valid source should pass: %v", err)

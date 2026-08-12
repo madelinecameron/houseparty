@@ -144,7 +144,7 @@ type Source struct {
 	// Branch is the branch prod tracks; defaults to "main".
 	Branch string `yaml:"branch,omitempty" json:"branch,omitempty"`
 	// RevisionFrom selects how the deployed revision is read:
-	// kamal | render-api | file | image-label.
+	// image-label | render-api | file.
 	RevisionFrom string `yaml:"revision_from,omitempty" json:"revision_from,omitempty"`
 	// RevisionPath is the file read for revision_from: file; defaults to
 	// <deploy.path>/REVISION.
@@ -156,7 +156,6 @@ type Source struct {
 
 // RevisionFrom enumerates how `provenance` reads a service's running revision.
 const (
-	RevisionFromKamal      = "kamal"
 	RevisionFromRenderAPI  = "render-api"
 	RevisionFromFile       = "file"
 	RevisionFromImageLabel = "image-label"
@@ -164,7 +163,7 @@ const (
 
 // Deploy captures how a service ships new code.
 type Deploy struct {
-	Method  string            `yaml:"method" json:"method"` // kamal|compose|render|script
+	Method  string            `yaml:"method" json:"method"` // compose|render|script
 	Path    string            `yaml:"path,omitempty" json:"path,omitempty"`
 	Service string            `yaml:"service,omitempty" json:"service,omitempty"` // render service id, compose service
 	Command string            `yaml:"command,omitempty" json:"command,omitempty"` // for method: script

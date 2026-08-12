@@ -15,9 +15,9 @@ var cmdDeploy = &Command{
 	Name:  "deploy",
 	Args:  "<project> <env> [service]",
 	Short: "Deploy a service (or every deployable service in an env)",
-	Long: `Run the deploy method declared on a service: kamal, docker compose (over
-ssh on the target box), a Render deploy, or a custom script. With no service,
-deploy every service in the env that declares a deploy config.
+	Long: `Run the deploy method declared on a service: docker compose (over ssh on the
+target box), a Render deploy, or a custom script. With no service, deploy every
+service in the env that declares a deploy config.
 
 Always preview first:
 
