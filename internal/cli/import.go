@@ -37,8 +37,10 @@ with --apply to write the manifests.
   houseparty import --apply         # write the manifests
   houseparty import --json          # machine-readable plan
 
-Requires provider tokens in the environment (HETZNER_TOKEN, VULTR_API_KEY,
-RENDER_API_KEY); a provider without a token is skipped and noted.`,
+Providers come from tokens in the environment (HETZNER_TOKEN, VULTR_API_KEY,
+RENDER_API_KEY), a Clawband gateway (CLAWBAND_URL + CLAWBAND_TOKEN), or the aws
+CLI (HOUSEPARTY_AWS_PROFILES + HOUSEPARTY_AWS_REGIONS). A provider that is not
+configured is skipped and noted.`,
 	Run: runImport,
 }
 
@@ -78,11 +80,11 @@ func runImport(ctx *Context, args []string) error {
 		only := strings.ToLower(args[0])
 		active = filterProviders(active, only)
 		if len(active) == 0 {
-			return fmt.Errorf("provider %q has no token set (or is not hetzner|vultr|render)", args[0])
+			return fmt.Errorf("provider %q is not configured (want hetzner|vultr|render|aws)", args[0])
 		}
 	}
 	if len(active) == 0 {
-		return fmt.Errorf("no provider tokens in the environment — set HETZNER_TOKEN, VULTR_API_KEY, or RENDER_API_KEY")
+		return fmt.Errorf("no providers configured — set HETZNER_TOKEN, VULTR_API_KEY or RENDER_API_KEY, a CLAWBAND_TOKEN, or HOUSEPARTY_AWS_PROFILES")
 	}
 
 	res, errs := providers.GatherAll(active)

@@ -210,7 +210,33 @@ do not exist" rather than "I did not look".
 
 A provider that is neither configured nor tokened is *skipped*, and skipped is
 not the same as empty — `status` will not report a service as deleted just
-because its provider was never queried.
+because its provider was never queried. Nor is *failed*: a provider that errored
+has an unknown inventory, not an empty one.
+
+### AWS
+
+AWS reads EC2 and RDS by shelling out to the `aws` CLI. Every other provider is
+a plain HTTP call, but AWS signs with SigV4 and resolves credentials through a
+chain covering SSO, MFA, assumed roles and profile files — reimplementing that
+means hand-rolling security-sensitive crypto or taking on `aws-sdk-go-v2`, which
+would multiply a dependency list that is currently one item. Shelling out to the
+real tool is what houseparty already does with `tailscale`, `ssh`, `psql`,
+`kamal` and `op`, and it means SSO profiles work as soon as you `aws sso login`.
+
+It is **opt-in**, unlike the token providers: AWS credentials usually already
+sit on a developer machine, so activating whenever the CLI exists would make
+every run reach into whatever account happened to be configured.
+
+```sh
+export HOUSEPARTY_AWS_PROFILES=sandbox,staging   # profiles from ~/.aws
+export HOUSEPARTY_AWS_REGIONS=us-east-1,us-west-2
+```
+
+It is also the only multi-account, multi-region provider, so the sweep is a
+profile × region matrix. Terminated instances are skipped (they linger in the
+API for about an hour), EC2 names come from the `Name` tag since EC2 has no name
+field, and RDS is best-effort so an account without RDS permission still reports
+its EC2 fleet.
 
 ## Agents (MCP)
 
