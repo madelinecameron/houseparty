@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"strings"
 
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 // Drift classifies a deployed revision against the repository tip.

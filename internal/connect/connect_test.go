@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 func argvString(p *Plan) string { return strings.Join(p.Argv, " ") }

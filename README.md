@@ -37,6 +37,12 @@ make build         # -> bin/houseparty
 make install       # -> $GOBIN/houseparty
 ```
 
+Or without a checkout, which is what the scaffolded CI gate does:
+
+```sh
+go install github.com/madelinecameron/houseparty/cmd/houseparty@main
+```
+
 Requires Go 1.26+. The only dependency is `gopkg.in/yaml.v3`.
 
 ## Quick start

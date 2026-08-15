@@ -6,7 +6,7 @@ package deploy
 import (
 	"fmt"
 
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 // Plan is a deploy command to run.

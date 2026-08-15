@@ -14,8 +14,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/madelinecameron/houseparty/internal/registry"
 	"gopkg.in/yaml.v3"
-	"houseparty/internal/registry"
 )
 
 //go:embed all:builtin

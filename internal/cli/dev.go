@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"houseparty/internal/devkit"
-	"houseparty/internal/registry"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/devkit"
+	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdDev = &Command{

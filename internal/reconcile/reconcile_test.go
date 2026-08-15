@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"example.invalid/legacy/fabric/tailnet"
-	"houseparty/internal/providers"
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 func env() *registry.Env {

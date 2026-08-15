@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"houseparty/internal/authstore"
-	"houseparty/internal/devkit"
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/authstore"
+	"github.com/madelinecameron/houseparty/internal/devkit"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 // devToolDefs are the local-development tools.

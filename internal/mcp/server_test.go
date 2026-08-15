@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"houseparty/internal/config"
-	"houseparty/internal/secrets"
+	"github.com/madelinecameron/houseparty/internal/config"
+	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
 func testServer(t *testing.T) *Server {

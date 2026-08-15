@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 func TestClassify(t *testing.T) {

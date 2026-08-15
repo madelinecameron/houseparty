@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"houseparty/internal/devkit"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/devkit"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 // devInit scaffolds the contract into a repository.

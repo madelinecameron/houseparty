@@ -3,8 +3,8 @@ package cli
 import (
 	"fmt"
 
-	"houseparty/internal/config"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/config"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdConfig = &Command{

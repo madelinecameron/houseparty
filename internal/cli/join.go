@@ -6,8 +6,8 @@ import (
 	"os/exec"
 	"syscall"
 
-	"houseparty/internal/connect"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/connect"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdJoin = &Command{

@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"houseparty/internal/registry"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdFind = &Command{

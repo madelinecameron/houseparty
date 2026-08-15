@@ -5,11 +5,11 @@ import (
 	"time"
 
 	"example.invalid/legacy/fabric/tailnet"
-	"houseparty/internal/config"
-	"houseparty/internal/fabric"
-	"houseparty/internal/fleet"
-	"houseparty/internal/poppybridge"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/config"
+	"github.com/madelinecameron/houseparty/internal/fabric"
+	"github.com/madelinecameron/houseparty/internal/fleet"
+	"github.com/madelinecameron/houseparty/internal/poppybridge"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdFleet = &Command{

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"houseparty/internal/authstore"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/authstore"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 // runAuth implements `houseparty dev auth`. It is a subcommand of dev rather

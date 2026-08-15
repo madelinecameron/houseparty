@@ -3,8 +3,8 @@ package fleet
 import (
 	"testing"
 
-	"houseparty/internal/fabric"
-	"houseparty/internal/poppybridge"
+	"github.com/madelinecameron/houseparty/internal/fabric"
+	"github.com/madelinecameron/houseparty/internal/poppybridge"
 )
 
 func contract(tools ...fabric.Tool) fabric.Toolchain {

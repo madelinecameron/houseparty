@@ -6,7 +6,7 @@ package main
 import (
 	"os"
 
-	"houseparty/internal/cli"
+	"github.com/madelinecameron/houseparty/internal/cli"
 )
 
 // version is overridden at build time: -ldflags "-X main.version=v0.1.0".

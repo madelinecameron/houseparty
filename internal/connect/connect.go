@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"strings"
 
-	"houseparty/internal/registry"
-	"houseparty/internal/secrets"
+	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
 // Plan is a fully-resolved command to exec, plus human-facing context.

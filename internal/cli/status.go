@@ -4,10 +4,10 @@ import (
 	"fmt"
 
 	"example.invalid/legacy/fabric/tailnet"
-	"houseparty/internal/providers"
-	"houseparty/internal/reconcile"
-	"houseparty/internal/registry"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/reconcile"
+	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdStatus = &Command{
