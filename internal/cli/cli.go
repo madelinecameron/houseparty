@@ -10,10 +10,10 @@ import (
 	"sort"
 	"strings"
 
-	"houseparty/internal/config"
-	"houseparty/internal/registry"
-	"houseparty/internal/secrets"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/config"
+	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/secrets"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 // Version is set at build time via -ldflags.

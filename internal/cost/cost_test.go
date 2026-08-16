@@ -3,8 +3,8 @@ package cost
 import (
 	"testing"
 
-	"houseparty/internal/providers"
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 func testBook() Book {

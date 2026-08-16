@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 // resolve turns positional args into a Match. want indicates whether a service

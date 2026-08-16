@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/ui"
 	"gopkg.in/yaml.v3"
-	"houseparty/internal/registry"
-	"houseparty/internal/ui"
 )
 
 var cmdRegister = &Command{

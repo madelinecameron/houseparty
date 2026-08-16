@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	"example.invalid/legacy/fabric/tailnet"
-	"houseparty/internal/providers"
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 // Severity ranks a finding.

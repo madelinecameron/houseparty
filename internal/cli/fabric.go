@@ -9,7 +9,7 @@ import (
 	"example.invalid/legacy/fabric/discovery"
 	"example.invalid/legacy/fabric/tailnet"
 
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdFabric = &Command{

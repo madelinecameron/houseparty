@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdTags = &Command{

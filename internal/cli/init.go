@@ -8,9 +8,9 @@ import (
 	"sort"
 	"strings"
 
-	"houseparty/internal/providers"
-	"houseparty/internal/stack"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/stack"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdInit = &Command{

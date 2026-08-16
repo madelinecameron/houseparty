@@ -1,4 +1,4 @@
-module houseparty
+module github.com/madelinecameron/houseparty
 
 go 1.26
 

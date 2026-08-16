@@ -5,10 +5,10 @@ import (
 	"os"
 	"os/exec"
 
-	"houseparty/internal/connect"
-	"houseparty/internal/deploy"
-	"houseparty/internal/registry"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/connect"
+	"github.com/madelinecameron/houseparty/internal/deploy"
+	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdDeploy = &Command{

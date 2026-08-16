@@ -3,9 +3,16 @@ package devkit
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+// The scaffolder's placeholders are all {{SHOUTING}}. Matching that shape
+// rather than a bare "{{" is deliberate: the CI template has to write GitHub
+// Actions expressions like ${{ secrets.HOUSEPARTY_TOKEN }}, and those are not
+// leaks.
+var placeholder = regexp.MustCompile(`\{\{[A-Z_]+\}\}`)
 
 func writeFile(t *testing.T, dir, name, body string) {
 	t.Helper()
@@ -57,8 +64,8 @@ func TestNoPlaceholderSurvivesRendering(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, f := range plan.Files {
-			if strings.Contains(f.Content, "{{") {
-				t.Errorf("%s/%s still contains a placeholder", shape, filepath.Base(f.Path))
+			if m := placeholder.FindString(f.Content); m != "" {
+				t.Errorf("%s/%s still contains the placeholder %s", shape, filepath.Base(f.Path), m)
 			}
 		}
 	}

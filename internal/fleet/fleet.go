@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"houseparty/internal/fabric"
-	"houseparty/internal/poppybridge"
+	"github.com/madelinecameron/houseparty/internal/fabric"
+	"github.com/madelinecameron/houseparty/internal/poppybridge"
 )
 
 // State is the outcome of comparing one machine's installed tool against the

@@ -9,12 +9,12 @@ import (
 
 	"example.invalid/legacy/fabric/repoid"
 
-	"houseparty/internal/connect"
-	"houseparty/internal/poppybridge"
-	"houseparty/internal/provenance"
-	"houseparty/internal/providers"
-	"houseparty/internal/registry"
-	"houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/connect"
+	"github.com/madelinecameron/houseparty/internal/poppybridge"
+	"github.com/madelinecameron/houseparty/internal/provenance"
+	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
 var cmdProvenance = &Command{

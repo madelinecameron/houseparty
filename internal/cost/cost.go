@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"sort"
 
-	"houseparty/internal/providers"
-	"houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/registry"
 
 	"gopkg.in/yaml.v3"
 )
