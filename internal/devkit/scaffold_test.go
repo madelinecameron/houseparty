@@ -1,6 +1,7 @@
 package devkit
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -284,5 +285,78 @@ func TestManifestNamesThePathAndHealthEndpoint(t *testing.T) {
 func TestUnknownShapeIsRejected(t *testing.T) {
 	if _, err := Render(Scaffold{Dir: "/x", Shape: "kubernetes"}); err == nil {
 		t.Fatal("an unknown shape was accepted")
+	}
+}
+
+// --- the agent-side contract ---------------------------------------------------
+
+// The Stop hook only gates a repository that opted in, so scaffolding the opt-in
+// is the whole reason it reaches the fleet at all. A repository that gets a
+// Makefile but no verify.json is one where an agent can still finish a turn on
+// failing tests.
+func TestEveryShapeScaffoldsTheVerifyOptIn(t *testing.T) {
+	for _, shape := range Shapes {
+		t.Run(string(shape), func(t *testing.T) {
+			dir := t.TempDir()
+			plan, err := Render(Scaffold{
+				Dir: dir, Shape: shape, Port: 3000, Health: "/health",
+				Test: "npm test", Run: "npm run dev",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Write(plan, false); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(filepath.Join(dir, ".claude", "verify.json"))
+			if err != nil {
+				t.Fatalf("no verify.json scaffolded: %v", err)
+			}
+			var got struct {
+				Test    string `json:"test"`
+				Enabled bool   `json:"enabled"`
+			}
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatalf("verify.json is not valid JSON, so the hook would block on it: %v", err)
+			}
+			// It must delegate to the Makefile, not carry its own copy of the
+			// command — two declarations of how to test a repository drift, and
+			// the drift is invisible because both still run.
+			if got.Test != "make test" {
+				t.Errorf("test = %q, want %q", got.Test, "make test")
+			}
+			if !got.Enabled {
+				t.Error("a repository with a real test command should be gated, not opted out")
+			}
+		})
+	}
+}
+
+// A repository with nothing to run must not be gated. The Makefile target is
+// written to fail loudly on purpose; turning that into a block on every single
+// turn is how the gate gets switched off fleet-wide.
+func TestNoInferredTestCommandScaffoldsDisabled(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Infer(dir) // empty directory: nothing to infer a test command from
+	s.Shape = ShapeProcess
+	plan, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Write(plan, false); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, ".claude", "verify.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Enabled {
+		t.Error("enabled with no test command; every turn in a fresh repo would block")
 	}
 }

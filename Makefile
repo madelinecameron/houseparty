@@ -2,6 +2,9 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 BIN := bin/houseparty
 
+# Build this module independently of any parent workspace.
+export GOWORK := off
+
 .PHONY: all build install test race vet fmt lint clean run tidy
 
 all: build

@@ -235,6 +235,41 @@ func Render(s Scaffold) (Plan, error) {
 		Bytes: len(hintBody), Content: hintBody,
 	})
 
+	// The agent-side half of the same contract. Claude Code's Stop hook refuses
+	// to end a turn that changed source files unless a command it runs itself
+	// exits zero; this file is how a repository opts in and names that command.
+	//
+	// It points at `make test` rather than repeating s.Test, deliberately. The
+	// Makefile is already the single place the fleet declares how a repository
+	// is tested — duplicating the command here would create a second one to
+	// drift, and the drift would be silent because both sides "work".
+	//
+	// Disabled when no test command could be inferred. The Makefile target is
+	// written to fail loudly in that case, which is right for a human running it
+	// on purpose and wrong for a gate that fires on every turn: a repository that
+	// blocks constantly before it has any tests teaches you to switch the gate
+	// off, and a gate you switched off protects nothing.
+	verify := map[string]any{
+		"test":       "make test",
+		"timeout_ms": 120000,
+		"enabled":    !strings.Contains(s.Test, "no test command set"),
+		"ignore":     []string{"*.md", "docs/", ".claude/", ".github/"},
+	}
+	verifyBody, err := json.MarshalIndent(verify, "", "  ")
+	if err != nil {
+		return plan, err
+	}
+	verifyBody = append(verifyBody, '\n')
+	plan.Files = append(plan.Files, PlannedFile{
+		Path:  filepath.Join(s.Dir, ".claude", "verify.json"),
+		Bytes: len(verifyBody), Content: string(verifyBody),
+	})
+	if !verify["enabled"].(bool) {
+		plan.Notes = append(plan.Notes,
+			"no test command was inferred, so .claude/verify.json is written disabled — "+
+				"set the Makefile's test target, then flip enabled to true")
+	}
+
 	if s.Shape != ShapeCompose {
 		plan.Notes = append(plan.Notes,
 			"this shape backgrounds a process, so `.dev/` holds the pidfile and log — gitignore it")

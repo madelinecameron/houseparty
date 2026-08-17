@@ -366,11 +366,20 @@ houseparty dev init --register         # write it, and the registry entry
 ```
 
 It generates the **contract** — the Makefile, the CI gate, the registry dev
-block — plus `ARCHITECTURE_HINT.md`, and never application code. A template that
+block — plus `ARCHITECTURE_HINT.md` and `.claude/verify.json`, and never
+application code. A template that
 scaffolds a server with a router, an ORM and a logging setup is wrong within
 months and then keeps emitting stale code that gets copied forward; an agent
 writes a better and more current one in seconds. What an agent cannot infer is
 the conventions, and those are exactly what this writes.
+
+`.claude/verify.json` is the same contract pointed at the agent. Claude Code's
+Stop hook refuses to end a turn that changed source files unless a command it
+runs itself exits zero; this file names that command as `make test`, so the
+Makefile stays the single place a repository declares how it is tested. It is
+written disabled when no test command could be inferred — a repository that
+blocks on every turn before it has any tests teaches you to switch the gate off,
+and a gate you switched off protects nothing.
 
 `ARCHITECTURE_HINT.md` is the second half of that. The Makefile fixes *how* a
 repository is run; the hint fixes *what it is built out of* — language, router,
