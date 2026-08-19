@@ -2,6 +2,16 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 BIN := bin/houseparty
 
+# Where `make install` puts the binary.
+#
+# Not GOBIN. mise points GOBIN at its own toolchain bin, which sits behind
+# ~/.local/bin on PATH, so `go install` wrote a copy that a months-old binary
+# earlier on PATH silently shadowed — `dev init` kept generating a pre-stack-hint
+# scaffold long after the feature landed. Installing to an explicit prefix is
+# what makes `make install` mean the binary you get when you type `houseparty`.
+PREFIX ?= $(HOME)/.local
+BINDIR := $(PREFIX)/bin
+
 # Build this module independently of any parent workspace.
 export GOWORK := off
 
@@ -12,8 +22,16 @@ all: build
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/houseparty
 
-install:
-	go install -ldflags "$(LDFLAGS)" ./cmd/houseparty
+install: build
+	@mkdir -p $(BINDIR)
+	install -m 0755 $(BIN) $(BINDIR)/houseparty
+	@echo "installed $(BINDIR)/houseparty ($(VERSION))"
+	@found=$$(command -v houseparty 2>/dev/null); \
+	if [ -n "$$found" ] && [ "$$found" != "$(BINDIR)/houseparty" ]; then \
+		echo; \
+		echo "warning: PATH resolves houseparty to $$found"; \
+		echo "         that copy shadows the one just installed — remove it or fix PATH order"; \
+	fi
 
 test:
 	go test ./...
