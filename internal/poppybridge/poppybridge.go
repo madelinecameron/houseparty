@@ -36,6 +36,27 @@ type machine struct {
 	Hostname string   `json:"hostname"`
 	Repos    []repo   `json:"Repos"`
 	Daemons  []Daemon `json:"daemons"`
+
+	// poppy nests the per-machine record one level down, under "Manifest",
+	// and names the host "machine" rather than "name". Reading only the flat
+	// shape above left Daemons empty for every host, so `houseparty fleet`
+	// showed HAVE as unknown across the board -- and still concluded the fleet
+	// had converged, because unknown was not treated as a problem.
+	//
+	// Both shapes are accepted rather than replaced: a machine that has not
+	// re-published since upgrading still reports through the flat fields.
+	Manifest struct {
+		Machine string   `json:"machine"`
+		Daemons []Daemon `json:"daemons"`
+	} `json:"Manifest"`
+}
+
+// daemons reports the published tool list from whichever shape poppy used.
+func (m machine) daemons() []Daemon {
+	if len(m.Manifest.Daemons) > 0 {
+		return m.Manifest.Daemons
+	}
+	return m.Daemons
 }
 
 // Daemon is one fleet tool poppy reports as installed on a machine, from the
@@ -60,6 +81,9 @@ type MachineTools struct {
 // machineName derives a stable name for the machine: its own name/hostname if
 // set, else the machine field shared by its repos.
 func (m machine) name() string {
+	if m.Manifest.Machine != "" {
+		return m.Manifest.Machine
+	}
 	if m.Name != "" {
 		return m.Name
 	}
@@ -85,8 +109,8 @@ func (f *Fleet) Installed() []MachineTools {
 		}
 		out = append(out, MachineTools{
 			Machine:   name,
-			Installed: m.Daemons,
-			Reported:  m.Daemons != nil,
+			Installed: m.daemons(),
+			Reported:  m.daemons() != nil,
 		})
 	}
 	return out
