@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"sort"
 	"time"
 )
 
@@ -46,8 +47,9 @@ type machine struct {
 	// Both shapes are accepted rather than replaced: a machine that has not
 	// re-published since upgrading still reports through the flat fields.
 	Manifest struct {
-		Machine string   `json:"machine"`
-		Daemons []Daemon `json:"daemons"`
+		Machine   string    `json:"machine"`
+		Daemons   []Daemon  `json:"daemons"`
+		Heartbeat time.Time `json:"heartbeat"`
 	} `json:"Manifest"`
 }
 
@@ -127,6 +129,7 @@ type repo struct {
 	Dirty    dirty             `json:"dirty"`
 	Stashes  int               `json:"stashes"`
 	Broken   bool              `json:"broken"`
+	Secrets  *secretReport     `json:"secrets"`
 	Head     struct {
 		Unborn bool `json:"unborn"`
 	} `json:"head"`
@@ -146,6 +149,103 @@ type dirty struct {
 }
 
 func (d dirty) total() int { return d.Staged + d.Unstaged + d.Untracked + d.Unmerged }
+
+// secretReport is poppy's credential scan for one repository.
+type secretReport struct {
+	Findings []Finding `json:"findings"`
+}
+
+// Finding is one credential poppy found somewhere it should not be.
+//
+// Origin is the field that matters and the reason this is worth surfacing at
+// all: a hit in the worktree is careless, a hit in a stash or on a branch no
+// remote has is content that exists on exactly one disk, which no pre-commit
+// hook will ever see and no code review will ever reach.
+type Finding struct {
+	Machine string `json:"-"`
+	Repo    string `json:"-"`
+	Rule    string `json:"rule"`
+	Origin  string `json:"origin"`
+	Path    string `json:"path"`
+	Line    int    `json:"line"`
+}
+
+// Secrets returns every credential finding across the fleet, machine and repo
+// attached so a report can say where to go.
+func (f *Fleet) Secrets() []Finding {
+	var out []Finding
+	for _, m := range f.Machines {
+		for _, r := range m.Repos {
+			if r.Secrets == nil {
+				continue
+			}
+			for _, hit := range r.Secrets.Findings {
+				hit.Machine = machineNameFor(m, r)
+				hit.Repo = r.Name
+				out = append(out, hit)
+			}
+		}
+	}
+	return out
+}
+
+// machineNameFor prefers the machine's own name and falls back to the one
+// stamped on the repo, which is the only one present in older reports.
+func machineNameFor(m machine, r repo) string {
+	if n := m.name(); n != "" {
+		return n
+	}
+	return r.Machine
+}
+
+// Stale reports machines whose last heartbeat is older than after.
+//
+// A machine that stops reporting looks exactly like a machine with nothing to
+// say, which is the failure mode worth naming: every other signal about it goes
+// quiet at the same moment and none of them is alarming on its own.
+func (f *Fleet) Stale(after time.Duration) []string {
+	cutoff := time.Now().Add(-after)
+	var out []string
+	for _, m := range f.Machines {
+		// A machine that has never reported a heartbeat is running a poppy too
+		// old to send one, not a machine that has gone away. Saying it is stale
+		// would be a confident wrong answer.
+		if m.Manifest.Heartbeat.IsZero() {
+			continue
+		}
+		if m.Manifest.Heartbeat.Before(cutoff) {
+			out = append(out, m.name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// FleetTotals is the coarse state of the fleet, for a report that leads with
+// numbers before it lists anything.
+type FleetTotals struct {
+	Machines int
+	Repos    int
+	Dirty    int
+	Unpushed int
+}
+
+// Totals counts what a person would otherwise count by reading a table.
+func (f *Fleet) Totals() FleetTotals {
+	t := FleetTotals{Machines: len(f.Machines)}
+	for _, m := range f.Machines {
+		t.Repos += len(m.Repos)
+		for _, r := range m.Repos {
+			if r.Dirty.total() > 0 {
+				t.Dirty++
+			}
+			if unpushedBranches(r) > 0 {
+				t.Unpushed++
+			}
+		}
+	}
+	return t
+}
 
 // WIP summarizes at-risk work for one repository across the fleet: work that
 // exists in exactly one place (uncommitted, unpushed, stashed, or in a repo git
