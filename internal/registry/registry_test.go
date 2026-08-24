@@ -3,7 +3,10 @@ package registry
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
 func writeManifest(t *testing.T, root, rel, body string) {
@@ -143,6 +146,38 @@ func TestValidateRejectsRawSecret(t *testing.T) {
 	}
 	if err := e.Validate(); err == nil {
 		t.Fatal("expected validation to reject a raw connection string")
+	}
+}
+
+func envWithSecret(ptr string) *Env {
+	return &Env{
+		Project: "p", Env: "e",
+		Services: []*Service{{
+			Name: "db", Role: RolePostgres, Connect: ConnectProviderAPI,
+			ConnectionSecret: ptr,
+		}},
+	}
+}
+
+// The validator's accepted schemes are the resolver chain's, so a scheme that
+// nothing can resolve is rejected at validation instead of at deploy time.
+func TestValidateAcceptsEveryResolvableScheme(t *testing.T) {
+	for _, s := range secrets.Schemes() {
+		if err := envWithSecret(s + "some/pointer#field").Validate(); err != nil {
+			t.Errorf("scheme %q should validate: %v", s, err)
+		}
+	}
+}
+
+func TestValidateRejectsUnresolvableScheme(t *testing.T) {
+	// Listed in the old hardcoded allowlist, never implemented: it used to pass
+	// validation and then fail at resolve time.
+	err := envWithSecret("aws-sm://acct/db-password").Validate()
+	if err == nil {
+		t.Fatal("expected an unresolvable scheme to be rejected")
+	}
+	if !strings.Contains(err.Error(), "not a resolvable secret pointer") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

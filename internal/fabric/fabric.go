@@ -77,6 +77,17 @@ func DefaultPath(registryPath, configDir string) string {
 			return cand
 		}
 	}
+	// ~/.dev-config is where the fleet keeps configuration that every machine
+	// shares and chezmoi delivers — toolbox.toml and zoekt-pods.toml already
+	// live there. The contract is vendored alongside them, so a machine finds
+	// it without being told where it is.
+	if home, err := os.UserHomeDir(); err == nil {
+		cand := filepath.Join(home, ".dev-config", "fabric.yaml")
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+
 	return filepath.Join(configDir, "fabric.yaml")
 }
 

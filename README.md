@@ -104,8 +104,17 @@ services:
 | `provider-api`  | opens `psql`/`redis-cli` via a resolved secret (managed data services) |
 
 **Secrets are always pointers**, resolved at call time and never persisted:
-`op://…` (1Password), `render-env://SERVICE/VAR`, `env://VAR`, `file://path`.
-This keeps the registry safe to commit and safe to hand an agent.
+`op://…` (1Password), `render-env://SERVICE/VAR`, `vault://MOUNT/PATH#FIELD`
+(HashiCorp Vault KV, v1 or v2), `env://VAR`, `file://path`. This keeps the
+registry safe to commit and safe to hand an agent.
+
+Vault reads `VAULT_ADDR`, a token from `VAULT_TOKEN` or `~/.vault-token`, and
+`VAULT_NAMESPACE` when set.
+
+The accepted schemes are exactly what the resolver chain in
+`internal/secrets` implements — `Validate` derives its list from them, so a
+pointer no resolver handles fails when you write the manifest rather than when
+you deploy it.
 
 ## Commands
 

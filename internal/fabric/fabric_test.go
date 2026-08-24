@@ -76,9 +76,47 @@ func TestDefaultPathPrefersRegistryAdjacent(t *testing.T) {
 }
 
 func TestDefaultPathFallsBackToConfigDir(t *testing.T) {
+	// HOME is pinned to an empty directory: the shared-config lookup below sits
+	// between the registry and the config dir, and without this the result
+	// depends on whether the machine running the tests happens to have a
+	// contract vendored in its real home.
+	t.Setenv("HOME", t.TempDir())
+
 	reg := t.TempDir() // no adjacent or inner fabric.yaml
 	want := filepath.Join("/cfg", "fabric.yaml")
 	if got := DefaultPath(reg, "/cfg"); got != want {
 		t.Errorf("DefaultPath = %q, want %q", got, want)
+	}
+}
+
+// The fleet vendors the contract into ~/.dev-config alongside toolbox.toml, so
+// a machine finds it without being configured. It ranks below the registry,
+// which stays authoritative where one is checked out.
+func TestDefaultPathFindsSharedConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	shared := filepath.Join(home, ".dev-config")
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vendored := filepath.Join(shared, "fabric.yaml")
+	if err := os.WriteFile(vendored, []byte("tailnet: example.ts.net\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := DefaultPath(t.TempDir(), "/cfg"); got != vendored {
+		t.Errorf("DefaultPath = %q, want the vendored contract at %q", got, vendored)
+	}
+
+	// A registry that has one still wins: a machine with a checked-out registry
+	// is working against that copy deliberately.
+	reg := t.TempDir()
+	inReg := filepath.Join(reg, "fabric.yaml")
+	if err := os.WriteFile(inReg, []byte("tailnet: example.ts.net\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DefaultPath(reg, "/cfg"); got != inReg {
+		t.Errorf("DefaultPath = %q, want the registry copy at %q", got, inReg)
 	}
 }

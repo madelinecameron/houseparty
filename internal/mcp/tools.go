@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/secrets"
 	"gopkg.in/yaml.v3"
 )
 
@@ -58,7 +60,7 @@ func registryToolDefs() []map[string]any {
 		},
 		{
 			"name":        "houseparty_register",
-			"description": classAct + "Add or update a service in the registry. Writes a manifest file — a reviewable git change, and the only tool here that touches the registry. Store secrets as pointers (op://, render-env://, env://), never raw values.",
+			"description": classAct + "Add or update a service in the registry. Writes a manifest file — a reviewable git change, and the only tool here that touches the registry. Store secrets as pointers (" + strings.Join(secrets.Schemes(), ", ") + "), never raw values.",
 			"inputSchema": obj(props{
 				"project":     str,
 				"env":         str,

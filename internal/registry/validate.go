@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -26,6 +28,12 @@ var validRole = map[Role]bool{
 func (e *Env) Validate() error {
 	var errs []string
 	add := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
+
+	// A pointer is valid iff something can actually resolve it, so the set of
+	// accepted schemes is the resolver chain rather than a list kept in step by
+	// hand. A scheme with no resolver now fails here instead of at deploy time.
+	resolvers := secrets.Default()
+	knownSchemes := strings.Join(secrets.Schemes(), ", ")
 
 	if e.Project == "" {
 		add("project: required")
@@ -80,8 +88,12 @@ func (e *Env) Validate() error {
 			if ptr == "" {
 				continue
 			}
-			if looksLikeRawSecret(ptr) {
-				add("%s: %q looks like a raw secret — store a pointer (op://, render-env://, env://) instead", where, redact(ptr))
+			switch {
+			case resolvers.CanResolve(ptr):
+			case looksLikeRawSecret(ptr):
+				add("%s: %q looks like a raw secret — store a pointer (%s) instead", where, redact(ptr), knownSchemes)
+			default:
+				add("%s: %q is not a resolvable secret pointer — use one of: %s", where, redact(ptr), knownSchemes)
 			}
 		}
 		validateSource(add, s, where)
@@ -136,20 +148,12 @@ func mapValues(m map[string]string) []string {
 	return out
 }
 
-// looksLikeRawSecret is a guard against committing plaintext credentials. A
-// valid pointer has a known scheme; anything else that smells like a URL with
-// an embedded password is rejected.
+// looksLikeRawSecret distinguishes the alarming kind of unresolvable pointer —
+// postgres://user:pass@host, redis://:pass@host — from a mere typo, so the two
+// get different advice. Callers check resolvability first, so anything reaching
+// here already has no resolver.
 func looksLikeRawSecret(s string) bool {
-	for _, scheme := range []string{"op://", "render-env://", "env://", "vault://", "aws-sm://", "gcp-sm://", "file://"} {
-		if strings.HasPrefix(s, scheme) {
-			return false
-		}
-	}
-	// postgres://user:pass@host, redis://:pass@host, etc.
-	if strings.Contains(s, "://") && strings.Contains(s, "@") && strings.Contains(s, ":") {
-		return true
-	}
-	return false
+	return strings.Contains(s, "://") && strings.Contains(s, "@") && strings.Contains(s, ":")
 }
 
 func redact(s string) string {
