@@ -62,7 +62,7 @@ type Command struct {
 
 var commands = []*Command{
 	cmdFind, cmdJoin, cmdLs, cmdRun, cmdStatus, cmdRegister,
-	cmdDeploy, cmdInit, cmdTags, cmdValidate, cmdFabric, cmdCost, cmdProvenance, cmdFleet, cmdBrief, cmdMCP, cmdConfig, cmdImport,
+	cmdDeploy, cmdInit, cmdTags, cmdValidate, cmdWorkplaceProtocols, cmdCost, cmdProvenance, cmdFleet, cmdBrief, cmdMCP, cmdConfig, cmdImport,
 	cmdDev,
 	cmdPreviews, cmdReap,
 }

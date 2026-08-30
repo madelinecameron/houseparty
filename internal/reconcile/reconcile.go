@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"example.invalid/legacy/fabric/tailnet"
 	"github.com/madelinecameron/houseparty/internal/providers"
 	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/workplace-protocols/tailnet"
 )
 
 // Severity ranks a finding.

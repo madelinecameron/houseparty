@@ -3,12 +3,12 @@ package fleet
 import (
 	"testing"
 
-	"github.com/madelinecameron/houseparty/internal/fabric"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
+	"github.com/madelinecameron/workplace-protocols/tools"
 )
 
-func contract(tools ...fabric.Tool) fabric.Toolchain {
-	return fabric.Toolchain{Channel: "stable", Tools: tools}
+func contract(entries ...tools.Tool) tools.Catalog {
+	return tools.Catalog{Channel: "stable", Tools: entries}
 }
 
 func cellFor(row Row, tool string) (Cell, bool) {
@@ -31,9 +31,9 @@ func rowFor(rep *Report, machine string) (Row, bool) {
 
 func TestReconcileStates(t *testing.T) {
 	tc := contract(
-		fabric.Tool{Name: "poppy", Version: "v1.4.2"},
-		fabric.Tool{Name: "houseparty", Version: "v0.9.0"},
-		fabric.Tool{Name: "dashboard", Version: "v0.3.1"},
+		tools.Tool{Name: "poppy", Version: "v1.4.2"},
+		tools.Tool{Name: "houseparty", Version: "v0.9.0"},
+		tools.Tool{Name: "dashboard", Version: "v0.3.1"},
 	)
 	machines := []poppybridge.MachineTools{{
 		Machine:  "laptop",
@@ -65,7 +65,7 @@ func TestReconcileStates(t *testing.T) {
 }
 
 func TestReconcileConvergedAndAhead(t *testing.T) {
-	tc := contract(fabric.Tool{Name: "poppy", Version: "v1.4.2"})
+	tc := contract(tools.Tool{Name: "poppy", Version: "v1.4.2"})
 	machines := []poppybridge.MachineTools{
 		{Machine: "a", Reported: true, Installed: []poppybridge.Daemon{{Name: "poppy", Version: "v1.4.2"}}},
 		{Machine: "b", Reported: true, Installed: []poppybridge.Daemon{{Name: "poppy", Version: "v1.5.0"}}}, // ahead
@@ -82,7 +82,7 @@ func TestReconcileConvergedAndAhead(t *testing.T) {
 }
 
 func TestUnknownWhenPoppyDidntReport(t *testing.T) {
-	tc := contract(fabric.Tool{Name: "poppy", Version: "v1.4.2"})
+	tc := contract(tools.Tool{Name: "poppy", Version: "v1.4.2"})
 	machines := []poppybridge.MachineTools{{Machine: "a", Reported: false}}
 	rep := Reconcile(tc, machines, nil)
 	row, _ := rowFor(rep, "a")
@@ -97,7 +97,7 @@ func TestUnknownWhenPoppyDidntReport(t *testing.T) {
 
 func TestWhereScopingByTag(t *testing.T) {
 	tc := contract(
-		fabric.Tool{Name: "dashboard", Version: "v0.3.1", Where: []string{"tag:distribution"}},
+		tools.Tool{Name: "dashboard", Version: "v0.3.1", Where: []string{"tag:distribution"}},
 	)
 	machines := []poppybridge.MachineTools{
 		{Machine: "devbox", Reported: true, Installed: []poppybridge.Daemon{{Name: "dashboard", Version: "v0.3.1"}}},
@@ -120,7 +120,7 @@ func TestWhereScopingByTag(t *testing.T) {
 }
 
 func TestExtrasAreReportedNotDrift(t *testing.T) {
-	tc := contract(fabric.Tool{Name: "poppy", Version: "v1.4.2"})
+	tc := contract(tools.Tool{Name: "poppy", Version: "v1.4.2"})
 	machines := []poppybridge.MachineTools{{
 		Machine:  "a",
 		Reported: true,

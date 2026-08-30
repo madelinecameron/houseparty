@@ -104,7 +104,7 @@ func registryToolDefs() []map[string]any {
 		},
 		{
 			"name":        "houseparty_fleet",
-			"description": classRead + "Reconcile the fabric toolchain contract (which tools/versions every machine should carry) against what each machine reports installed via poppy. Reports per-machine drift: behind, missing, ahead, or unmanaged tools. Requires a fabric.yaml; the installed side needs poppy on PATH. Takes no arguments.",
+			"description": classRead + "Reconcile the workplace toolchain contract (which tools/versions every machine should carry) against what each machine reports installed via poppy. Reports per-machine drift: behind, missing, ahead, or unmanaged tools. Requires workplace-protocols.yaml; the installed side needs poppy on PATH. Takes no arguments.",
 			"inputSchema": obj(props{}, nil),
 		},
 		{

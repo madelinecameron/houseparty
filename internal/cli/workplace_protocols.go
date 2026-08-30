@@ -6,39 +6,39 @@ import (
 	"path/filepath"
 	"strings"
 
-	"example.invalid/legacy/fabric/discovery"
-	"example.invalid/legacy/fabric/tailnet"
+	"github.com/madelinecameron/workplace-protocols/discovery"
+	"github.com/madelinecameron/workplace-protocols/tailnet"
 
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
-var cmdFabric = &Command{
-	Name:  "fabric",
+var cmdWorkplaceProtocols = &Command{
+	Name:  "workplace-protocols",
 	Args:  "[--file PATH] [--write]",
-	Short: "Discover the fabric manifest and self-configure from it",
-	Long: `Read the shared fabric.yaml — the tailnet-level facts describing where the
+	Short: "Discover the workplace protocols and self-configure",
+	Long: `Read the shared workplace-protocols.yaml — the tailnet-level facts describing where the
 registry, poppy hub, and discovery host live — and show what it would configure.
 
 By default it discovers the manifest: find the tailnet node carrying the distribution
-tag and read fabric.yaml from it over SSH. Pass --file to read a local manifest
+tag and read workplace-protocols.yaml from it over SSH. Pass --file to read a local manifest
 instead (useful before a tailnet exists). Pass --write to persist the registry
 path and tailnet into ~/.houseparty/config.yaml.
 
-  houseparty fabric                       # discover and show
-  houseparty fabric --file ./fabric.yaml  # read a local manifest
-  houseparty fabric --write               # ...and self-configure
-  houseparty fabric --json`,
-	Run: runFabric,
+  houseparty workplace-protocols
+  houseparty workplace-protocols --file ./workplace-protocols.yaml
+  houseparty workplace-protocols --write
+  houseparty workplace-protocols --json`,
+	Run: runWorkplaceProtocols,
 }
 
-func runFabric(ctx *Context, args []string) error {
+func runWorkplaceProtocols(ctx *Context, args []string) error {
 	if popFlag(&args, "--json") {
 		ctx.JSON = true
 	}
 	write := popFlag(&args, "--write")
 	file := popStringFlag(&args, "--file")
 
-	m, err := discoverFabric(file)
+	m, err := discoverWorkplaceProtocols(file)
 	if err != nil {
 		return err
 	}
@@ -48,11 +48,11 @@ func runFabric(ctx *Context, args []string) error {
 			return err
 		}
 	} else {
-		printFabric(ctx, m)
+		printWorkplaceProtocols(ctx, m)
 	}
 
 	if write {
-		return applyFabric(ctx, m)
+		return applyWorkplaceProtocols(ctx, m)
 	}
 	if !ctx.JSON {
 		fmt.Fprintln(ctx.Out, ui.Dim("run with --write to persist registry + tailnet into your config"))
@@ -60,10 +60,9 @@ func runFabric(ctx *Context, args []string) error {
 	return nil
 }
 
-// discoverFabric reads the manifest from a local file, or discovers it over
-// the tailnet when no file is given. Named apart from fleet.go's loadFabric,
-// which loads the toolchain contract — a different fabric concern entirely.
-func discoverFabric(file string) (*discovery.Manifest, error) {
+// discoverWorkplaceProtocols reads a local manifest or discovers one over the
+// tailnet when no file is given.
+func discoverWorkplaceProtocols(file string) (*discovery.Manifest, error) {
 	if file != "" {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -88,9 +87,9 @@ func discoverFabric(file string) (*discovery.Manifest, error) {
 	return discovery.Resolve(st, "", discovery.SSHReader(""))
 }
 
-func printFabric(ctx *Context, m *discovery.Manifest) {
+func printWorkplaceProtocols(ctx *Context, m *discovery.Manifest) {
 	w := ctx.Out
-	fmt.Fprintln(w, ui.Bold("fabric")+ui.Dim(" — "+m.Tailnet))
+	fmt.Fprintln(w, ui.Bold("workplace protocols")+ui.Dim(" — "+m.Tailnet))
 	t := ui.NewTable("", "")
 	t.Row("closet", m.Closet.Host+ui.Dim("  ("+m.ClosetTag()+")"))
 	if m.Registry.Path != "" || m.Registry.Remote != "" {
@@ -108,8 +107,8 @@ func printFabric(ctx *Context, m *discovery.Manifest) {
 	}
 }
 
-// applyFabric persists the registry path and tailnet suffix into the config.
-func applyFabric(ctx *Context, m *discovery.Manifest) error {
+// applyWorkplaceProtocols persists the registry path and tailnet suffix.
+func applyWorkplaceProtocols(ctx *Context, m *discovery.Manifest) error {
 	if m.Registry.Path == "" {
 		return fmt.Errorf("manifest has no registry.path to configure; nothing written")
 	}

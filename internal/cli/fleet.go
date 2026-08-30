@@ -4,19 +4,19 @@ import (
 	"fmt"
 	"time"
 
-	"example.invalid/legacy/fabric/tailnet"
 	"github.com/madelinecameron/houseparty/internal/config"
-	"github.com/madelinecameron/houseparty/internal/fabric"
 	"github.com/madelinecameron/houseparty/internal/fleet"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/ui"
+	"github.com/madelinecameron/houseparty/internal/workplaceprotocols"
+	"github.com/madelinecameron/workplace-protocols/tailnet"
 )
 
 var cmdFleet = &Command{
 	Name:  "fleet",
 	Args:  "",
-	Short: "Reconcile the fabric toolchain contract against what machines report installed",
-	Long: `Diff intent (fabric.yaml's toolchain block — which tools, at which
+	Short: "Reconcile the workplace toolchain contract against installed tools",
+	Long: `Diff intent (workplace-protocols.yaml's toolchain block — which tools, at which
 versions, every machine should carry) against reality (the daemons each machine
 publishes via poppy). Reports machines that are behind, missing a tool, or
 running something the contract doesn't mention. Read-only.
@@ -28,7 +28,7 @@ actually present and current everywhere, not deployed piecemeal.
   houseparty fleet          # the whole fleet
   houseparty fleet --json
 
-Requires a fabric.yaml (see HOUSEPARTY_FABRIC) and, for the installed side,
+Requires a workplace-protocols.yaml (see HOUSEPARTY_WORKPLACE_PROTOCOLS) and, for the installed side,
 poppy on PATH. Tool scoping by Tailscale tag ('where:') uses live tailnet tags
 when available.`,
 	Run: runFleet,
@@ -39,39 +39,39 @@ func runFleet(ctx *Context, args []string) error {
 		return fmt.Errorf("fleet takes no arguments")
 	}
 
-	fab, err := loadFabric(ctx.Cfg)
+	manifest, err := loadWorkplaceProtocols(ctx.Cfg)
 	if err != nil {
-		if fabric.IsNotFound(err) {
-			return fmt.Errorf("%w\n  create a fleet manifest and point HOUSEPARTY_FABRIC at it", err)
+		if workplaceprotocols.IsNotFound(err) {
+			return fmt.Errorf("%w\n  create a fleet manifest and point HOUSEPARTY_WORKPLACE_PROTOCOLS at it", err)
 		}
 		return err
 	}
-	if len(fab.Toolchain.Tools) == 0 {
-		return fmt.Errorf("%s has no toolchain.tools — nothing to reconcile", fab.SourcePath())
+	if len(manifest.Toolchain.Tools) == 0 {
+		return fmt.Errorf("%s has no toolchain.tools — nothing to reconcile", manifest.SourcePath())
 	}
 
 	machines, poppyNote := gatherInstalled(ctx)
 	tagsOf := tagLookup(ctx)
 
-	rep := fleet.Reconcile(fab.Toolchain, machines, tagsOf)
+	rep := fleet.Reconcile(manifest.Toolchain, machines, tagsOf)
 
 	if ctx.JSON {
 		return ctx.writeJSON(rep)
 	}
-	printFleet(ctx, rep, fab, poppyNote)
+	printFleet(ctx, rep, manifest, poppyNote)
 	if !rep.Converged() {
 		return fmt.Errorf("fleet not converged")
 	}
 	return nil
 }
 
-// loadFabric resolves the effective fabric.yaml path and loads it.
-func loadFabric(cfg *config.Config) (*fabric.Fabric, error) {
-	path := cfg.FabricPath
+// loadWorkplaceProtocols resolves and loads workplace-protocols.yaml.
+func loadWorkplaceProtocols(cfg *config.Config) (*workplaceprotocols.Manifest, error) {
+	path := cfg.WorkplaceProtocolsPath
 	if path == "" {
-		path = fabric.DefaultPath(cfg.RegistryPath, config.ConfigDir())
+		path = workplaceprotocols.DefaultPath(cfg.RegistryPath, config.ConfigDir())
 	}
-	return fabric.Load(path)
+	return workplaceprotocols.Load(path)
 }
 
 // gatherInstalled asks poppy for each machine's reported toolchain, degrading
@@ -106,10 +106,10 @@ func tagLookup(ctx *Context) func(string) []string {
 	}
 }
 
-func printFleet(ctx *Context, rep *fleet.Report, fab *fabric.Fabric, note string) {
+func printFleet(ctx *Context, rep *fleet.Report, manifest *workplaceprotocols.Manifest, note string) {
 	w := ctx.Out
 	fmt.Fprintln(w, ui.Dim(fmt.Sprintf("contract: %s · channel %s · %d tools",
-		fab.SourcePath(), fab.Toolchain.Channel, len(fab.Toolchain.Tools))))
+		manifest.SourcePath(), manifest.Toolchain.Channel, len(manifest.Toolchain.Tools))))
 	if note != "" {
 		fmt.Fprintln(w, ui.Warn(note))
 	}

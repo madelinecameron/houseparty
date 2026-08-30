@@ -3,11 +3,11 @@ package cli
 import (
 	"fmt"
 
-	"example.invalid/legacy/fabric/tailnet"
 	"github.com/madelinecameron/houseparty/internal/providers"
 	"github.com/madelinecameron/houseparty/internal/reconcile"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/ui"
+	"github.com/madelinecameron/workplace-protocols/tailnet"
 )
 
 var cmdStatus = &Command{

@@ -17,13 +17,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"example.invalid/legacy/fabric/tailnet"
 	"fmt"
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/cost"
 	"github.com/madelinecameron/houseparty/internal/deploy"
-	"github.com/madelinecameron/houseparty/internal/fabric"
 	"github.com/madelinecameron/houseparty/internal/fleet"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/preview"
@@ -32,6 +30,8 @@ import (
 	"github.com/madelinecameron/houseparty/internal/reconcile"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
+	"github.com/madelinecameron/houseparty/internal/workplaceprotocols"
+	"github.com/madelinecameron/workplace-protocols/tailnet"
 	"io"
 	"strings"
 	"time"
@@ -358,16 +358,16 @@ func (s *Server) toolProvenance(raw json.RawMessage) (string, error) {
 }
 
 func (s *Server) toolFleet(_ json.RawMessage) (string, error) {
-	path := s.Cfg.FabricPath
+	path := s.Cfg.WorkplaceProtocolsPath
 	if path == "" {
-		path = fabric.DefaultPath(s.Cfg.RegistryPath, config.ConfigDir())
+		path = workplaceprotocols.DefaultPath(s.Cfg.RegistryPath, config.ConfigDir())
 	}
-	fab, err := fabric.Load(path)
+	manifest, err := workplaceprotocols.Load(path)
 	if err != nil {
 		return "", err
 	}
-	if len(fab.Toolchain.Tools) == 0 {
-		return "", fmt.Errorf("%s has no toolchain.tools", fab.SourcePath())
+	if len(manifest.Toolchain.Tools) == 0 {
+		return "", fmt.Errorf("%s has no toolchain.tools", manifest.SourcePath())
 	}
 
 	var machines []poppybridge.MachineTools
@@ -394,9 +394,9 @@ func (s *Server) toolFleet(_ json.RawMessage) (string, error) {
 		}
 	}
 
-	rep := fleet.Reconcile(fab.Toolchain, machines, tagsOf)
+	rep := fleet.Reconcile(manifest.Toolchain, machines, tagsOf)
 	out := map[string]any{
-		"channel":   fab.Toolchain.Channel,
+		"channel":   manifest.Toolchain.Channel,
 		"converged": rep.Converged(),
 		"machines":  rep.Rows,
 		"contract":  rep.Contract,

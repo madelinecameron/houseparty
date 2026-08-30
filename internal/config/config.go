@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,10 +21,10 @@ type Config struct {
 	Tailnet string `yaml:"tailnet,omitempty"`
 	// StackDir holds override stack templates; empty falls back to ./stacks.
 	StackDir string `yaml:"stack_dir,omitempty"`
-	// FabricPath is the fabric.yaml holding tailnet-level facts and the
+	// WorkplaceProtocolsPath is the workplace-protocols.yaml holding tailnet-level facts and the
 	// toolchain contract. Empty resolves to a default alongside the registry
 	// or in ~/.houseparty.
-	FabricPath string `yaml:"fabric_path,omitempty"`
+	WorkplaceProtocolsPath string `yaml:"workplace_protocols_path,omitempty"`
 	// DefaultSSHUser is used when a service does not specify one.
 	DefaultSSHUser string `yaml:"default_ssh_user,omitempty"`
 	// Environments names the segments that mark where a project name ends in a
@@ -97,7 +98,9 @@ func Load(registryFlag string) (*Config, error) {
 
 	path := filepath.Join(ConfigDir(), "config.yaml")
 	if data, err := os.ReadFile(path); err == nil {
-		if err := yaml.Unmarshal(data, cfg); err != nil {
+		decoder := yaml.NewDecoder(bytes.NewReader(data))
+		decoder.KnownFields(true)
+		if err := decoder.Decode(cfg); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
 		cfg.path = path
@@ -111,8 +114,8 @@ func Load(registryFlag string) (*Config, error) {
 	if v := os.Getenv("HOUSEPARTY_TAILNET"); v != "" {
 		cfg.Tailnet = v
 	}
-	if v := os.Getenv("HOUSEPARTY_FABRIC"); v != "" {
-		cfg.FabricPath = v
+	if v := os.Getenv("HOUSEPARTY_WORKPLACE_PROTOCOLS"); v != "" {
+		cfg.WorkplaceProtocolsPath = v
 	}
 	if registryFlag != "" {
 		cfg.RegistryPath = registryFlag

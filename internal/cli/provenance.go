@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"example.invalid/legacy/fabric/repoid"
+	"github.com/madelinecameron/workplace-protocols/repoid"
 
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"

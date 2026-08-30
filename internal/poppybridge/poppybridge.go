@@ -101,7 +101,7 @@ func (m machine) name() string {
 }
 
 // Installed returns each machine's reported toolchain. It is the actual-state
-// half of fleet convergence, diffed against the fabric toolchain contract.
+// half of fleet convergence, diffed against the workplace toolchain contract.
 func (f *Fleet) Installed() []MachineTools {
 	out := make([]MachineTools, 0, len(f.Machines))
 	for _, m := range f.Machines {
