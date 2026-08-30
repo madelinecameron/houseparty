@@ -50,9 +50,9 @@ func Load(root string) (*Registry, error) {
 		if strings.HasPrefix(base, ".") {
 			return nil
 		}
-		// fabric.yaml is a reserved control-plane file (the toolchain contract),
-		// not a service manifest; it lives at the registry root by design.
-		if base == "fabric.yaml" {
+		// workplace-protocols.yaml is the shared control-plane contract, not a
+		// service manifest; it lives at the registry root by design.
+		if path == filepath.Join(root, "workplace-protocols.yaml") {
 			return nil
 		}
 		env, err := loadFile(path)

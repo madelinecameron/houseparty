@@ -1,8 +1,9 @@
-package fabric
+package workplaceprotocols
 
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -11,6 +12,8 @@ tailnet: tailnet.example.net
 closet:
   host: devbox
   tag: tag:distribution
+registry:
+  path: ~/registry
 toolchain:
   tools:
     - name: poppy
@@ -34,23 +37,23 @@ func writeTemp(t *testing.T, name, body string) string {
 }
 
 func TestLoad(t *testing.T) {
-	f, err := Load(writeTemp(t, "fabric.yaml", sample))
+	manifest, err := Load(writeTemp(t, "workplace-protocols.yaml", sample))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Tailnet != "tailnet.example.net" {
-		t.Errorf("tailnet = %q", f.Tailnet)
+	if manifest.Discovery.Tailnet != "tailnet.example.net" {
+		t.Errorf("tailnet = %q", manifest.Discovery.Tailnet)
 	}
-	if f.Closet.Host != "devbox" || f.Closet.Tag != "tag:distribution" {
-		t.Errorf("closet = %+v", f.Closet)
+	if manifest.Discovery.Closet.Host != "devbox" || manifest.Discovery.Closet.Tag != "tag:distribution" {
+		t.Errorf("closet = %+v", manifest.Discovery.Closet)
 	}
-	if f.Toolchain.Channel != "stable" {
-		t.Errorf("channel default = %q, want stable", f.Toolchain.Channel)
+	if manifest.Toolchain.Channel != "stable" {
+		t.Errorf("channel default = %q, want stable", manifest.Toolchain.Channel)
 	}
-	if len(f.Toolchain.Tools) != 3 {
-		t.Fatalf("tools = %d, want 3", len(f.Toolchain.Tools))
+	if len(manifest.Toolchain.Tools) != 3 {
+		t.Fatalf("tools = %d, want 3", len(manifest.Toolchain.Tools))
 	}
-	c := f.Toolchain.Tools[2]
+	c := manifest.Toolchain.Tools[2]
 	if c.Name != "dashboard" || len(c.Where) != 1 || c.Where[0] != "tag:distribution" {
 		t.Errorf("dashboard tool = %+v", c)
 	}
@@ -63,9 +66,17 @@ func TestLoadMissingIsTyped(t *testing.T) {
 	}
 }
 
+func TestLoadValidatesSharedCatalog(t *testing.T) {
+	invalid := strings.Replace(sample, "version: v1.4.2", "version: ''", 1)
+	_, err := Load(writeTemp(t, "workplace-protocols.yaml", invalid))
+	if err == nil || !strings.Contains(err.Error(), "version required") {
+		t.Fatalf("err = %v, want shared catalog validation", err)
+	}
+}
+
 func TestDefaultPathPrefersRegistryAdjacent(t *testing.T) {
 	reg := t.TempDir()
-	adj := filepath.Join(filepath.Dir(reg), "fabric.yaml")
+	adj := filepath.Join(filepath.Dir(reg), "workplace-protocols.yaml")
 	if err := os.WriteFile(adj, []byte("tailnet: x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +93,8 @@ func TestDefaultPathFallsBackToConfigDir(t *testing.T) {
 	// contract vendored in its real home.
 	t.Setenv("HOME", t.TempDir())
 
-	reg := t.TempDir() // no adjacent or inner fabric.yaml
-	want := filepath.Join("/cfg", "fabric.yaml")
+	reg := t.TempDir() // no adjacent or inner workplace-protocols.yaml
+	want := filepath.Join("/cfg", "workplace-protocols.yaml")
 	if got := DefaultPath(reg, "/cfg"); got != want {
 		t.Errorf("DefaultPath = %q, want %q", got, want)
 	}
@@ -100,7 +111,7 @@ func TestDefaultPathFindsSharedConfig(t *testing.T) {
 	if err := os.MkdirAll(shared, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	vendored := filepath.Join(shared, "fabric.yaml")
+	vendored := filepath.Join(shared, "workplace-protocols.yaml")
 	if err := os.WriteFile(vendored, []byte("tailnet: example.ts.net\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +123,7 @@ func TestDefaultPathFindsSharedConfig(t *testing.T) {
 	// A registry that has one still wins: a machine with a checked-out registry
 	// is working against that copy deliberately.
 	reg := t.TempDir()
-	inReg := filepath.Join(reg, "fabric.yaml")
+	inReg := filepath.Join(reg, "workplace-protocols.yaml")
 	if err := os.WriteFile(inReg, []byte("tailnet: example.ts.net\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

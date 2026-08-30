@@ -24,7 +24,7 @@ import (
 
 // CallerHeader names the sender. mailbox rejects a request without a valid,
 // non-role address rather than falling back to its own identity.
-const CallerHeader = "X-Fabric-Agent"
+const CallerHeader = "X-Workplace-Protocols-Agent"
 
 // Client talks to one mailbox endpoint as one sender.
 type Client struct {

@@ -1,4 +1,4 @@
-// Package fleet reconciles the toolchain contract (fabric.yaml, intent) against
+// Package fleet reconciles the toolchain contract (workplace-protocols.yaml, intent) against
 // what each machine actually reports installed (poppy, reality). It is the same
 // three-part pattern houseparty already uses for prod services — declared state,
 // observed state, drift report — pointed at the machines' own toolchain instead.
@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/madelinecameron/houseparty/internal/fabric"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
+	"github.com/madelinecameron/workplace-protocols/tools"
 )
 
 // State is the outcome of comparing one machine's installed tool against the
@@ -77,7 +77,7 @@ type Row struct {
 type Report struct {
 	Rows []Row `json:"machines"`
 	// Contract echoes the tools the report was built against, for context.
-	Contract []fabric.Tool `json:"contract"`
+	Contract []tools.Tool `json:"contract"`
 }
 
 // Converged reports whether every in-scope tool on every reporting machine is
@@ -97,7 +97,7 @@ func (r *Report) Converged() bool {
 // Reconcile diffs the toolchain contract against each machine's installed
 // tools. tagsOf returns a machine's Tailscale tags for `where` scoping; pass
 // nil to skip scoping (every tool then expected on every machine).
-func Reconcile(tc fabric.Toolchain, machines []poppybridge.MachineTools, tagsOf func(machine string) []string) *Report {
+func Reconcile(tc tools.Catalog, machines []poppybridge.MachineTools, tagsOf func(machine string) []string) *Report {
 	rep := &Report{Contract: tc.Tools}
 
 	for _, m := range machines {
@@ -145,7 +145,7 @@ func index(ds []poppybridge.Daemon) map[string]poppybridge.Daemon {
 	return m
 }
 
-func inContract(tc fabric.Toolchain, name string) bool {
+func inContract(tc tools.Catalog, name string) bool {
 	for _, t := range tc.Tools {
 		if t.Name == name {
 			return true
@@ -158,7 +158,7 @@ func inContract(tc fabric.Toolchain, name string) bool {
 // is expected everywhere. Otherwise the machine must carry one of the tags; if
 // tags can't be determined (tagsOf nil), an unscoped-anywhere tool is expected
 // and a scoped tool is assumed in scope rather than silently dropped.
-func inScope(t fabric.Tool, tagsOf func(string) []string, machine string) bool {
+func inScope(t tools.Tool, tagsOf func(string) []string, machine string) bool {
 	if len(t.Where) == 0 {
 		return true
 	}

@@ -12,7 +12,10 @@ BIN := bin/houseparty
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 
-# Build this module independently of any parent workspace.
+# ../go.work wires together local workplace modules but deliberately does not
+# use this module. Go still discovers that workspace by walking parent
+# directories, which makes this module's commands fail before they can honor
+# go.mod. Opting out keeps builds pinned to published dependencies.
 export GOWORK := off
 
 .PHONY: all build install test race vet fmt lint clean run tidy

@@ -32,7 +32,7 @@ does push notifications says so little that it trained everyone to ignore it.
   houseparty brief --to human:operator
   houseparty brief --to human:operator --json
 
-Sending needs MAILBOX_URL (the /mcp endpoint) and FABRIC_AGENT (who is sending).
+Sending needs MAILBOX_URL (the /mcp endpoint) and WORKPLACE_PROTOCOLS_AGENT (who is sending).
 Both are read from the environment; --dry-run needs neither.`,
 	Run: runBrief,
 }
@@ -60,9 +60,9 @@ func runBrief(ctx *Context, args []string) error {
 	// brief.Compose says so in the report rather than sending a cheerful empty
 	// one, which would read exactly like a fleet with nothing wrong.
 	var report *fleet.Report
-	if fab, err := loadFabric(ctx.Cfg); err == nil && len(fab.Toolchain.Tools) > 0 {
+	if manifest, err := loadWorkplaceProtocols(ctx.Cfg); err == nil && len(manifest.Toolchain.Tools) > 0 {
 		machines, _ := gatherInstalled(ctx)
-		report = fleet.Reconcile(fab.Toolchain, machines, tagLookup(ctx))
+		report = fleet.Reconcile(manifest.Toolchain, machines, tagLookup(ctx))
 	}
 	// Deliberately not ctx.loadFleet: that returns nil under --dry-run, which is
 	// correct for a command that would otherwise act on what it read. Here
@@ -96,12 +96,12 @@ func runBrief(ctx *Context, args []string) error {
 	}
 
 	endpoint := strings.TrimSpace(os.Getenv("MAILBOX_URL"))
-	sender := strings.TrimSpace(os.Getenv("FABRIC_AGENT"))
+	sender := strings.TrimSpace(os.Getenv("WORKPLACE_PROTOCOLS_AGENT"))
 	switch {
 	case endpoint == "":
 		return fmt.Errorf("MAILBOX_URL is unset; set it to mailbox's /mcp endpoint, or use --dry-run")
 	case sender == "":
-		return fmt.Errorf("FABRIC_AGENT is unset; mailbox refuses a message that does not say who sent it")
+		return fmt.Errorf("WORKPLACE_PROTOCOLS_AGENT is unset; mailbox refuses a message that does not say who sent it")
 	}
 
 	cctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
