@@ -67,7 +67,7 @@ func runProvenance(ctx *Context, args []string) error {
 	}
 
 	// With no project/env this reports the whole registry, which lets a caller
-	// (e.g. an operations dashboard) read every service's provenance in one shot.
+	// (e.g. Operations) read every service's provenance in one shot.
 	envs, only, err := selectEnvs(reg, args)
 	if err != nil {
 		return err
