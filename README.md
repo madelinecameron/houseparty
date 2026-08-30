@@ -116,6 +116,37 @@ The accepted schemes are exactly what the resolver chain in
 pointer no resolver handles fails when you write the manifest rather than when
 you deploy it.
 
+### Preview lifecycle
+
+Disposable environments declare their expiry and exact cleanup command in the
+reviewed manifest. Houseparty never infers disposability from a provider name
+or from “not prod.” Commands are argv arrays rather than shell fragments, and
+credentials stay in the reaper process environment.
+
+```yaml
+project: acme
+env: pr-123
+lifecycle:
+  kind: preview
+  expires_at: "2026-08-31T18:00:00Z"
+  auto_reap: true
+  reap:
+    argv: [render, services, delete, srv-preview-123, --confirm]
+services:
+  - name: web
+    role: app
+    provider: render
+    connect: render-ssh
+```
+
+`houseparty reap --expired` is a plan. Add `--execute` only in the scheduled
+reaper or an explicit operator action. Bulk reaping selects expired manifests
+with `auto_reap: true`; a named expired preview can still be cleaned up when
+automatic reaping is disabled. A successful cleanup removes that environment's
+manifest, leaving a reviewable registry deletion and preventing repeat cleanup.
+The example systemd unit and timer in `deploy/` run the check every fifteen
+minutes.
+
 ## Commands
 
 **Read the registry**
@@ -140,6 +171,7 @@ another project's resources are never mistaken for untracked or orphaned.
 | `cost [p] [e]` | spend | provider inventory, priced; flags orphans (`--orphans`) |
 | `provenance [p] [e] [svc]` | deployed revision | the repo tip; flags at-risk source via poppy (`--dry-run`, `--no-poppy`) |
 | `fleet` | machine toolchains | what poppy reports installed (`--json`). |
+| `previews [--expired]` | preview lifecycle | declared expiry and automatic-reaping policy (`--json`) |
 
 **Change something**
 
@@ -151,6 +183,8 @@ another project's resources are never mistaken for untracked or orphaned.
 | `register …` | add/update a service (flag-driven, agent-friendly) |
 | `import [provider] [--apply]` | adopt live provider resources into the registry as manifests; dry-run by default |
 | `init <p> <e>` | scaffold + optionally provision the idealized stack |
+| `reap <p> <e> [--execute]` | plan or execute cleanup for one expired preview |
+| `reap --expired [--execute]` | plan or execute all expired `auto_reap` previews |
 
 **Local development** — a separate concern from the prod-facing commands above,
 namespaced accordingly. See [the development contract](#the-development-contract).
@@ -287,9 +321,11 @@ it makes it:
 | `houseparty_status` | read | drift vs Tailscale + provider inventory |
 | `houseparty_cost` | read | monthly estimate + orphans |
 | `houseparty_fleet` | read | toolchain drift per machine |
+| `houseparty_previews` | read | preview expiry and reaping policy |
 | `houseparty_join` | plan | the connect command, secrets redacted |
 | `houseparty_deploy` | plan | the deploy command(s) |
 | `houseparty_provenance` | plan | how the running revision would be read |
+| `houseparty_reap` | plan | exact cleanup commands for expired previews |
 | `houseparty_register` | act | writes a service manifest |
 | `houseparty_dev_list` | read | projects with a local working copy |
 | `houseparty_dev_check` | read | does a working copy conform to the contract |

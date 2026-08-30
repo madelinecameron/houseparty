@@ -37,7 +37,14 @@ const (
 
 // toolDefs returns the MCP tool catalog with JSON Schemas.
 func toolDefs() []map[string]any {
-	return append(registryToolDefs(), devToolDefs()...)
+	defs := append(registryToolDefs(), devToolDefs()...)
+	for _, def := range defs {
+		description, _ := def["description"].(string)
+		def["annotations"] = map[string]any{
+			"readOnlyHint": strings.HasPrefix(description, classRead) || strings.HasPrefix(description, classPlan),
+		}
+	}
+	return defs
 }
 
 func registryToolDefs() []map[string]any {
@@ -99,6 +106,16 @@ func registryToolDefs() []map[string]any {
 			"name":        "houseparty_fleet",
 			"description": classRead + "Reconcile the fabric toolchain contract (which tools/versions every machine should carry) against what each machine reports installed via poppy. Reports per-machine drift: behind, missing, ahead, or unmanaged tools. Requires a fabric.yaml; the installed side needs poppy on PATH. Takes no arguments.",
 			"inputSchema": obj(props{}, nil),
+		},
+		{
+			"name":        "houseparty_previews",
+			"description": classRead + "List declared preview expiry and automatic reaping policy. Optionally return expired previews only.",
+			"inputSchema": obj(props{"expired": map[string]any{"type": "boolean"}}, nil),
+		},
+		{
+			"name":        "houseparty_reap",
+			"description": classPlan + "Return exact commands for expired preview cleanup. A named preview may be manual; bulk mode returns only previews with auto_reap enabled. Does NOT execute them.",
+			"inputSchema": obj(props{"project": str, "env": str, "expired": map[string]any{"type": "boolean"}}, nil),
 		},
 	}
 }
