@@ -33,7 +33,7 @@ func TestReconcileStates(t *testing.T) {
 	tc := contract(
 		tools.Tool{Name: "poppy", Version: "v1.4.2"},
 		tools.Tool{Name: "houseparty", Version: "v0.9.0"},
-		tools.Tool{Name: "dashboard", Version: "v0.3.1"},
+		tools.Tool{Name: "dashboard", Version: "v0.5.0"},
 	)
 	machines := []poppybridge.MachineTools{{
 		Machine:  "laptop",
@@ -97,22 +97,22 @@ func TestUnknownWhenPoppyDidntReport(t *testing.T) {
 
 func TestWhereScopingByTag(t *testing.T) {
 	tc := contract(
-		tools.Tool{Name: "dashboard", Version: "v0.3.1", Where: []string{"tag:distribution"}},
+		tools.Tool{Name: "dashboard", Version: "v0.5.0", Where: []string{"tag:infra"}},
 	)
 	machines := []poppybridge.MachineTools{
-		{Machine: "devbox", Reported: true, Installed: []poppybridge.Daemon{{Name: "dashboard", Version: "v0.3.1"}}},
-		{Machine: "laptop", Reported: true, Installed: nil}, // not the closet
+		{Machine: "devbox", Reported: true, Installed: []poppybridge.Daemon{{Name: "dashboard", Version: "v0.5.0"}}},
+		{Machine: "laptop", Reported: true, Installed: nil}, // not the infra machine
 	}
-	tags := map[string][]string{"devbox": {"tag:distribution"}, "laptop": {"tag:workstation"}}
+	tags := map[string][]string{"devbox": {"tag:infra"}, "laptop": {"tag:workstation"}}
 	rep := Reconcile(tc, machines, func(m string) []string { return tags[m] })
 
 	dev, _ := rowFor(rep, "devbox")
 	if _, ok := cellFor(dev, "dashboard"); !ok {
-		t.Error("dashboard should be in scope on the closet")
+		t.Error("dashboard should be in scope on the infra machine")
 	}
 	lap, _ := rowFor(rep, "laptop")
 	if _, ok := cellFor(lap, "dashboard"); ok {
-		t.Error("dashboard should be out of scope on a non-closet machine")
+		t.Error("dashboard should be out of scope on a machine without the infra tag")
 	}
 	if !rep.Converged() {
 		t.Error("laptop lacking an out-of-scope tool is not drift")

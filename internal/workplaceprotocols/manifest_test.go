@@ -21,8 +21,8 @@ toolchain:
       role: agent
     - name: houseparty
       version: v0.9.0
-    - name: dashboard
-      version: v0.3.1
+    - name: operations
+      version: v0.5.0
       where: [tag:distribution]
 `
 
@@ -53,9 +53,9 @@ func TestLoad(t *testing.T) {
 	if len(manifest.Toolchain.Tools) != 3 {
 		t.Fatalf("tools = %d, want 3", len(manifest.Toolchain.Tools))
 	}
-	c := manifest.Toolchain.Tools[2]
-	if c.Name != "dashboard" || len(c.Where) != 1 || c.Where[0] != "tag:distribution" {
-		t.Errorf("dashboard tool = %+v", c)
+	ops := manifest.Toolchain.Tools[2]
+	if ops.Name != "operations" || len(ops.Where) != 1 || ops.Where[0] != "tag:distribution" {
+		t.Errorf("operations tool = %+v", ops)
 	}
 }
 
