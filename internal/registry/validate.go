@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/madelinecameron/houseparty/internal/secrets"
 )
@@ -48,6 +49,7 @@ func (e *Env) Validate() error {
 	if len(e.Services) == 0 {
 		add("services: at least one required")
 	}
+	validateLifecycle(add, e)
 
 	seen := map[string]bool{}
 	for i, s := range e.Services {
@@ -103,6 +105,38 @@ func (e *Env) Validate() error {
 		return fmt.Errorf("invalid manifest:\n    - %s", strings.Join(errs, "\n    - "))
 	}
 	return nil
+}
+
+func validateLifecycle(add func(string, ...any), e *Env) {
+	lifecycle := e.Lifecycle
+	if lifecycle == nil {
+		return
+	}
+	if lifecycle.Kind != "preview" {
+		add("lifecycle.kind %q: must be preview", lifecycle.Kind)
+	}
+	if e.Env == "prod" {
+		add("lifecycle: prod cannot be disposable")
+	}
+	if lifecycle.ExpiresAt == "" {
+		add("lifecycle.expires_at: required")
+	} else if _, err := time.Parse(time.RFC3339, lifecycle.ExpiresAt); err != nil {
+		add("lifecycle.expires_at %q: must be RFC3339", lifecycle.ExpiresAt)
+	}
+	if lifecycle.AutoReap && lifecycle.Reap == nil {
+		add("lifecycle.auto_reap: requires lifecycle.reap")
+	}
+	if lifecycle.Reap == nil {
+		return
+	}
+	if len(lifecycle.Reap.Argv) == 0 {
+		add("lifecycle.reap.argv: at least one argument required")
+	}
+	for i, arg := range lifecycle.Reap.Argv {
+		if strings.TrimSpace(arg) == "" {
+			add("lifecycle.reap.argv[%d]: cannot be empty", i)
+		}
+	}
 }
 
 var validRevisionFrom = map[string]bool{

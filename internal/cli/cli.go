@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -27,6 +28,7 @@ type Context struct {
 	DryRun   bool
 	JSON     bool
 	Resolver secrets.Resolver
+	Now      func() time.Time
 
 	reg *registry.Registry // lazily loaded
 }
@@ -62,6 +64,7 @@ var commands = []*Command{
 	cmdFind, cmdJoin, cmdLs, cmdRun, cmdStatus, cmdRegister,
 	cmdDeploy, cmdInit, cmdTags, cmdValidate, cmdFabric, cmdCost, cmdProvenance, cmdFleet, cmdMCP, cmdConfig, cmdImport,
 	cmdDev,
+	cmdPreviews, cmdReap,
 }
 
 // moved records commands that used to exist at the top level, so a stale

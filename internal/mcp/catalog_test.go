@@ -96,3 +96,15 @@ func TestActingToolsAreTheExpectedFew(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAndPlanToolsDeclareReadOnlyHint(t *testing.T) {
+	for _, def := range toolDefs() {
+		desc, _ := def["description"].(string)
+		annotations, _ := def["annotations"].(map[string]any)
+		got, _ := annotations["readOnlyHint"].(bool)
+		want := strings.HasPrefix(desc, classRead) || strings.HasPrefix(desc, classPlan)
+		if got != want {
+			t.Errorf("%s: readOnlyHint = %v, want %v", toolName(t, def), got, want)
+		}
+	}
+}

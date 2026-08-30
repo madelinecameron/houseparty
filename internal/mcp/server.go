@@ -26,6 +26,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/fabric"
 	"github.com/madelinecameron/houseparty/internal/fleet"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
+	"github.com/madelinecameron/houseparty/internal/preview"
 	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/providers"
 	"github.com/madelinecameron/houseparty/internal/reconcile"
@@ -43,6 +44,7 @@ type Server struct {
 	Cfg      *config.Config
 	Resolver secrets.Resolver
 	Version  string
+	Now      func() time.Time
 }
 
 // Serve runs the JSON-RPC loop until stdin closes.
@@ -149,11 +151,22 @@ func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) 
 		return s.toolProvenance(rawArgs)
 	case "houseparty_fleet":
 		return s.toolFleet(rawArgs)
+	case "houseparty_previews":
+		return s.toolPreviews(rawArgs)
+	case "houseparty_reap":
+		return s.toolReap(rawArgs)
 	}
 	if out, handled, err := s.dispatchDev(name, rawArgs); handled {
 		return out, err
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
 func (s *Server) loadRegistry() (*registry.Registry, error) {
@@ -392,6 +405,64 @@ func (s *Server) toolFleet(_ json.RawMessage) (string, error) {
 		out["note"] = note
 	}
 	return jsonString(out)
+}
+
+func (s *Server) toolPreviews(raw json.RawMessage) (string, error) {
+	var args struct {
+		Expired bool `json:"expired"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "", err
+	}
+	reg, err := s.loadRegistry()
+	if err != nil {
+		return "", err
+	}
+	entries, err := preview.List(reg, s.now())
+	if err != nil {
+		return "", err
+	}
+	if args.Expired {
+		entries = preview.Expired(entries, false)
+	}
+	return jsonString(entries)
+}
+
+func (s *Server) toolReap(raw json.RawMessage) (string, error) {
+	var args struct {
+		Project string `json:"project"`
+		Env     string `json:"env"`
+		Expired bool   `json:"expired"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "", err
+	}
+	reg, err := s.loadRegistry()
+	if err != nil {
+		return "", err
+	}
+	entries, err := preview.List(reg, s.now())
+	if err != nil {
+		return "", err
+	}
+	var targets []preview.Entry
+	switch {
+	case args.Expired && args.Project == "" && args.Env == "":
+		targets = preview.Expired(entries, true)
+	case !args.Expired && args.Project != "" && args.Env != "":
+		key := args.Project + "/" + args.Env
+		for _, entry := range preview.Expired(entries, false) {
+			if entry.Key() == key {
+				targets = append(targets, entry)
+			}
+		}
+		if len(targets) == 0 {
+			return "", fmt.Errorf("%s is not an expired preview", key)
+		}
+	default:
+		return "", fmt.Errorf("set expired=true for bulk planning, or provide project and env")
+	}
+	return jsonString(targets)
 }
 
 func (s *Server) toolJoinCommand(raw json.RawMessage) (string, error) {

@@ -54,12 +54,35 @@ type Env struct {
 	Services []*Service        `yaml:"services" json:"services"`
 	Meta     map[string]string `yaml:"meta,omitempty" json:"meta,omitempty"`
 
+	// Lifecycle is present only for disposable environments. Preview expiry is
+	// declarative so an unattended reaper can act on reviewed policy rather
+	// than guessing from provider names or PR state.
+	Lifecycle *Lifecycle `yaml:"lifecycle,omitempty" json:"lifecycle,omitempty"`
+
 	// Dev says where this project is checked out and how to drive it locally.
 	// Present only on the env somebody actually works in — usually `dev`.
 	Dev *Dev `yaml:"dev,omitempty" json:"dev,omitempty"`
 
 	// SourceFile is populated by the loader; it is not read from YAML.
 	SourceFile string `yaml:"-" json:"source_file,omitempty"`
+}
+
+// Lifecycle describes when and how a disposable environment is removed.
+// Preview is the only lifecycle kind today; adding another kind is an explicit
+// contract change rather than treating every non-prod environment as ephemeral.
+type Lifecycle struct {
+	Kind      string `yaml:"kind" json:"kind"`
+	ExpiresAt string `yaml:"expires_at" json:"expires_at"`
+	AutoReap  bool   `yaml:"auto_reap,omitempty" json:"auto_reap,omitempty"`
+	Reap      *Reap  `yaml:"reap,omitempty" json:"reap,omitempty"`
+}
+
+// Reap is an exact command, never a shell fragment. Dir is relative to the
+// registry root unless absolute. Credentials remain in the process environment
+// and are never copied into a manifest.
+type Reap struct {
+	Argv []string `yaml:"argv" json:"argv"`
+	Dir  string   `yaml:"dir,omitempty" json:"dir,omitempty"`
 }
 
 // Dev is the local working copy: where the repository is and how it answers the
