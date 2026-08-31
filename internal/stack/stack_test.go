@@ -3,6 +3,8 @@ package stack
 import (
 	"strings"
 	"testing"
+
+	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
 func TestBuiltinStandardWebLoads(t *testing.T) {

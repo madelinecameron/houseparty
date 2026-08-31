@@ -137,7 +137,11 @@ func (s *Stack) Render(v Vars) (*Rendered, error) {
 	for _, tmpl := range s.Services {
 		svc := *tmpl // shallow copy
 		svc.Host = v.Hostname
-		svc.Provider = ""
+		// A template's provider is kept when it declares one. Most stacks run
+		// anywhere and leave it to --provision, but a stack that is a clone of a
+		// local template only makes sense on the hypervisor holding it, and
+		// clearing that here would drop the fact from a manifest scaffolded
+		// without --provision.
 		svc.Tags = substSlice(repl, tmpl.Tags)
 		if tmpl.Deploy != nil {
 			d := *tmpl.Deploy

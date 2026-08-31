@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/stack"
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
@@ -23,24 +24,37 @@ environment is find-able and join-able the moment it boots.
 
 By default init is offline: it writes the bootstrap script + compose file +
 manifest and prints next steps. Add --provision <provider> to actually create the
-box (hetzner, vultr) with the bootstrap injected as cloud-init and Tailscale
-auto-join.
+box (hetzner, vultr, proxmox) with Tailscale auto-join.
 
   houseparty init acme staging
   houseparty init acme prod --provision hetzner --server-type cx22 --location nbg1
   houseparty init acme prod --provision vultr --server-type vc2-1c-2gb --location ewr
+  houseparty init acme prod --provision proxmox --template ubuntu-24.04 --server-type 2c-4g
+
+On hetzner and vultr the bootstrap is injected as cloud-init user-data. Proxmox
+has no API that writes a cloud-init snippet, so there it clones a template, boots
+it, and runs the same bootstrap over SSH — which also keeps the Tailscale auth
+key off the hypervisor's disk. That needs an SSH public key to inject (--ssh-key,
+defaulting to your usual identity) and a template with qemu-guest-agent.
 
 Flags:
   --stack NAME        stack template (default: standard-web)
   --host NAME         MagicDNS short name for the box (default: <project>-<env>-web)
-  --provision PROV    create the box now (hetzner|vultr)
-  --server-type T     provider server type (hetzner: cx22, vultr: vc2-1c-2gb)
-  --location L        provider location (hetzner: nbg1, vultr: ewr)
+  --provision PROV    create the box now (hetzner|vultr|proxmox)
+  --server-type T     size (hetzner: cx22, vultr: vc2-1c-2gb, proxmox: 2c-4g or 2c-4g-40)
+  --location L        provider location (hetzner: nbg1, vultr: ewr, proxmox: the node)
   --image IMG         base image (default: ubuntu-24.04; vultr also takes an os_id)
   --ts-authkey KEY    Tailscale auth key (or env TS_AUTHKEY); required to provision
-  --ssh-key ID        provider SSH key id/name to inject (repeatable, comma-ok)
+  --ssh-key ID        SSH key to inject: a provider key id, or on proxmox a .pub path
   --out DIR           where the bootstrap + compose files are written (default: ./.houseparty/init)
-  --force             overwrite an existing manifest`,
+  --force             overwrite an existing manifest
+
+Proxmox only:
+  --template REF      template name or vmid to clone (or env HOUSEPARTY_PVE_TEMPLATE)
+  --ssh-user USER     cloud-init user the bootstrap runs as (default: root)
+  --full-clone        independent copy rather than a linked clone tied to the template
+  --storage NAME      target storage for a full clone
+  --no-bootstrap      create and boot the box, but leave the bootstrap to you`,
 	Run: runInit,
 }
 
@@ -58,6 +72,12 @@ func runInit(ctx *Context, args []string) error {
 		sshKeyCSV  = fs.String("ssh-key", "", "")
 		outDir     = fs.String("out", "", "")
 		force      = fs.Bool("force", false, "")
+
+		template    = fs.String("template", "", "")
+		sshUser     = fs.String("ssh-user", "", "")
+		fullClone   = fs.Bool("full-clone", false, "")
+		storage     = fs.String("storage", "", "")
+		noBootstrap = fs.Bool("no-bootstrap", false, "")
 	)
 	// Separate positionals from flags (positionals must come first here).
 	pos, flags := leadingPositionals(args)
@@ -69,9 +89,6 @@ func runInit(ctx *Context, args []string) error {
 	}
 	project, env := pos[0], pos[1]
 
-	if *host == "" {
-		*host = fmt.Sprintf("%s-%s-web", project, env)
-	}
 	if *outDir == "" {
 		*outDir = filepath.Join(".houseparty", "init")
 	}
@@ -82,6 +99,9 @@ func runInit(ctx *Context, args []string) error {
 	st, err := stack.Load(*stackName, ctx.Cfg.StackDir)
 	if err != nil {
 		return err
+	}
+	if *host == "" {
+		*host = fmt.Sprintf("%s-%s-%s", project, env, hostSuffix(st))
 	}
 
 	tags := collectTags(st, project, env)
@@ -147,6 +167,13 @@ func runInit(ctx *Context, args []string) error {
 		serverType: *serverType, location: *location, image: *image,
 		authKey: *tsAuthKey, sshKeys: splitCSV(*sshKeyCSV),
 		bootstrap: rendered.Bootstrap, manifestPath: manifestPath,
+		proxmox: providers.ProxmoxProvisionOpts{
+			Template:      *template,
+			SSHUser:       *sshUser,
+			Full:          *fullClone,
+			Storage:       *storage,
+			SkipBootstrap: *noBootstrap,
+		},
 	})
 }
 
@@ -157,22 +184,34 @@ type provisionArgs struct {
 	sshKeys                     []string
 	bootstrap                   string
 	manifestPath                string
+	proxmox                     providers.ProxmoxProvisionOpts
 }
 
 func doProvision(ctx *Context, provName string, a provisionArgs) error {
-	if a.authKey == "" {
-		return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY")
-	}
 	def, canProvision := providers.ProvisionDefaults(provName)
 	if !canProvision {
-		return fmt.Errorf("provider %q cannot provision (supported: hetzner, vultr)", provName)
+		return fmt.Errorf("provider %q cannot provision (supported: hetzner, vultr, proxmox)", provName)
 	}
 	// A dry run describes the box without touching the API, so it must not
 	// require a token the operator only needs for the real thing.
 	if ctx.DryRun {
+		if provName == "proxmox" {
+			fmt.Fprintf(ctx.Out, "would clone proxmox template %s into %q (size=%s node=%s) and run the bootstrap over SSH as %s\n",
+				orVal(orVal(a.proxmox.Template, os.Getenv("HOUSEPARTY_PVE_TEMPLATE")), "<--template>"),
+				a.host, orVal(a.serverType, def.ServerType),
+				orVal(a.location, os.Getenv("PVE_NODE")), orVal(a.proxmox.SSHUser, "root"))
+			return nil
+		}
 		fmt.Fprintf(ctx.Out, "would create %s box %q (type=%s location=%s image=%s) with cloud-init bootstrap\n",
 			provName, a.host, orVal(a.serverType, def.ServerType), orVal(a.location, def.Location), orVal(a.image, def.Image))
 		return nil
+	}
+
+	// Checked after the dry run, for the same reason the provider token is: a
+	// key is only needed to build a box, and requiring one to describe one would
+	// make --dry-run useless exactly when it is most wanted.
+	if a.authKey == "" {
+		return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY")
 	}
 
 	active, _ := providers.Detected()
@@ -189,14 +228,27 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	}
 
 	fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("creating %s box %q…", provName, a.host)))
-	res, err := prov.Provision(providers.ProvisionOpts{
+	opts := providers.ProvisionOpts{
 		Name:       a.host,
 		ServerType: a.serverType,
 		Location:   a.location,
 		Image:      a.image,
 		UserData:   a.bootstrap,
 		SSHKeyIDs:  a.sshKeys,
-	})
+	}
+
+	var res *providers.Provisioned
+	var err error
+	if px, ok := prov.(*providers.Proxmox); ok {
+		// Proxmox clones, boots, waits for the guest agent and then runs the
+		// bootstrap over SSH — minutes of work in several distinct stages, so it
+		// reports each one rather than going quiet and looking hung.
+		po := a.proxmox
+		po.Progress = func(line string) { fmt.Fprintln(ctx.Err, ui.Dim("  "+line)) }
+		res, err = px.ProvisionOn(opts, po)
+	} else {
+		res, err = prov.Provision(opts)
+	}
 	if err != nil {
 		return err
 	}
@@ -228,9 +280,22 @@ func printInitNextSteps(ctx *Context, project, env, host, scriptPath, composePat
 		fmt.Fprintf(w, "  1. Review the bootstrap: %s\n", scriptPath)
 	}
 	fmt.Fprintf(w, "  2. Provision automatically:  houseparty init %s %s --provision hetzner --ts-authkey <key>\n", project, env)
-	fmt.Fprintf(w, "     (or --provision vultr) …or run the bootstrap yourself on any fresh Ubuntu box.\n")
+	fmt.Fprintf(w, "     (or --provision vultr, or --provision proxmox --template <name> for the local\n")
+	fmt.Fprintf(w, "     hypervisor) …or run the bootstrap yourself on any fresh Ubuntu box.\n")
 	fmt.Fprintf(w, "  3. Ensure your ACL owns these tags: %s\n", strings.Join(tags, ", "))
 	fmt.Fprintf(w, "     houseparty tags %s %s\n", project, env)
+}
+
+// hostSuffix names the box after what the stack makes it. A stack whose only
+// service is a machine builds a box you work on rather than one that serves, and
+// defaulting it to "<project>-<env>-web" would put a name in the registry that
+// describes the wrong thing — and one that would not match the box already
+// registered under "-machine".
+func hostSuffix(st *stack.Stack) string {
+	if len(st.Services) == 1 && st.Services[0].Role == registry.RoleMachine {
+		return "machine"
+	}
+	return "web"
 }
 
 // collectTags returns the union of tags declared across the stack's services.
@@ -291,6 +356,8 @@ func tokenEnvFor(prov string) string {
 		return "VULTR_API_KEY"
 	case "render":
 		return "RENDER_API_KEY"
+	case "proxmox":
+		return "PVE_URL, PVE_TOKEN_ID and PVE_NODE (plus PVE_TOKEN_SECRET or a keychain item)"
 	default:
 		return "the provider's token env var"
 	}
