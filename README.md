@@ -231,6 +231,8 @@ houseparty init acme prod --provision hetzner \     # actually creates the box
     --server-type cx22 --location nbg1 --ts-authkey $TS_AUTHKEY
 houseparty init acme prod --provision vultr \       # …or on Vultr
     --server-type vc2-1c-2gb --location ewr --ts-authkey $TS_AUTHKEY
+houseparty init acme prod --provision proxmox \     # …or on the local hypervisor
+    --template ubuntu-service --server-type 2c-4g --ts-authkey $TS_AUTHKEY
 ```
 
 Secrets stay off the box's compose file: anything the template leaves as
@@ -240,6 +242,49 @@ registry, the template, or the rendered artifacts).
 
 Customize the stack by dropping `stacks/standard-web.yaml` (see
 `stacks/standard-web.yaml.example`).
+
+### Proxmox, and why its bootstrap arrives over SSH
+
+Hetzner and Vultr take the bootstrap as cloud-init user-data on the create call.
+Proxmox cannot: arbitrary user-data lives in a snippet file on the hypervisor's
+own filesystem (`cicustom`), and no API endpoint writes one — `upload` accepts
+`iso`, `vztmpl` and `import`, and nothing else. Writing that snippet means shell
+access to the hypervisor.
+
+Taking the SSH path instead is also the better of the two designs, because **the
+bootstrap carries the Tailscale auth key**. A snippet is a plaintext file that
+stays in `/var/lib/vz/snippets` after the box is built, readable by anything with
+host access, for as long as nobody remembers to delete it. Piping the same script
+over SSH puts the key on the one machine that needs it and leaves no copy behind.
+
+So `--provision proxmox` clones a template, hands cloud-init only the things it
+is good at (a user, an SSH key, a DHCP lease), boots the guest, waits for the
+QEMU guest agent to report an address, and runs the bootstrap over SSH.
+
+| Flag | Default | Notes |
+|---|---|---|
+| `--template REF` | `$HOUSEPARTY_PVE_TEMPLATE` | name or vmid; the error lists what exists |
+| `--server-type` | `2c-4g` | `<cores>c-<memory>g[-<disk GB>]`; Proxmox has no plan catalogue |
+| `--location` | `$PVE_NODE` | the node |
+| `--ssh-key PATH` | `~/.ssh/id_ed25519.pub`, then `id_rsa.pub` | a `.pub` path or the key itself |
+| `--ssh-user` | `root` | the cloud-init user; a non-root one runs the bootstrap under `sudo -n` |
+| `--full-clone` | off | independent copy; the default linked clone is instant but pins the template |
+| `--no-bootstrap` | off | create and boot only, and print the command to finish it yourself |
+
+Two requirements on the template: **qemu-guest-agent** must be installed and
+enabled, because a DHCP guest's address is only knowable by asking the agent, and
+the template should be a plain server image. A `cicustom` vendor snippet on the
+template is dropped on the clone — otherwise a template that provisions developer
+workstations would build a second dev box wearing a service's name.
+
+Set `PVE_URL`, `PVE_TOKEN_ID`, `PVE_NODE` and `PVE_FINGERPRINT`.
+Read the token from `PVE_TOKEN_SECRET` or the `houseparty-proxmox` keychain
+item on macOS.
+
+`PVE_FINGERPRINT` is the node's `ssl_fingerprint` from `/nodes`. It is strongly
+recommended and checked strictly: Proxmox ships a self-signed certificate, so
+pinning the leaf is what authenticates the server, and a malformed value is an
+error rather than a silent downgrade to an unverified connection.
 
 ## Provider credentials, or none at all
 

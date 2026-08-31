@@ -44,3 +44,11 @@ aws:
   db.t4g.medium: 46.72
   db.t3.micro: 13.14
   db.t3.small: 26.28
+
+# Proxmox is the local hypervisor: another guest on a machine you already own
+# costs nothing at the margin. One slug covers every guest, because a VM there
+# has no plan — it is whatever cores and memory you gave it. Priced explicitly
+# at zero rather than left out, so the home fleet reads as free rather than as
+# an unknown spend.
+proxmox:
+  self-hosted: 0.00

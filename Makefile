@@ -60,3 +60,75 @@ clean:
 # Quick demo against the bundled example registry.
 run: build
 	HOUSEPARTY_NO_COLOR=1 $(BIN) --registry examples/registry ls
+
+# --- the development contract -------------------------------------------------
+#
+# `houseparty dev contract` explains what each verb must guarantee. houseparty is
+# a CLI and an MCP server over stdio, not a service: there is no port to poll and
+# no process this Makefile owns, so an `up` that backgrounded something would be
+# theatre. What `up` can honestly prove is what actually breaks — that the binary
+# builds, and that it can read and validate a registry end to end. It does that
+# against the bundled example registry, so `up` works on a machine that has never
+# been configured, and then against the real registry when one is present.
+#
+# `status` answers whether this machine is configured to reach a registry at all,
+# with the exit code as the answer. `url` prints the registry's git origin: the
+# registry is the address that means something here, and printing a localhost URL
+# that never answers would be worse than printing nothing.
+
+DEV_LOG ?= .dev/houseparty.log
+EXAMPLE_REGISTRY := examples/registry
+
+.PHONY: up down nuke logs status url help
+
+## up: build, and prove the CLI reads and validates a registry end to end
+up: build
+	@mkdir -p .dev
+	@{ \
+		echo "== example registry =="; \
+		HOUSEPARTY_NO_COLOR=1 $(BIN) --registry $(EXAMPLE_REGISTRY) validate; \
+		HOUSEPARTY_NO_COLOR=1 $(BIN) --registry $(EXAMPLE_REGISTRY) ls; \
+	} 2>&1 | tee $(DEV_LOG); test $${PIPESTATUS[0]} -eq 0 || exit 1
+	@reg=$$(HOUSEPARTY_NO_COLOR=1 $(BIN) config 2>/dev/null | sed -n 's/^registry_path[[:space:]][[:space:]]*//p'); \
+	if [ -n "$$reg" ] && [ -d "$$reg" ]; then \
+		echo "== configured registry ($$reg) ==" | tee -a $(DEV_LOG); \
+		HOUSEPARTY_NO_COLOR=1 $(BIN) validate 2>&1 | tee -a $(DEV_LOG); \
+	else \
+		echo "no configured registry yet — run: $(BIN) config init" | tee -a $(DEV_LOG); \
+	fi
+	@echo "houseparty up"
+
+## down: nothing to stop — houseparty is a CLI and a stdio MCP server
+down:
+	@echo "houseparty runs per-invocation; there is no process to stop"
+
+## nuke: drop the build output and the local run log
+nuke: down clean
+	@rm -rf .dev
+	@echo "cleared .dev"
+
+## logs: output of the last run, bounded and not following
+logs:
+	@test -f $(DEV_LOG) && tail -n 200 $(DEV_LOG) || echo "no run yet ($(DEV_LOG)) — run: make up"
+
+## status: whether this machine can reach a registry; exit code is the answer
+status: build
+	@reg=$$(HOUSEPARTY_NO_COLOR=1 $(BIN) config 2>/dev/null | sed -n 's/^registry_path[[:space:]][[:space:]]*//p'); \
+	if [ -z "$$reg" ]; then echo "no registry configured — run: $(BIN) config init"; exit 1; fi; \
+	if [ ! -d "$$reg" ]; then echo "registry_path $$reg does not exist"; exit 1; fi; \
+	HOUSEPARTY_NO_COLOR=1 $(BIN) validate >/dev/null 2>&1 \
+		&& echo "registry $$reg validates" \
+		|| { echo "registry $$reg does not validate"; exit 1; }
+
+## url: the git origin of the registry this machine reads
+url:
+	@reg=$$(HOUSEPARTY_NO_COLOR=1 $(BIN) config 2>/dev/null | sed -n 's/^registry_path[[:space:]][[:space:]]*//p'); \
+	if [ -n "$$reg" ] && [ -d "$$reg" ]; then \
+		git -C "$$reg" remote get-url origin 2>/dev/null || echo "$$reg (no git origin)"; \
+	else \
+		echo "no registry configured — run: $(BIN) config init"; \
+	fi
+
+## help: list targets
+help:
+	@grep -hE '^## ' $(MAKEFILE_LIST) | sed 's/^## //' | awk -F': ' '{printf "  \033[1m%-8s\033[0m %s\n", $$1, $$2}'
