@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"strings"
 	"testing"
 
 	"example.invalid/legacy/fabric/tailnet"
@@ -217,5 +218,144 @@ func TestUncheckedProviderIsNotReportedMissing(t *testing.T) {
 	}
 	if !sawVultr {
 		t.Error("a resource missing from a provider that WAS checked must still be an error")
+	}
+}
+
+// VMs 9113 and 9121 were cloned from a template sealed without clearing
+// /var/lib/tailscale, so both carry one node key and report one address. The
+// tailnet only ever shows one node there: whichever booted last re-registered
+// the key, and the other silently stopped being reachable.
+func TestSharedTailnetAddressIsError(t *testing.T) {
+	in := Inputs{Guests: []Guest{
+		{Provider: "proxmox", ID: "9113", Name: "dev-example-green", Hostname: "example-green-dev-machine", TailnetAddr: "198.51.100.14"},
+		{Provider: "proxmox", ID: "9121", Name: "dev-example-blue", Hostname: "example-blue-dev-machine", TailnetAddr: "198.51.100.14"},
+	}}
+	rep := Run(nil, registry.Own(nil), in)
+
+	var found bool
+	for _, f := range rep.Findings {
+		if f.Severity == SevError && f.Ref == "198.51.100.14" {
+			found = true
+			// Both guests have to be named: the operator's next move is picking
+			// which one keeps the key.
+			if !strings.Contains(f.Message, "9113") || !strings.Contains(f.Message, "9121") {
+				t.Errorf("finding must name both guests, got %q", f.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected a shared-address error, findings=%+v", rep.Findings)
+	}
+}
+
+// VM 9107 still runs tailscaled at 100.127.255.1, but the tailnet deleted the
+// node: `tailscale whois` says "peer not found". A node with no netmap gets no
+// MagicDNS, which surfaces as unresolvable *.ts.net names on a box whose own
+// DNS config is entirely correct.
+func TestGuestAddressNoNodeClaimsIsError(t *testing.T) {
+	in := Inputs{
+		Status: &tailnet.Status{Nodes: []*tailnet.Node{
+			{Host: "example-workstation", Online: true, Addrs: []string{"198.51.100.18"}, Tags: []string{"tag:dev-vm"}},
+		}},
+		Guests: []Guest{{Provider: "proxmox", ID: "9107", Name: "dev-example-blue", TailnetAddr: "100.127.255.1"}},
+	}
+	rep := Run(nil, registry.Own(nil), in)
+
+	var found bool
+	for _, f := range rep.Findings {
+		if f.Severity == SevError && f.Ref == "dev-example-blue" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected an orphaned-address error, findings=%+v", rep.Findings)
+	}
+}
+
+// VM 9107 is dev-example-blue in Proxmox and in the manifest, but the OS on it calls
+// itself example-blue-dev-machine, so that is the name it registers under.
+func TestGuestHostnameDisagreesWithManifestWarns(t *testing.T) {
+	env := &registry.Env{
+		Project: "example-lab", Env: "prod",
+		Services: []*registry.Service{
+			{Name: "example-blue", Role: registry.RoleMachine, Connect: registry.ConnectTailscaleSSH, Host: "dev-example-blue", Provider: "proxmox", ProviderID: "9107"},
+		},
+	}
+	in := Inputs{Guests: []Guest{
+		{Provider: "proxmox", ID: "9107", Name: "dev-example-blue", Hostname: "example-blue-dev-machine"},
+	}}
+	rep := Run(scopeOf(env), registry.Own(scopeOf(env)), in)
+
+	var warned bool
+	for _, f := range rep.Findings {
+		if f.Severity == SevWarn && f.Ref == "example-lab/prod/example-blue" {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("expected a hostname-drift warning, findings=%+v", rep.Findings)
+	}
+}
+
+// The stronger case: two live machines answering to one name, whatever the
+// manifests say about either.
+func TestSharedHostnameIsWarn(t *testing.T) {
+	in := Inputs{Guests: []Guest{
+		{Provider: "proxmox", ID: "9107", Name: "dev-example-blue", Hostname: "example-blue-dev-machine"},
+		{Provider: "proxmox", ID: "9121", Name: "dev-machine", Hostname: "example-blue-dev-machine"},
+	}}
+	rep := Run(nil, registry.Own(nil), in)
+
+	var warned bool
+	for _, f := range rep.Findings {
+		if f.Severity == SevWarn && f.Ref == "example-blue-dev-machine" {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("expected a duplicate-hostname warning, findings=%+v", rep.Findings)
+	}
+}
+
+// A guest whose hostname matches its manifest and whose address the tailnet
+// still claims is the ordinary case, and must produce nothing.
+func TestHealthyGuestNotFlagged(t *testing.T) {
+	env := &registry.Env{
+		Project: "example-lab", Env: "prod",
+		Services: []*registry.Service{
+			// The manifest may name the host as a FQDN; that is the same host.
+			{Name: "box", Role: registry.RoleMachine, Connect: registry.ConnectTailscaleSSH, Host: "example-lab-prod-box.tailnet.example.net", Provider: "proxmox", ProviderID: "9113"},
+		},
+	}
+	in := Inputs{
+		Status: &tailnet.Status{Nodes: []*tailnet.Node{
+			{Host: "example-lab-prod-box", Online: true, Addrs: []string{"100.64.0.1"}, Tags: []string{"tag:dev-vm"}},
+		}},
+		Guests: []Guest{
+			{Provider: "proxmox", ID: "9113", Name: "example-lab-prod-box", Hostname: "example-lab-prod-box", TailnetAddr: "100.64.0.1"},
+		},
+	}
+	rep := Run(scopeOf(env), registry.Own(scopeOf(env)), in)
+
+	if rep.Max() >= SevWarn {
+		t.Fatalf("a guest agreeing with its manifest and the tailnet is not drift: %+v", rep.Findings)
+	}
+}
+
+// A guest the agent could not be reached on reports neither hostname nor
+// address. Two of those are not two machines sharing an identity, and one of
+// them is not a machine whose node key was deleted — silence is not evidence.
+func TestGuestWithNoReadingsNotFlagged(t *testing.T) {
+	in := Inputs{
+		Status: &tailnet.Status{},
+		Guests: []Guest{
+			{Provider: "proxmox", ID: "9113", Name: "dev-example-green"},
+			{Provider: "proxmox", ID: "9121", Name: "dev-example-blue"},
+		},
+	}
+	rep := Run(nil, registry.Own(nil), in)
+
+	if len(rep.Findings) != 0 {
+		t.Fatalf("guests with nothing read from them must produce no findings, got %+v", rep.Findings)
 	}
 }

@@ -254,6 +254,16 @@ func (s *Server) toolStatus(raw json.RawMessage) (string, error) {
 	in.ProvidersSkipped = skipped
 	if len(active) > 0 {
 		in.Resources, in.ProvidersChecked, _ = providers.Gather(active)
+		readings, _ := providers.GatherGuests(active)
+		for _, r := range readings {
+			in.Guests = append(in.Guests, reconcile.Guest{
+				Provider:    r.Provider,
+				ID:          r.ID,
+				Name:        r.Name,
+				Hostname:    r.Hostname,
+				TailnetAddr: r.TailnetAddr,
+			})
+		}
 	}
 	return jsonString(reconcile.Run(envs, registry.Own(reg.Envs), in))
 }

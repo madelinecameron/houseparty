@@ -85,8 +85,32 @@ func gatherLive(ctx *Context) reconcile.Inputs {
 		for _, e := range errs {
 			fmt.Fprintln(ctx.Err, ui.Warn(e.Error()))
 		}
+
+		// Identity is a second, deeper read: the inventory above describes the
+		// boxes, this asks the machines inside them who they think they are.
+		// Only a hypervisor we own can answer, so on a fleet of rented boxes
+		// this gathers nothing and the checks that need it stay silent.
+		readings, errs := providers.GatherGuests(active)
+		in.Guests = guestsFrom(readings)
+		for _, e := range errs {
+			fmt.Fprintln(ctx.Err, ui.Warn(e.Error()))
+		}
 	}
 	return in
+}
+
+func guestsFrom(readings []providers.GuestReading) []reconcile.Guest {
+	out := make([]reconcile.Guest, 0, len(readings))
+	for _, r := range readings {
+		out = append(out, reconcile.Guest{
+			Provider:    r.Provider,
+			ID:          r.ID,
+			Name:        r.Name,
+			Hostname:    r.Hostname,
+			TailnetAddr: r.TailnetAddr,
+		})
+	}
+	return out
 }
 
 func printReport(ctx *Context, rep *reconcile.Report) {
