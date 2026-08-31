@@ -1,7 +1,8 @@
 // Package providers reads live inventory from the hosting providers houseparty
-// spans (Hetzner, Vultr, Render, AWS). It is strictly read-only here: reconcile uses
-// it to detect drift between the registry and what actually exists. Credentials
-// come from environment variables; a provider with no token is simply skipped.
+// spans (Hetzner, Vultr, Render, AWS, and the local Proxmox node). Listing is
+// strictly read-only: reconcile uses it to detect drift between the registry and
+// what actually exists. Credentials come from environment variables; a provider
+// with no token is simply skipped.
 package providers
 
 import (
@@ -13,7 +14,7 @@ import (
 // Resource is a provider-agnostic view of one live thing (a VPS or a managed
 // service) used for drift detection and cost estimation.
 type Resource struct {
-	Provider string // hetzner|vultr|render|aws
+	Provider string // hetzner|vultr|render|aws|proxmox
 	ID       string // provider-native id
 	Name     string // provider-native name/label
 	Kind     string // server|postgres|redis|web|worker|...
@@ -88,6 +89,15 @@ func Detected() (active []Provider, skipped []string) {
 	awsActive, awsSkipped := awsDetected()
 	active = append(active, awsActive...)
 	skipped = append(skipped, awsSkipped...)
+
+	// Proxmox is the local hypervisor rather than a rented account, so it takes
+	// four settings instead of one token and is never reachable through the
+	// gateway. It is skipped like any other unconfigured provider.
+	if p, why := proxmoxDetected(); p != nil {
+		active = append(active, p)
+	} else {
+		skipped = append(skipped, why)
+	}
 
 	for _, c := range candidates {
 		name := c.mk("").Name()

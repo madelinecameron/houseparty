@@ -51,6 +51,13 @@ func ProvisionDefaults(name string) (Defaults, bool) {
 		// vc2-1c-2gb, not the $5 1GB plan: the standard-web stack runs Caddy,
 		// Postgres and Redis on one box and 1GB leaves nothing for the app.
 		return Defaults{ServerType: "vc2-1c-2gb", Location: "ewr", Image: "ubuntu-24.04"}, true
+	case "proxmox":
+		// Proxmox has no plan catalogue, so the size slug is the specification:
+		// two cores and 4GB, which is the same shape as the cloud defaults above
+		// and for the same reason. Location is the node and Image is the
+		// template; both are resolved from the environment when left empty,
+		// because neither has a value that is right on every node.
+		return Defaults{ServerType: "2c-4g"}, true
 	default:
 		return Defaults{}, false
 	}
