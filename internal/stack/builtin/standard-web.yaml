@@ -1,8 +1,10 @@
 name: standard-web
 description: >
-  Opinionated single-box web stack: Docker + Caddy (auto-TLS) + Postgres + Redis,
-  joined to your tailnet with the right tags, firewalled to Tailscale-only except
-  80/443. This is the "idealized stack" houseparty standardizes on.
+  Opinionated single-box web stack: Docker + Caddy + Postgres + Redis, joined to
+  your tailnet with the right tags, firewalled to Tailscale-only except 80/443.
+  Caddy serves plain HTTP on :80 until SITE_ADDRESS in the box's .env names a
+  hostname, at which point it provisions TLS for that name itself. This is the
+  "idealized stack" houseparty standardizes on.
 
 base:
   os: ubuntu-24.04
@@ -56,6 +58,12 @@ compose: |
       image: caddy:2
       restart: unless-stopped
       ports: ["80:80", "443:443"]
+      environment:
+        # The site address Caddy serves. ":80" (the default the bootstrap
+        # writes) is plain HTTP; set it to a hostname in .env and Caddy
+        # provisions a certificate for that name on first request, which is what
+        # makes the 443 publish and the caddy_data volume below mean something.
+        SITE_ADDRESS: ${SITE_ADDRESS:-:80}
       volumes:
         - caddy_data:/data
         - ./Caddyfile:/etc/caddy/Caddyfile
@@ -131,8 +139,13 @@ bootstrap: |
   ${compose}
   COMPOSE
 
+  # {$SITE_ADDRESS} is read from the caddy container's environment, which compose
+  # fills from SITE_ADDRESS in .env. A bare port serves plain HTTP; a hostname
+  # makes Caddy provision a certificate for it automatically. Keeping the address
+  # in .env rather than baking it here means turning on TLS is an edit to one
+  # line on the box, not a re-render of the stack.
   cat > /srv/${project}/Caddyfile <<'CADDY'
-  :80 {
+  {$SITE_ADDRESS} {
     reverse_proxy app:3000
     handle_errors {
       respond "${project}/${env}: box is up, no app deployed yet" 503
@@ -164,6 +177,10 @@ bootstrap: |
       printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)"
       printf '# Your app container image; then: houseparty deploy ${project} ${env} web\n'
       printf 'APP_IMAGE=\n'
+      printf '# Where Caddy serves. ":80" is plain HTTP. Point a DNS record at this\n'
+      printf '# box, set this to that hostname (no scheme, e.g. app.example.com) and\n'
+      printf '# restart caddy: it then gets a certificate for that name automatically.\n'
+      printf 'SITE_ADDRESS=:80\n'
     ) > /srv/${project}/.env
   fi
   # Append-or-replace, never truncate: `> .env` here would destroy the password.

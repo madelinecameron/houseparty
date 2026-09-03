@@ -77,3 +77,50 @@ func TestUnknownMethod(t *testing.T) {
 		t.Fatal("expected error for unknown method")
 	}
 }
+
+// A compose deploy must validate before it pulls. `up -d app` on a project whose
+// image variable is unset fails with "invalid service", naming neither the
+// variable nor the file it comes from — which is the state every freshly
+// provisioned standard-web box is in.
+func TestComposeDeployValidatesBeforePulling(t *testing.T) {
+	p, err := Build(&registry.Service{
+		Name: "web", Host: "box",
+		Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj", Service: "app"},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cmd := strings.Join(p.Argv, " ")
+
+	if !strings.Contains(cmd, "up --dry-run -d app") {
+		t.Errorf("deploy must pre-flight with `up --dry-run`, got: %s", cmd)
+	}
+	// `config --quiet` is not a substitute: naming a service activates its
+	// profile, and only that activation surfaces an empty image.
+	if strings.Contains(cmd, "config --quiet") {
+		t.Errorf("config --quiet does not catch an empty image; got: %s", cmd)
+	}
+	if !strings.Contains(cmd, "/srv/proj/.env") {
+		t.Errorf("the hint must name the env file to edit, got: %s", cmd)
+	}
+	if i, j := strings.Index(cmd, "--dry-run"), strings.Index(cmd, "compose pull"); i < 0 || j < 0 || i > j {
+		t.Errorf("the check must come before the pull, got: %s", cmd)
+	}
+}
+
+func TestComposeDeployWholeStackStillValidates(t *testing.T) {
+	p, err := Build(&registry.Service{
+		Name: "web", Host: "box",
+		Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj"},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cmd := strings.Join(p.Argv, " ")
+	if !strings.Contains(cmd, "up --dry-run -d ") && !strings.Contains(cmd, "up --dry-run -d>") {
+		t.Errorf("whole-stack deploy must pre-flight too, got: %s", cmd)
+	}
+	if !strings.Contains(cmd, "this stack") {
+		t.Errorf("message should say 'this stack' when no service is named, got: %s", cmd)
+	}
+}
