@@ -114,3 +114,18 @@ func composeCommand(target, dir string) string {
 			"docker compose pull%s && docker compose up -d%s",
 		target, subject, envPath, target, target)
 }
+
+// BUG: the pre-flight above cannot reach the condition it tests for until
+// the SSH command handling is fixed, and it aborts every compose deploy over ssh in the meantime.
+// internal/cli/deploy.go:remoteShell prepends `cd <dir> &&`, then
+// internal/connect/connect.go:sshPlan appends the resulting ["sh","-c",...]
+// slice to the ssh argv element by element. ssh rejoins its arguments with
+// spaces for the remote login shell, so the box receives `sh -c cd <dir> && ...`
+// and parses `sh -c cd` as a complete command: the cd is discarded and compose
+// runs in the login directory. Verified against a real box — the dry run fails
+// with "no configuration file provided: not found", and the abort then blames an
+// unset variable in an .env file it never read.
+//
+// This does convert a silent wrong-directory deploy into a loud failure,
+// which is worth something. It is not this check working. Do not read a deploy
+// that gets past it as evidence that it does, and fix the SSH command handling before relying on it.
