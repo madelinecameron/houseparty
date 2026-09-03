@@ -95,8 +95,9 @@ func TestComposeDeployValidatesBeforePulling(t *testing.T) {
 	if !strings.Contains(cmd, "up --dry-run -d app") {
 		t.Errorf("deploy must pre-flight with `up --dry-run`, got: %s", cmd)
 	}
-	// `config --quiet` is not a substitute: naming a service activates its
-	// profile, and only that activation surfaces an empty image.
+	// `config --quiet` is not a substitute: a profiled service stays out of the
+	// model `config` validates even when named, so it exits 0 on a project
+	// `up -d <svc>` refuses.
 	if strings.Contains(cmd, "config --quiet") {
 		t.Errorf("config --quiet does not catch an empty image; got: %s", cmd)
 	}

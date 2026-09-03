@@ -80,12 +80,20 @@ func Build(svc *registry.Service) (*Plan, error) {
 // anyone who runs the deploy first (the obvious way to check the box works) gets
 // the opaque error instead of the instruction.
 //
-// The pre-flight is `up --dry-run`, not `config`. Naming a service on the
-// command line implicitly activates its profile, and it is that activation which
-// turns an empty image into a parse error — so `config --quiet <svc>` passes
-// happily on a project `up -d <svc>` will refuse. `up --dry-run -d <svc>` takes
-// the same path the real command will and fails the same way, before anything is
-// pulled or recreated.
+// The pre-flight is `up --dry-run`, not `config`. `config` validates only the
+// services in the active model, and a profiled service stays outside that model
+// even when it is named on the command line — so the profile is what hides the
+// empty image from `config`, and `up` is what activates the profile, pulls the
+// service into the model, and only then rejects it.
+//
+// Measured on Docker Compose v5.3.1, with `profiles: ["app"]` and an empty
+// APP_IMAGE: `config --quiet` and `config --quiet app` both exit 0, while
+// `up -d app` and `up --dry-run -d app` both fail with `invalid service "app".
+// Must specify either image or build`. Remove the profile and `config --quiet`
+// starts failing too, which is what shows the profile is doing the hiding.
+//
+// So `up --dry-run -d <svc>` takes the same path the real command will and fails
+// the same way, before anything is pulled or recreated.
 //
 // Deliberately generic: it never assumes the stack, only that a compose project
 // which will not load cannot be deployed.
