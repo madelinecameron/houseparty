@@ -3,7 +3,7 @@ module github.com/madelinecameron/houseparty
 go 1.26
 
 require (
-	github.com/madelinecameron/workplace-protocols v0.4.1
+	github.com/madelinecameron/workplace-protocols v0.6.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
