@@ -10,11 +10,15 @@ import (
 
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
+	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
 
 // Plan is a fully-resolved command to exec, plus human-facing context.
 type Plan struct {
 	Argv []string // program + args; Argv[0] is the binary to exec
+	// remoteQuoted marks the last element of Argv as an already shell-quoted
+	// remote command, so String() does not quote it a second time.
+	remoteQuoted bool
 	// NeedsSecret is the pointer that must resolve before running (empty if none).
 	NeedsSecret string
 	// Note explains what the plan does, shown before connecting.
@@ -32,6 +36,10 @@ func (p Plan) String() string {
 			parts[i] = "<connection-string>" // not yet bound (dry-run)
 		} else if p.Sensitive && strings.Contains(a, "://") {
 			parts[i] = redactURL(a)
+		} else if p.remoteQuoted && i == len(p.Argv)-1 {
+			// Already shell-quoted for the remote shell. Quoting it again would
+			// show the operator something they could not paste.
+			parts[i] = a
 		} else if strings.ContainsAny(a, " \t") {
 			parts[i] = fmt.Sprintf("%q", a)
 		} else {
@@ -95,14 +103,19 @@ func sshPlan(via string, svc *registry.Service, opt Options) (*Plan, error) {
 		argv = append(argv, "-p", fmt.Sprint(svc.Port))
 	}
 	argv = append(argv, target(svc, opt))
-	if len(opt.Command) > 0 {
-		argv = append(argv, opt.Command...)
+	// One element, shell-quoted. ssh joins everything after the target with
+	// spaces and hands the remote login shell a single string to re-split, so
+	// appending the argv element by element loses every boundary: `sh -c cd /srv
+	// && ...` parses as `sh -c cd` and the rest runs in the login directory.
+	quoted := len(opt.Command) > 0
+	if quoted {
+		argv = append(argv, shellquote.Join(opt.Command))
 	}
 	note := fmt.Sprintf("ssh into %s (%s)", svc.Name, svc.Host)
 	if via == "tailscale" {
 		note = fmt.Sprintf("tailscale ssh into %s (%s)", svc.Name, svc.Host)
 	}
-	return &Plan{Argv: argv, Note: note}, nil
+	return &Plan{Argv: argv, Note: note, remoteQuoted: quoted}, nil
 }
 
 func renderSSHPlan(svc *registry.Service, opt Options) (*Plan, error) {
@@ -114,10 +127,13 @@ func renderSSHPlan(svc *registry.Service, opt Options) (*Plan, error) {
 		return nil, fmt.Errorf("service %q: render-ssh requires provider_id (srv-...)", svc.Name)
 	}
 	argv := []string{"render", "ssh", id}
-	if len(opt.Command) > 0 {
-		argv = append(argv, opt.Command...)
+	// `render ssh` reaches the box the same way and loses argv boundaries the
+	// same way, so it gets the same single quoted word.
+	quoted := len(opt.Command) > 0
+	if quoted {
+		argv = append(argv, shellquote.Join(opt.Command))
 	}
-	return &Plan{Argv: argv, Note: fmt.Sprintf("render ssh into %s (%s)", svc.Name, id)}, nil
+	return &Plan{Argv: argv, Note: fmt.Sprintf("render ssh into %s (%s)", svc.Name, id), remoteQuoted: quoted}, nil
 }
 
 // clientPlan handles managed data services with no shell: open the right client

@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
 
 // Drift classifies a deployed revision against the repository tip.
@@ -105,7 +106,7 @@ func PlanRead(svc *registry.Service) (*Read, error) {
 		format := `{{ index .Config.Labels "org.opencontainers.image.revision" }}`
 		return &Read{
 			Method:    src.RevisionFrom,
-			RemoteCmd: []string{"sh", "-c", fmt.Sprintf("docker inspect --format %s %s", shellQuote(format), shellQuote(container))},
+			RemoteCmd: []string{"sh", "-c", fmt.Sprintf("docker inspect --format %s %s", shellquote.Quote(format), shellquote.Quote(container))},
 			Note:      fmt.Sprintf("docker image revision label of %s on %s", container, svc.Host),
 		}, nil
 
@@ -188,9 +189,4 @@ func deployPath(svc *registry.Service) string {
 		return svc.Deploy.Path
 	}
 	return ""
-}
-
-// shellQuote single-quotes a string for safe embedding in an `sh -c` command.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
