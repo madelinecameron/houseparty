@@ -135,3 +135,38 @@ func TestUnknownStack(t *testing.T) {
 		t.Fatal("expected error for unknown stack")
 	}
 }
+
+// The stack publishes 443 and mounts caddy_data, Caddy's certificate store.
+// Both were dead weight while the Caddyfile was a bare ":80" site: Caddy only
+// provisions a certificate for a site block that names a host, so the stack
+// advertised auto-TLS it never set up. The address now comes from the box's
+// .env, so turning TLS on is one line there rather than a re-render.
+func TestStandardWebCaddyAddressIsConfigurable(t *testing.T) {
+	st, err := Load("standard-web", "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	r, err := st.Render(Vars{Project: "p", Env: "dev", Hostname: "p-dev-web"})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+
+	if strings.Contains(r.Bootstrap, "\n  :80 {") {
+		t.Error("the Caddyfile still hard-codes :80, so a hostname can never be served")
+	}
+	if !strings.Contains(r.Bootstrap, "{$SITE_ADDRESS} {") {
+		t.Error("the Caddyfile should take its site address from the environment")
+	}
+	// The default has to be written, or Caddy gets an empty address and fails
+	// to start on a box nobody has configured a domain for.
+	if !strings.Contains(r.Bootstrap, "SITE_ADDRESS=:80") {
+		t.Error("the bootstrap must seed SITE_ADDRESS so a fresh box serves plain HTTP")
+	}
+	if !strings.Contains(r.Compose, "SITE_ADDRESS: ${SITE_ADDRESS:-:80}") {
+		t.Error("compose must pass SITE_ADDRESS into the caddy container, with a default")
+	}
+	// 443 and the cert store only make sense once a hostname can reach Caddy.
+	if !strings.Contains(r.Compose, "443:443") || !strings.Contains(r.Compose, "caddy_data:/data") {
+		t.Error("443 and caddy_data should still be present — they are what TLS uses")
+	}
+}
