@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
@@ -168,5 +170,36 @@ func TestStandardWebCaddyAddressIsConfigurable(t *testing.T) {
 	// 443 and the cert store only make sense once a hostname can reach Caddy.
 	if !strings.Contains(r.Compose, "443:443") || !strings.Contains(r.Compose, "caddy_data:/data") {
 		t.Error("443 and caddy_data should still be present — they are what TLS uses")
+	}
+}
+
+// deploy writes a service's secrets to app.env; the app container has to read
+// it, and a box nobody has deployed to yet has no app.env and must still start.
+func TestStandardWebAppReadsOptionalAppEnv(t *testing.T) {
+	st, err := Load("standard-web", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.Render(Vars{Project: "p", Env: "prod", Hostname: "p-prod-web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compose struct {
+		Services map[string]struct {
+			EnvFile []struct {
+				Path     string `yaml:"path"`
+				Required *bool  `yaml:"required"`
+			} `yaml:"env_file"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(r.Compose), &compose); err != nil {
+		t.Fatalf("compose does not parse: %v", err)
+	}
+	files := compose.Services["app"].EnvFile
+	if len(files) != 1 || files[0].Path != "app.env" {
+		t.Fatalf("app env_file = %+v, want app.env", files)
+	}
+	if files[0].Required == nil || *files[0].Required {
+		t.Error("app.env must be required: false so an undeployed box still starts")
 	}
 }

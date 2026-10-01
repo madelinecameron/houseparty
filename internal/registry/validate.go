@@ -2,7 +2,9 @@ package registry
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +12,10 @@ import (
 )
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// envKeyRe is what a secret's logical name must look like: a compose deploy
+// writes it to the box as an environment variable of that name.
+var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 var validConnect = map[ConnectMethod]bool{
 	ConnectTailscaleSSH: true,
@@ -84,6 +90,11 @@ func (e *Env) Validate() error {
 		if s.Connect == ConnectProviderAPI && (s.Role == RolePostgres || s.Role == RoleRedis) {
 			if s.ConnectionSecret == "" && s.Host == "" {
 				add("%s: managed %s needs connection_secret or host", where, s.Role)
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(s.Secrets)) {
+			if !envKeyRe.MatchString(k) {
+				add("%s: secret name %q must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)", where, k)
 			}
 		}
 		for _, ptr := range append([]string{s.ConnectionSecret}, mapValues(s.Secrets)...) {

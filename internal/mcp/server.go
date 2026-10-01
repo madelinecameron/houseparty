@@ -546,7 +546,11 @@ func (s *Server) toolDeployPlan(raw json.RawMessage) (string, error) {
 			plans = append(plans, map[string]any{"service": sv.Name, "error": err.Error()})
 			continue
 		}
-		plans = append(plans, map[string]any{"service": sv.Name, "command": p.Argv, "dir": p.Dir, "note": p.Note})
+		plan := map[string]any{"service": sv.Name, "command": p.Argv, "dir": p.Dir, "note": p.Note}
+		if len(p.AppEnv) > 0 {
+			plan["app_env"] = map[string]any{"path": p.AppEnvPath(), "keys": p.AppEnvKeys()}
+		}
+		plans = append(plans, plan)
 	}
 	return jsonString(plans)
 }

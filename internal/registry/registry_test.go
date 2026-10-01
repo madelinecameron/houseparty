@@ -191,6 +191,35 @@ func TestValidateRejectsUnresolvableScheme(t *testing.T) {
 	}
 }
 
+// A compose deploy writes each secret's logical name to app.env as an env var,
+// so a name the shell or compose could not use is a manifest error.
+func TestValidateSecretNamesAreEnvVarNames(t *testing.T) {
+	svc := func(name string) *Env {
+		return &Env{
+			Project: "p", Env: "e",
+			Services: []*Service{{
+				Name: "web", Role: RoleApp, Connect: ConnectSSH, Host: "box",
+				Secrets: map[string]string{name: "vault://secret/p/e#field"},
+			}},
+		}
+	}
+	for _, ok := range []string{"DATABASE_URL", "_X", "a1", "Stripe_Key"} {
+		if err := svc(ok).Validate(); err != nil {
+			t.Errorf("%q should validate: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"db-url", "1KEY", "API KEY", "A.B", ""} {
+		err := svc(bad).Validate()
+		if err == nil {
+			t.Errorf("%q should be rejected", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "must be an environment variable name") {
+			t.Errorf("%q: unexpected error: %v", bad, err)
+		}
+	}
+}
+
 func TestValidateRequiresConnect(t *testing.T) {
 	e := &Env{Project: "p", Env: "e", Services: []*Service{{Name: "x", Role: RoleApp}}}
 	if err := e.Validate(); err == nil {

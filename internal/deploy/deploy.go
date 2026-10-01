@@ -17,6 +17,10 @@ type Plan struct {
 	Env    map[string]string // extra env vars
 	Remote *registry.Service // set when the deploy runs over ssh on a box
 	Note   string
+	// AppEnv maps env var names to secret pointers. When set, the remote
+	// command first replaces app.env with their resolved values, read from its
+	// stdin (see RenderAppEnv) so no value is ever part of an argv.
+	AppEnv map[string]string
 }
 
 // Build returns the deploy plan for a service, or an error if it declares none.
@@ -35,11 +39,16 @@ func Build(svc *registry.Service) (*Plan, error) {
 			target = " " + d.Service
 			note = fmt.Sprintf("compose service %s", d.Service)
 		}
+		cmd := composeCommand(target, d.Path)
+		if len(svc.Secrets) > 0 {
+			cmd = writeAppEnvCommand(d.Path) + cmd
+		}
 		return &Plan{
-			Argv:   []string{"sh", "-c", composeCommand(target, d.Path)},
+			Argv:   []string{"sh", "-c", cmd},
 			Dir:    d.Path,
 			Remote: svc,
 			Note:   fmt.Sprintf("docker compose up -d (%s) on %s", note, svc.Host),
+			AppEnv: svc.Secrets,
 		}, nil
 	case "render":
 		id := d.Service

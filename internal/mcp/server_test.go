@@ -147,3 +147,31 @@ func TestUnknownToolIsInBandError(t *testing.T) {
 		t.Fatalf("expected isError true, got %v", result)
 	}
 }
+
+func TestDeployPlanListsAppEnvKeysNotValues(t *testing.T) {
+	s := testServer(t)
+	t.Setenv("HP_TEST_STRIPE", "canary-stripe")
+	manifest := `project: proj
+env: prod
+services:
+  - name: web
+    role: app
+    connect: ssh
+    host: box
+    deploy: {method: compose, path: /srv/proj}
+    secrets: {STRIPE_KEY: env://HP_TEST_STRIPE}
+`
+	if err := os.WriteFile(filepath.Join(s.Cfg.RegistryPath, "proj.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := roundtrip(t, s,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"houseparty_deploy","arguments":{"project":"proj","env":"prod"}}}`,
+	)
+	text := res[9]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(text, "STRIPE_KEY") || !strings.Contains(text, "/srv/proj/app.env") {
+		t.Errorf("plan should name app.env and its keys: %s", text)
+	}
+	if strings.Contains(text, "canary") {
+		t.Errorf("plan leaked a secret value: %s", text)
+	}
+}

@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/deploy"
@@ -45,20 +47,35 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 	}
 
-	for _, svc := range targets {
-		if err := deployOne(ctx, svc); err != nil {
+	// Every secret for every target resolves before any box is touched, so a
+	// bad pointer cannot leave an env half deployed.
+	plans := make([]*deploy.Plan, len(targets))
+	appEnvs := make([][]byte, len(targets))
+	for i, svc := range targets {
+		plan, err := deploy.Build(svc)
+		if err != nil {
+			return fmt.Errorf("deploy %s: %w", svc.Name, err)
+		}
+		plans[i] = plan
+		if len(plan.AppEnv) == 0 || ctx.DryRun {
+			continue
+		}
+		if appEnvs[i], err = plan.RenderAppEnv(ctx.Resolver); err != nil {
+			return fmt.Errorf("deploy %s: nothing was changed on %s: %w", svc.Name, svc.Host, err)
+		}
+	}
+
+	for i, svc := range targets {
+		if err := deployOne(ctx, svc, plans[i], appEnvs[i]); err != nil {
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
 		}
 	}
 	return nil
 }
 
-func deployOne(ctx *Context, svc *registry.Service) error {
-	plan, err := deploy.Build(svc)
-	if err != nil {
-		return err
-	}
-
+// deployOne runs a plan. appEnv, when the plan writes one, is the rendered
+// app.env and reaches the box only as the remote command's stdin.
+func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, appEnv []byte) error {
 	// A compose deploy runs on the target box: wrap the command in ssh.
 	var argv []string
 	if plan.Remote != nil {
@@ -79,11 +96,18 @@ func deployOne(ctx *Context, svc *registry.Service) error {
 		if plan.Dir != "" && plan.Remote == nil {
 			fmt.Fprintf(ctx.Out, "%s cd %s\n", ui.Dim("#"), plan.Dir)
 		}
+		if len(plan.AppEnv) > 0 {
+			fmt.Fprintf(ctx.Out, "%s writes %s (0600) via stdin: %s (values redacted)\n",
+				ui.Dim("#"), plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))
+		}
 		fmt.Fprintln(ctx.Out, quoteArgv(argv))
 		return nil
 	}
 
 	fmt.Fprintf(ctx.Err, "%s\n", ui.Info(plan.Note))
+	if len(plan.AppEnv) > 0 {
+		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("writing %s: %s", plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))))
+	}
 	c := exec.Command(argv[0], argv[1:]...)
 	if plan.Remote == nil {
 		c.Dir = plan.Dir
@@ -93,6 +117,9 @@ func deployOne(ctx *Context, svc *registry.Service) error {
 		c.Env = append(c.Env, k+"="+v)
 	}
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, ctx.Out, ctx.Err
+	if appEnv != nil {
+		c.Stdin = bytes.NewReader(appEnv)
+	}
 	if err := c.Run(); err != nil {
 		return err
 	}

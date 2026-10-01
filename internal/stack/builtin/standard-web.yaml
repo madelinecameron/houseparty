@@ -76,6 +76,12 @@ compose: |
       image: ${APP_IMAGE:-}
       profiles: ["app"]
       restart: unless-stopped
+      # The service's registry secrets, written here by `houseparty deploy`.
+      # Optional so a box that has never been deployed still starts; the
+      # `required` key needs Docker Compose 2.24 or later.
+      env_file:
+        - path: app.env
+          required: false
       environment:
         DATABASE_URL: postgres://${project}:${POSTGRES_PASSWORD}@db:5432/${project}_${env}
         REDIS_URL: redis://cache:6379

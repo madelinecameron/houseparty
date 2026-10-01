@@ -116,6 +116,32 @@ The accepted schemes are exactly what the resolver chain in
 pointer no resolver handles fails when you write the manifest rather than when
 you deploy it.
 
+A service's `secrets:` map is how an app gets them. Each key is the environment
+variable name (so it must match `[A-Za-z_][A-Za-z0-9_]*`), each value a pointer:
+
+```yaml
+  - name: web
+    deploy: { method: compose, path: /srv/acme, service: app }
+    secrets:
+      STRIPE_KEY: vault://secret/acme/prod/stripe#secret_key
+      SENTRY_DSN: op://example/acme-sentry/dsn
+```
+
+On a compose deploy, houseparty resolves every pointer on your machine and
+replaces `<deploy.path>/app.env` on the box (mode 0600, written to a temp file
+and renamed) before the pre-flight, pull and `up`. If any pointer fails, the
+deploy stops before anything on the box changes, naming the key and scheme. The
+values only travel over the ssh session's stdin: never argv, logs, `--dry-run`
+(which lists the keys), or MCP output. `app.env` belongs to houseparty and is
+rewritten whole on every deploy; the bootstrap's `.env` is left alone.
+
+Values are written double-quoted with `\`, `"`, `$`, newlines and carriage
+returns escaped, so multiline values and values containing `$` arrive
+verbatim. The compose file has to load `app.env` into the container — the
+`standard-web` stack does (`env_file` with `required: false`, which needs
+Docker Compose 2.24+). A key the compose file also sets under `environment:`
+is shadowed by it, because compose gives `environment:` precedence.
+
 ### Preview lifecycle
 
 Disposable environments declare their expiry and exact cleanup command in the

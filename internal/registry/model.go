@@ -143,7 +143,8 @@ type Service struct {
 	// ConnectionSecret is a pointer (never a value) to a full connection string,
 	// e.g. op://vault/acme-prod/db-url or render-env://srv-xxx/DATABASE_URL.
 	ConnectionSecret string `yaml:"connection_secret,omitempty" json:"connection_secret,omitempty"`
-	// Secrets maps a logical name to a pointer, resolved lazily at call time.
+	// Secrets maps a logical name to a pointer, resolved lazily at call time. A
+	// compose deploy delivers each one to the box as an env var of that name.
 	Secrets map[string]string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 
 	// Tags are the Tailscale ACL tags this service's node should carry. The
