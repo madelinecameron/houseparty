@@ -2,8 +2,10 @@ package registry
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,6 +32,10 @@ func Load(root string) (*Registry, error) {
 
 	reg := &Registry{Root: root}
 	var problems []string
+	// Parse failures are held by path until every manifest has loaded: a YAML
+	// file that a deploy.files src points at (a compose override kept beside
+	// its manifest) is a payload, not a broken manifest.
+	failed := map[string]string{}
 
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -57,7 +63,7 @@ func Load(root string) (*Registry, error) {
 		}
 		env, err := loadFile(path)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("  %s: %v", relOrAbs(root, path), err))
+			failed[filepath.Clean(path)] = fmt.Sprintf("  %s: %v", relOrAbs(root, path), err)
 			return nil
 		}
 		reg.Envs = append(reg.Envs, env)
@@ -65,6 +71,20 @@ func Load(root string) (*Registry, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	for _, e := range reg.Envs {
+		for _, s := range e.Services {
+			if s.Deploy == nil {
+				continue
+			}
+			for _, f := range s.Deploy.Files {
+				delete(failed, filepath.Clean(f.Local()))
+			}
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(failed)) {
+		problems = append(problems, failed[path])
 	}
 
 	sort.Slice(reg.Envs, func(i, j int) bool {

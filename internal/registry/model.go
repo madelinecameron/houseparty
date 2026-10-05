@@ -5,7 +5,11 @@
 // other way around.
 package registry
 
-import "fmt"
+import (
+	"fmt"
+	"io/fs"
+	"strconv"
+)
 
 // ConnectMethod describes how `houseparty join` reaches a service. It is an
 // enum rather than an assumption so that a raw VPS (ssh), a managed Postgres
@@ -192,10 +196,65 @@ type Deploy struct {
 	Service string            `yaml:"service,omitempty" json:"service,omitempty"` // render service id, compose service
 	Command string            `yaml:"command,omitempty" json:"command,omitempty"` // for method: script
 	Env     map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
+
+	// Registry is the private container registry a compose deploy logs in to
+	// before it pulls.
+	Registry *RegistryLogin `yaml:"registry,omitempty" json:"registry,omitempty"`
+	// Files are local files a compose deploy copies into Path before compose
+	// runs — typically a docker-compose.override.yml, which compose merges
+	// into the stack's compose file on its own.
+	Files []DeployFile `yaml:"files,omitempty" json:"files,omitempty"`
 }
 
-// Backups records the backup policy for stateful services (documentation +
-// drift target; houseparty does not run backups itself yet).
+// RegistryLogin names a container registry and the account to log in as.
+// Password is a pointer, never a value.
+type RegistryLogin struct {
+	Host     string `yaml:"host" json:"host"`
+	Username string `yaml:"username" json:"username"`
+	Password string `yaml:"password" json:"password"`
+}
+
+// DeployFile is one file shipped to the box on a compose deploy.
+type DeployFile struct {
+	// Src is the local file, absolute or relative to the manifest's directory.
+	Src string `yaml:"src" json:"src"`
+	// Dest is where it lands, relative to deploy.path.
+	Dest string `yaml:"dest" json:"dest"`
+	// Mode is an octal permission string such as "0640"; empty means 0644.
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+
+	// LocalPath is Src resolved against the manifest's directory. Validate
+	// fills it in; it is not read from YAML.
+	LocalPath string `yaml:"-" json:"-"`
+}
+
+// DefaultFileMode is the mode a deploy file gets when it declares none.
+const DefaultFileMode fs.FileMode = 0o644
+
+// FileMode parses Mode, falling back to DefaultFileMode.
+func (f DeployFile) FileMode() (fs.FileMode, error) {
+	if f.Mode == "" {
+		return DefaultFileMode, nil
+	}
+	m, err := strconv.ParseUint(f.Mode, 8, 32)
+	if err != nil || m > 0o777 {
+		return 0, fmt.Errorf("mode %q must be octal permissions between 0000 and 0777", f.Mode)
+	}
+	return fs.FileMode(m), nil
+}
+
+// Local is the path to read the file from: LocalPath once the manifest has
+// been validated, Src before.
+func (f DeployFile) Local() string {
+	if f.LocalPath != "" {
+		return f.LocalPath
+	}
+	return f.Src
+}
+
+// Backups records the backup policy for stateful services. houseparty does not
+// read it at run time; the standard-web stack's on-box backup timer is set up
+// to match the policy its template declares.
 type Backups struct {
 	Schedule  string `yaml:"schedule,omitempty" json:"schedule,omitempty"`
 	Retention string `yaml:"retention,omitempty" json:"retention,omitempty"`

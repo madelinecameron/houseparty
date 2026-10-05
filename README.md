@@ -142,6 +142,51 @@ verbatim. The compose file has to load `app.env` into the container — the
 Docker Compose 2.24+). A key the compose file also sets under `environment:`
 is shadowed by it, because compose gives `environment:` precedence.
 
+#### Private registries and extra files
+
+A compose deploy can also log in to a private registry and ship files that
+live beside the manifest:
+
+```yaml
+    deploy:
+      method: compose
+      path: /srv/acme
+      service: app
+      registry:
+        host: ghcr.io
+        username: acme-deploy            # plain text
+        password: vault://secret/acme/prod#ghcr_token   # a pointer
+      files:
+        - src: files/docker-compose.override.yml   # relative to this manifest, or absolute
+          dest: docker-compose.override.yml        # relative to deploy.path
+        - src: files/tbot.yaml
+          dest: tbot/tbot.yaml
+          mode: "0600"                             # octal, default 0644
+```
+
+Before the pre-flight, the box writes `app.env` and then each file into
+`deploy.path` (temp file + rename, parent directories created), and runs
+`docker login <host> -u <username> --password-stdin`. Everything travels on the
+one ssh session's stdin, so the password is never in an argv. As with secrets,
+the password resolves and every file is read before the box is touched;
+`--dry-run` and MCP list the destination paths, modes and sizes and the
+registry host and user, never the password. Docker keeps the login in
+`~/.docker/config.json` of the deploy user on the box.
+
+`docker compose` merges `docker-compose.override.yml` (or
+`compose.override.yaml`) sitting next to the compose file into every command
+run without `-f` — including the deploy's `up --dry-run`, `pull` and `up` — so
+a project adds sidecars, ports or environment there without forking the stack's
+compose file. A deploy that names one compose service (`deploy.service`) pulls
+only that service; `up` starts what it `depends_on` but does not refresh those
+images, so a sidecar that tracks a moving tag needs a whole-stack deploy (no
+`deploy.service`) or a registry service of its own.
+
+Validation checks that the registry has a host, a username and a resolvable
+password pointer, that each `src` exists, and that each `dest` stays inside
+`deploy.path` (relative, no `..`, not `app.env`). A YAML file in the registry
+that a `src` points at is not parsed as a manifest.
+
 ### Preview lifecycle
 
 Disposable environments declare their expiry and exact cleanup command in the
@@ -250,6 +295,36 @@ with no tunnel, while nothing on the public internet can reach them. The bind
 address is read once at boot (`tailscale ip -4`) into a compose `.env`, and the
 bootstrap aborts rather than continue if it comes back empty — an empty bind
 address would publish the databases on every interface.
+
+### Postgres backups
+
+The `standard-web` bootstrap installs a systemd timer, `<project>-pg-backup.timer`,
+that runs `docker compose exec -T db pg_dump -Fc` daily (03:15 UTC, catching up
+after downtime) into `/srv/<project>/backups/<db>-<timestamp>.dump` — files 0600,
+directory 0700 — and deletes dumps older than 14 days, matching the db
+service's `backups:` policy. Each run logs to the journal:
+
+```sh
+houseparty run acme prod web -- journalctl -u acme-pg-backup -n 20
+houseparty run acme prod web -- sudo systemctl start acme-pg-backup   # back up now
+```
+
+**Backups are on the box only.** There is no offsite copy, so losing the box
+loses them; copy dumps off if that matters. To restore one (this replaces the
+objects in the database it restores):
+
+```sh
+houseparty run acme prod web -- sh -c 'cd /srv/acme && docker compose exec -T db \
+    pg_restore -U acme -d acme_prod --clean --if-exists < backups/acme_prod-<timestamp>.dump'
+```
+
+`init` also writes the installer on its own as `<project>-<env>-backup.sh`. It
+is idempotent, so a box provisioned before backups existed gets them with:
+
+```sh
+houseparty init acme prod     # re-renders the artifacts; leaves an existing manifest alone
+houseparty run acme prod web -- sudo bash -s < .houseparty/init/acme-prod-backup.sh
+```
 
 ```sh
 houseparty init acme staging                        # offline: writes compose + script + manifest

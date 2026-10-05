@@ -5,6 +5,7 @@ package deploy
 
 import (
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -21,6 +22,18 @@ type Plan struct {
 	// command first replaces app.env with their resolved values, read from its
 	// stdin (see RenderAppEnv) so no value is ever part of an argv.
 	AppEnv map[string]string
+	// Files are copied into Dir before compose runs, after app.env.
+	Files []File
+	// Login, when set, is the registry the remote command logs in to before
+	// the pre-flight, with the resolved password read from stdin.
+	Login *registry.RegistryLogin
+}
+
+// File is one local file a compose deploy writes on the box.
+type File struct {
+	Local string // path on this machine
+	Dest  string // relative to Plan.Dir
+	Mode  fs.FileMode
 }
 
 // Build returns the deploy plan for a service, or an error if it declares none.
@@ -39,16 +52,34 @@ func Build(svc *registry.Service) (*Plan, error) {
 			target = " " + d.Service
 			note = fmt.Sprintf("compose service %s", d.Service)
 		}
-		cmd := composeCommand(target, d.Path)
+		// The steps run in the order RenderStdin writes their frames: app.env
+		// and the files first, so the pre-flight reads them; the login before
+		// the pre-flight, which already resolves private images.
+		var cmd strings.Builder
 		if len(svc.Secrets) > 0 {
-			cmd = writeAppEnvCommand(d.Path) + cmd
+			cmd.WriteString(writeAppEnvCommand(d.Path))
 		}
+		var files []File
+		for _, f := range d.Files {
+			mode, err := f.FileMode()
+			if err != nil {
+				return nil, fmt.Errorf("service %q: deploy file %s: %w", svc.Name, f.Dest, err)
+			}
+			files = append(files, File{Local: f.Local(), Dest: f.Dest, Mode: mode})
+			cmd.WriteString(writeFileCommand(f.Dest, mode, joinDir(d.Path, f.Dest)))
+		}
+		if r := d.Registry; r != nil {
+			cmd.WriteString(loginCommand(r.Host, r.Username))
+		}
+		cmd.WriteString(composeCommand(target, d.Path))
 		return &Plan{
-			Argv:   []string{"sh", "-c", cmd},
+			Argv:   []string{"sh", "-c", cmd.String()},
 			Dir:    d.Path,
 			Remote: svc,
 			Note:   fmt.Sprintf("docker compose up -d (%s) on %s", note, svc.Host),
 			AppEnv: svc.Secrets,
+			Files:  files,
+			Login:  d.Registry,
 		}, nil
 	case "render":
 		id := d.Service
@@ -123,3 +154,14 @@ func composeCommand(target, dir string) string {
 			"docker compose pull%s && docker compose up -d%s",
 		target, subject, envPath, target, target)
 }
+
+// joinDir is name as it appears on the box, for messages.
+func joinDir(dir, name string) string {
+	if dir == "" {
+		return name
+	}
+	return dir + "/" + name
+}
+
+// DestPath is where f lands on the box.
+func (p *Plan) DestPath(f File) string { return joinDir(p.Dir, f.Dest) }

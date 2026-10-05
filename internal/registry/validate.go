@@ -3,6 +3,9 @@ package registry
 import (
 	"fmt"
 	"maps"
+	"os"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -97,7 +100,11 @@ func (e *Env) Validate() error {
 				add("%s: secret name %q must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)", where, k)
 			}
 		}
-		for _, ptr := range append([]string{s.ConnectionSecret}, mapValues(s.Secrets)...) {
+		pointers := append([]string{s.ConnectionSecret}, mapValues(s.Secrets)...)
+		if s.Deploy != nil && s.Deploy.Registry != nil {
+			pointers = append(pointers, s.Deploy.Registry.Password)
+		}
+		for _, ptr := range pointers {
 			if ptr == "" {
 				continue
 			}
@@ -110,6 +117,7 @@ func (e *Env) Validate() error {
 			}
 		}
 		validateSource(add, s, where)
+		validateDeploy(add, s, where, filepath.Dir(e.SourceFile))
 	}
 
 	if len(errs) > 0 {
@@ -146,6 +154,65 @@ func validateLifecycle(add func(string, ...any), e *Env) {
 	for i, arg := range lifecycle.Reap.Argv {
 		if strings.TrimSpace(arg) == "" {
 			add("lifecycle.reap.argv[%d]: cannot be empty", i)
+		}
+	}
+}
+
+// validateDeploy checks the compose-only deploy fields: a registry login with
+// all three parts, and files that exist locally and land inside deploy.path.
+// manifestDir anchors relative srcs; it is "." for an env with no file yet.
+func validateDeploy(add func(string, ...any), s *Service, where, manifestDir string) {
+	d := s.Deploy
+	if d == nil {
+		return
+	}
+	if (d.Registry != nil || len(d.Files) > 0) && d.Method != "compose" {
+		add("%s: deploy.registry and deploy.files apply only to method compose, not %q", where, d.Method)
+	}
+	if r := d.Registry; r != nil {
+		if strings.TrimSpace(r.Host) == "" {
+			add("%s: deploy.registry.host: required", where)
+		}
+		if strings.TrimSpace(r.Username) == "" {
+			add("%s: deploy.registry.username: required", where)
+		}
+		if r.Password == "" {
+			add("%s: deploy.registry.password: required (a secret pointer)", where)
+		}
+	}
+	dests := map[string]bool{}
+	for i := range d.Files {
+		f := &d.Files[i]
+		at := fmt.Sprintf("%s: deploy.files[%d]", where, i)
+		if f.Src == "" {
+			add("%s.src: required", at)
+		} else {
+			f.LocalPath = f.Src
+			if !filepath.IsAbs(f.Src) {
+				f.LocalPath = filepath.Join(manifestDir, f.Src)
+			}
+			if fi, err := os.Stat(f.LocalPath); err != nil {
+				add("%s.src %q: %v", at, f.Src, err)
+			} else if !fi.Mode().IsRegular() {
+				add("%s.src %q: not a regular file", at, f.Src)
+			}
+		}
+		switch clean := path.Clean(f.Dest); {
+		case f.Dest == "":
+			add("%s.dest: required", at)
+		case path.IsAbs(f.Dest) || clean == ".." || strings.HasPrefix(clean, "../") || slices.Contains(strings.Split(f.Dest, "/"), ".."):
+			add("%s.dest %q: must be a path inside deploy.path (relative, no '..')", at, f.Dest)
+		case clean == "." || strings.HasSuffix(f.Dest, "/"):
+			add("%s.dest %q: must name a file", at, f.Dest)
+		case clean == "app.env":
+			add("%s.dest: app.env is written from the service's secrets", at)
+		case dests[clean]:
+			add("%s.dest %q: duplicate", at, f.Dest)
+		default:
+			dests[clean] = true
+		}
+		if _, err := f.FileMode(); err != nil {
+			add("%s.%v", at, err)
 		}
 	}
 }

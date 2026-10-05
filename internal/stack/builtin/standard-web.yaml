@@ -108,8 +108,71 @@ compose: |
     pgdata: {}
     redisdata: {}
 
+# Installs the daily Postgres backup: a script, and a systemd timer that runs it.
+# `houseparty init` writes it as its own artifact, and the bootstrap runs it at
+# ${backup}. It is idempotent, so it can also be piped to an existing box:
+#
+#   houseparty run ${project} ${env} web -- sudo bash -s < <project>-<env>-backup.sh
+#
+# Dumps stay on the box (no offsite copy). The 14-day retention matches the db
+# service's backups.retention above. Substitutions: ${project} ${env}.
+backup: |
+  #!/usr/bin/env bash
+  set -euo pipefail
+
+  install -d -m 0700 /srv/${project}/backups
+
+  cat > /usr/local/sbin/${project}-pg-backup <<'BACKUP'
+  #!/usr/bin/env bash
+  # Dumps ${project}_${env} from the compose db service in pg_dump's custom
+  # format and deletes dumps older than the retention. Output goes to the
+  # journal: journalctl -u ${project}-pg-backup
+  set -euo pipefail
+  dir=/srv/${project}/backups
+  retention_days=14
+  umask 077
+  out="$dir/${project}_${env}-$(date -u +%Y-%m-%dT%H%M%SZ).dump"
+  tmp="$out.partial"
+  trap 'rm -f "$tmp"' EXIT
+  cd /srv/${project}
+  docker compose exec -T db pg_dump -U ${project} -Fc ${project}_${env} >"$tmp"
+  mv "$tmp" "$out"
+  echo "wrote $out ($(stat -c %s "$out") bytes)"
+  find "$dir" -maxdepth 1 -name '${project}_${env}-*.dump' -mmin +$((retention_days * 24 * 60)) -print -delete
+  BACKUP
+  chmod 0700 /usr/local/sbin/${project}-pg-backup
+
+  cat > /etc/systemd/system/${project}-pg-backup.service <<'UNIT'
+  [Unit]
+  Description=Postgres backup for ${project}/${env}
+  Requires=docker.service
+  After=docker.service
+
+  [Service]
+  Type=oneshot
+  ExecStart=/usr/local/sbin/${project}-pg-backup
+  UNIT
+
+  # Persistent catches up a run missed while the box was off.
+  cat > /etc/systemd/system/${project}-pg-backup.timer <<'UNIT'
+  [Unit]
+  Description=Daily Postgres backup for ${project}/${env}
+
+  [Timer]
+  OnCalendar=*-*-* 03:15:00 UTC
+  RandomizedDelaySec=15m
+  Persistent=true
+
+  [Install]
+  WantedBy=timers.target
+  UNIT
+
+  systemctl daemon-reload
+  systemctl enable --now ${project}-pg-backup.timer
+  echo "installed daily Postgres backup for ${project}/${env} into /srv/${project}/backups"
+
 # The cloud-init bootstrap. Substitutions: ${project} ${env} ${hostname}
-# ${tsauthkey} ${tstags} ${compose}. Runs as root on first boot.
+# ${tsauthkey} ${tstags} ${compose} ${backup}. Runs as root on first boot.
 bootstrap: |
   #!/usr/bin/env bash
   set -euo pipefail
@@ -198,6 +261,9 @@ bootstrap: |
 
   # Brings up caddy, db and cache; app stays out until its profile is activated.
   cd /srv/${project} && docker compose up -d
+
+  # --- Daily Postgres backup (on-box only) ---
+  ${backup}
 
   echo "houseparty standard-web bootstrap complete for ${project}/${env}"
   echo "set APP_IMAGE in /srv/${project}/.env, then: houseparty deploy ${project} ${env} web"

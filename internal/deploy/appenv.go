@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/secrets"
-	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
 
 // AppEnvFile is the env file a compose deploy writes a service's secrets to,
@@ -18,23 +17,12 @@ const AppEnvFile = "app.env"
 
 const appEnvHeader = "# Managed by houseparty deploy and replaced on every deploy. Do not edit.\n"
 
-// writeAppEnvCommand replaces app.env with whatever arrives on stdin. mktemp
-// creates the file 0600 in the same directory, so the mv is an atomic rename
-// and the file is never readable by anyone else, not even briefly.
+// writeAppEnvCommand replaces app.env with the next chunk of stdin, 0600.
 func writeAppEnvCommand(dir string) string {
-	return fmt.Sprintf(
-		"tmp=$(mktemp %s) && cat >\"$tmp\" && mv -f \"$tmp\" %s || { "+
-			"rm -f \"$tmp\"; echo %s >&2; exit 1; }; ",
-		shellquote.Quote(AppEnvFile+".XXXXXX"), shellquote.Quote(AppEnvFile),
-		shellquote.Quote("deploy aborted: could not write "+appEnvPath(dir)))
+	return writeFileCommand(AppEnvFile, 0o600, appEnvPath(dir))
 }
 
-func appEnvPath(dir string) string {
-	if dir == "" {
-		return AppEnvFile
-	}
-	return dir + "/" + AppEnvFile
-}
+func appEnvPath(dir string) string { return joinDir(dir, AppEnvFile) }
 
 // AppEnvKeys returns the env var names a plan writes, sorted. It is the only
 // view of app.env that is safe to show: dry-run, MCP and logs print these.

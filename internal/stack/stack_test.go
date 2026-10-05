@@ -1,8 +1,12 @@
 package stack
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -201,5 +205,166 @@ func TestStandardWebAppReadsOptionalAppEnv(t *testing.T) {
 	}
 	if files[0].Required == nil || *files[0].Required {
 		t.Error("app.env must be required: false so an undeployed box still starts")
+	}
+}
+
+func renderStandardWeb(t *testing.T) *Rendered {
+	t.Helper()
+	st, err := Load("standard-web", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.Render(Vars{Project: "p", Env: "prod", Hostname: "p-prod-web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// The backup installer is its own artifact (so an existing box can run it) and
+// part of the bootstrap (so a new box gets it), and both must be valid bash.
+func TestStandardWebInstallsBackups(t *testing.T) {
+	r := renderStandardWeb(t)
+	if r.Backup == "" {
+		t.Fatal("standard-web should render a backup installer")
+	}
+	if strings.Contains(r.Backup, "${project}") || strings.Contains(r.Backup, "${env}") {
+		t.Fatalf("backup installer still has stack placeholders:\n%s", r.Backup)
+	}
+	if strings.Contains(r.Bootstrap, "${backup}") || !strings.Contains(r.Bootstrap, "systemctl enable --now p-pg-backup.timer") {
+		t.Fatalf("backup installer not spliced into the bootstrap:\n%s", r.Bootstrap)
+	}
+	for _, want := range []string{
+		"install -d -m 0700 /srv/p/backups",
+		"docker compose exec -T db pg_dump -U p -Fc p_prod",
+		"OnCalendar=*-*-* 03:15:00 UTC",
+		"Persistent=true",
+	} {
+		if !strings.Contains(r.Backup, want) {
+			t.Errorf("backup installer is missing %q", want)
+		}
+	}
+	for name, script := range map[string]string{"backup": r.Backup, "bootstrap": r.Bootstrap} {
+		c := exec.Command("bash", "-n")
+		c.Stdin = strings.NewReader(script)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Errorf("%s is not valid bash: %v\n%s", name, err, out)
+		}
+	}
+}
+
+// The manifest documents the retention; the script enforces it. They are two
+// spellings of one number and must not drift.
+func TestStandardWebBackupRetentionMatchesManifest(t *testing.T) {
+	r := renderStandardWeb(t)
+	db := r.Env.Find("db")
+	if db == nil || db.Backups == nil {
+		t.Fatal("db should declare a backup policy")
+	}
+	days := strings.TrimSuffix(db.Backups.Retention, "d")
+	if !strings.Contains(r.Backup, "retention_days="+days+"\n") {
+		t.Errorf("backup script retention does not match backups.retention %q", db.Backups.Retention)
+	}
+}
+
+// Runs the rendered backup script against a fake docker in a temp dir: the
+// dump lands 0600 in a 0700 dir, and only dumps past the retention are pruned.
+func TestStandardWebBackupScriptRuns(t *testing.T) {
+	r := renderStandardWeb(t)
+	_, rest, ok := strings.Cut(r.Backup, "<<'BACKUP'\n")
+	script, _, ok2 := strings.Cut(rest, "\nBACKUP\n")
+	if !ok || !ok2 {
+		t.Fatal("could not find the backup script in the installer")
+	}
+	srv := t.TempDir()
+	backups := filepath.Join(srv, "backups")
+	if err := os.Mkdir(backups, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script = strings.ReplaceAll(script, "/srv/p", srv)
+
+	bin := t.TempDir()
+	docker := "#!/bin/sh\necho \"$@\" >\"" + bin + "/argv\"\nprintf PGDMP\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(backups, "p_prod-2020-01-01T000000Z.dump")
+	recent := filepath.Join(backups, "p_prod-recent.dump")
+	other := filepath.Join(backups, "unrelated.dump")
+	for _, f := range []string{old, recent, other} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-15 * 24 * time.Hour)
+	for _, f := range []string{old, other} {
+		if err := os.Chtimes(f, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	thirteenDays := time.Now().Add(-13 * 24 * time.Hour)
+	if err := os.Chtimes(recent, thirteenDays, thirteenDays); err != nil {
+		t.Fatal(err)
+	}
+
+	c := exec.Command("bash", "-c", script)
+	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("backup script: %v\n%s", err, out)
+	}
+	if argv, _ := os.ReadFile(filepath.Join(bin, "argv")); string(argv) != "compose exec -T db pg_dump -U p -Fc p_prod\n" {
+		t.Errorf("docker argv = %q", argv)
+	}
+	dumps, _ := filepath.Glob(filepath.Join(backups, "p_prod-20*.dump"))
+	var fresh string
+	for _, d := range dumps {
+		if d != old {
+			fresh = d
+		}
+	}
+	if fresh == "" {
+		t.Fatalf("no new dump written; output:\n%s", out)
+	}
+	if b, _ := os.ReadFile(fresh); string(b) != "PGDMP" {
+		t.Errorf("dump = %q", b)
+	}
+	if fi, _ := os.Stat(fresh); fi.Mode().Perm() != 0o600 {
+		t.Errorf("dump mode = %o, want 600", fi.Mode().Perm())
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("a dump past the retention was not deleted")
+	}
+	for _, keep := range []string{recent, other} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("%s should have been kept: %v", filepath.Base(keep), err)
+		}
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(backups, "*.partial")); len(leftovers) > 0 {
+		t.Errorf("partial dump left behind: %v", leftovers)
+	}
+}
+
+// A failed pg_dump must not leave a dump-shaped file that looks like a backup.
+func TestStandardWebBackupScriptFailsCleanly(t *testing.T) {
+	r := renderStandardWeb(t)
+	_, rest, _ := strings.Cut(r.Backup, "<<'BACKUP'\n")
+	script, _, _ := strings.Cut(rest, "\nBACKUP\n")
+	srv := t.TempDir()
+	if err := os.Mkdir(filepath.Join(srv, "backups"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script = strings.ReplaceAll(script, "/srv/p", srv)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nprintf partial\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command("bash", "-c", script)
+	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := c.CombinedOutput(); err == nil {
+		t.Fatalf("a failed pg_dump must fail the run:\n%s", out)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(srv, "backups")); len(entries) != 0 {
+		t.Errorf("failed run left files: %v", entries)
 	}
 }

@@ -32,7 +32,11 @@ type Stack struct {
 	// Compose is the docker-compose file for the box, kept as its own artifact
 	// rather than buried in a bootstrap heredoc so it can be reviewed, diffed,
 	// and copied to the box independently. Bootstrap splices it in at ${compose}.
-	Compose   string `yaml:"compose"`
+	Compose string `yaml:"compose"`
+	// Backup is a script that installs the box's scheduled backups. It is its
+	// own artifact so it can be run on a box that predates it; Bootstrap
+	// splices it in at ${backup} so a new box gets it on first boot.
+	Backup    string `yaml:"backup"`
 	Bootstrap string `yaml:"bootstrap"`
 }
 
@@ -112,6 +116,7 @@ func parse(data []byte) (*Stack, error) {
 type Rendered struct {
 	Bootstrap string
 	Compose   string
+	Backup    string
 	Env       *registry.Env
 }
 
@@ -155,9 +160,12 @@ func (s *Stack) Render(v Vars) (*Rendered, error) {
 	// that legitimately contains ${...} (a runtime env var reference) is never
 	// mistaken for a stack placeholder.
 	compose := repl.Replace(s.Compose)
+	backup := repl.Replace(s.Backup)
+	bootstrap := strings.ReplaceAll(repl.Replace(s.Bootstrap), "${backup}", strings.TrimRight(backup, "\n"))
 	return &Rendered{
-		Bootstrap: spliceCompose(repl.Replace(s.Bootstrap), compose),
+		Bootstrap: spliceCompose(bootstrap, compose),
 		Compose:   compose,
+		Backup:    backup,
 		Env:       env,
 	}, nil
 }

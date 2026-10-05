@@ -175,3 +175,43 @@ services:
 		t.Errorf("plan leaked a secret value: %s", text)
 	}
 }
+
+func TestDeployPlanListsFilesAndLoginNotPassword(t *testing.T) {
+	s := testServer(t)
+	t.Setenv("HP_TEST_GHCR", "canary-ghcr")
+	dir := filepath.Join(s.Cfg.RegistryPath, "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "override.yml"), []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `project: proj
+env: prod
+services:
+  - name: web
+    role: app
+    connect: ssh
+    host: box
+    deploy:
+      method: compose
+      path: /srv/proj
+      registry: {host: ghcr.io, username: bot, password: env://HP_TEST_GHCR}
+      files: [{src: override.yml, dest: docker-compose.override.yml}]
+`
+	if err := os.WriteFile(filepath.Join(dir, "prod.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := roundtrip(t, s,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"houseparty_deploy","arguments":{"project":"proj","env":"prod"}}}`,
+	)
+	text := res[10]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	for _, want := range []string{`"/srv/proj/docker-compose.override.yml"`, `"size": 13`, `"0644"`, `"host": "ghcr.io"`, `"username": "bot"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("plan should contain %s: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "canary") {
+		t.Errorf("plan leaked the registry password: %s", text)
+	}
+}

@@ -341,3 +341,132 @@ func TestMachineRoleValidates(t *testing.T) {
 		t.Fatalf("machine role should validate: %v", err)
 	}
 }
+
+func composeService(d *Deploy) *Env {
+	d.Method, d.Path = "compose", "/srv/p"
+	return &Env{Project: "p", Env: "prod", Services: []*Service{{
+		Name: "web", Role: RoleApp, Connect: ConnectSSH, Host: "box", Deploy: d,
+	}}}
+}
+
+func TestValidateDeployRegistry(t *testing.T) {
+	ok := composeService(&Deploy{Registry: &RegistryLogin{Host: "ghcr.io", Username: "bot", Password: "env://GHCR"}})
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid registry login rejected: %v", err)
+	}
+	cases := map[string]struct {
+		login RegistryLogin
+		want  string
+	}{
+		"no host":        {RegistryLogin{Username: "bot", Password: "env://GHCR"}, "deploy.registry.host: required"},
+		"no username":    {RegistryLogin{Host: "ghcr.io", Password: "env://GHCR"}, "deploy.registry.username: required"},
+		"no password":    {RegistryLogin{Host: "ghcr.io", Username: "bot"}, "deploy.registry.password: required"},
+		"raw password":   {RegistryLogin{Host: "ghcr.io", Username: "bot", Password: "ghp_rawtokenvalue"}, "not a resolvable secret pointer"},
+		"unknown scheme": {RegistryLogin{Host: "ghcr.io", Username: "bot", Password: "nope://x"}, "not a resolvable secret pointer"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			l := c.login
+			err := composeService(&Deploy{Registry: &l}).Validate()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+			if strings.Contains(err.Error(), "ghp_rawtokenvalue") {
+				t.Errorf("error echoed the raw password: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateDeployFiles(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "override.yml")
+	if err := os.WriteFile(src, []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		file DeployFile
+		want string
+	}{
+		"ok":            {DeployFile{Src: src, Dest: "docker-compose.override.yml", Mode: "0640"}, ""},
+		"ok subdir":     {DeployFile{Src: src, Dest: "tbot/config.yaml"}, ""},
+		"no src":        {DeployFile{Dest: "x"}, ".src: required"},
+		"missing src":   {DeployFile{Src: filepath.Join(dir, "nope"), Dest: "x"}, "no such file"},
+		"dir src":       {DeployFile{Src: dir, Dest: "x"}, "not a regular file"},
+		"no dest":       {DeployFile{Src: src}, ".dest: required"},
+		"absolute dest": {DeployFile{Src: src, Dest: "/etc/passwd"}, "must be a path inside deploy.path"},
+		"escaping dest": {DeployFile{Src: src, Dest: "../x"}, "must be a path inside deploy.path"},
+		"inner dotdot":  {DeployFile{Src: src, Dest: "a/../../x"}, "must be a path inside deploy.path"},
+		"dir dest":      {DeployFile{Src: src, Dest: "conf/"}, "must name a file"},
+		"app.env":       {DeployFile{Src: src, Dest: "app.env"}, "written from the service's secrets"},
+		"bad mode":      {DeployFile{Src: src, Dest: "x", Mode: "999"}, "must be octal"},
+		"too wide mode": {DeployFile{Src: src, Dest: "x", Mode: "4755"}, "must be octal"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := composeService(&Deploy{Files: []DeployFile{c.file}}).Validate()
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("rejected: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+	dup := composeService(&Deploy{Files: []DeployFile{{Src: src, Dest: "x"}, {Src: src, Dest: "./x"}}})
+	if err := dup.Validate(); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Errorf("err = %v, want duplicate dest", err)
+	}
+}
+
+func TestDeployRegistryAndFilesAreComposeOnly(t *testing.T) {
+	e := composeService(&Deploy{Registry: &RegistryLogin{Host: "ghcr.io", Username: "bot", Password: "env://GHCR"}})
+	e.Services[0].Deploy.Method, e.Services[0].Deploy.Command = "script", "true"
+	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "only to method compose") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A relative src is relative to the manifest, not to wherever houseparty runs,
+// and an unquoted YAML mode keeps its octal spelling. The compose file it
+// points at sits in the registry, so the loader must not report it as a broken
+// manifest.
+func TestLoadResolvesDeployFileSrcAgainstManifest(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, "p/files/override.yml", "services: {}\n")
+	writeManifest(t, root, "p/prod.yaml", `project: p
+env: prod
+services:
+  - name: web
+    role: app
+    connect: ssh
+    host: box
+    deploy:
+      method: compose
+      path: /srv/p
+      files: [{src: files/override.yml, dest: docker-compose.override.yml, mode: 0600}]
+`)
+	reg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := reg.Envs[0].Services[0].Deploy.Files[0]
+	if want := filepath.Join(root, "p", "files", "override.yml"); f.Local() != want {
+		t.Errorf("local = %s, want %s", f.Local(), want)
+	}
+	if m, err := f.FileMode(); err != nil || m != 0o600 {
+		t.Errorf("mode = %o, %v; want 600", m, err)
+	}
+}
+
+func TestLoadStillReportsUnreferencedBrokenYAML(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, "p/prod.yaml", acmeDev)
+	writeManifest(t, root, "p/files/override.yml", "services: {}\n")
+	if _, err := Load(root); err == nil || !strings.Contains(err.Error(), "override.yml") {
+		t.Fatalf("err = %v, want the stray file reported", err)
+	}
+}

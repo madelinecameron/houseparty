@@ -47,35 +47,36 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 	}
 
-	// Every secret for every target resolves before any box is touched, so a
-	// bad pointer cannot leave an env half deployed.
+	// Every secret and file for every target is resolved and read before any
+	// box is touched, so a bad pointer cannot leave an env half deployed.
 	plans := make([]*deploy.Plan, len(targets))
-	appEnvs := make([][]byte, len(targets))
+	stdins := make([][]byte, len(targets))
 	for i, svc := range targets {
 		plan, err := deploy.Build(svc)
 		if err != nil {
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
 		}
 		plans[i] = plan
-		if len(plan.AppEnv) == 0 || ctx.DryRun {
+		if !plan.HasStdin() || ctx.DryRun {
 			continue
 		}
-		if appEnvs[i], err = plan.RenderAppEnv(ctx.Resolver); err != nil {
+		if stdins[i], err = plan.RenderStdin(ctx.Resolver, os.ReadFile); err != nil {
 			return fmt.Errorf("deploy %s: nothing was changed on %s: %w", svc.Name, svc.Host, err)
 		}
 	}
 
 	for i, svc := range targets {
-		if err := deployOne(ctx, svc, plans[i], appEnvs[i]); err != nil {
+		if err := deployOne(ctx, svc, plans[i], stdins[i]); err != nil {
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
 		}
 	}
 	return nil
 }
 
-// deployOne runs a plan. appEnv, when the plan writes one, is the rendered
-// app.env and reaches the box only as the remote command's stdin.
-func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, appEnv []byte) error {
+// deployOne runs a plan. stdin, when the plan reads one, carries app.env, the
+// deploy files and the registry password, and is the only way they reach the
+// box.
+func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []byte) error {
 	// A compose deploy runs on the target box: wrap the command in ssh.
 	var argv []string
 	if plan.Remote != nil {
@@ -100,6 +101,18 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, appEnv []
 			fmt.Fprintf(ctx.Out, "%s writes %s (0600) via stdin: %s (values redacted)\n",
 				ui.Dim("#"), plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))
 		}
+		for _, f := range plan.Files {
+			size := "unreadable"
+			if fi, err := os.Stat(f.Local); err == nil {
+				size = fmt.Sprintf("%d bytes", fi.Size())
+			}
+			fmt.Fprintf(ctx.Out, "%s writes %s (%04o, %s) via stdin from %s\n",
+				ui.Dim("#"), plan.DestPath(f), f.Mode, size, f.Local)
+		}
+		if l := plan.Login; l != nil {
+			fmt.Fprintf(ctx.Out, "%s docker login %s -u %s, password via stdin (redacted)\n",
+				ui.Dim("#"), l.Host, l.Username)
+		}
 		fmt.Fprintln(ctx.Out, quoteArgv(argv))
 		return nil
 	}
@@ -107,6 +120,12 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, appEnv []
 	fmt.Fprintf(ctx.Err, "%s\n", ui.Info(plan.Note))
 	if len(plan.AppEnv) > 0 {
 		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("writing %s: %s", plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))))
+	}
+	for _, f := range plan.Files {
+		fmt.Fprintf(ctx.Err, "%s\n", ui.Info("writing "+plan.DestPath(f)))
+	}
+	if l := plan.Login; l != nil {
+		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("logging in to %s as %s", l.Host, l.Username)))
 	}
 	c := exec.Command(argv[0], argv[1:]...)
 	if plan.Remote == nil {
@@ -117,8 +136,8 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, appEnv []
 		c.Env = append(c.Env, k+"="+v)
 	}
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, ctx.Out, ctx.Err
-	if appEnv != nil {
-		c.Stdin = bytes.NewReader(appEnv)
+	if stdin != nil {
+		c.Stdin = bytes.NewReader(stdin)
 	}
 	if err := c.Run(); err != nil {
 		return err

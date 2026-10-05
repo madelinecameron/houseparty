@@ -33,6 +33,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/workplaceprotocols"
 	"github.com/madelinecameron/workplace-protocols/tailnet"
 	"io"
+	"os"
 	"strings"
 	"time"
 )
@@ -549,6 +550,20 @@ func (s *Server) toolDeployPlan(raw json.RawMessage) (string, error) {
 		plan := map[string]any{"service": sv.Name, "command": p.Argv, "dir": p.Dir, "note": p.Note}
 		if len(p.AppEnv) > 0 {
 			plan["app_env"] = map[string]any{"path": p.AppEnvPath(), "keys": p.AppEnvKeys()}
+		}
+		if len(p.Files) > 0 {
+			var files []map[string]any
+			for _, f := range p.Files {
+				file := map[string]any{"path": p.DestPath(f), "mode": fmt.Sprintf("%04o", f.Mode), "src": f.Local}
+				if fi, err := os.Stat(f.Local); err == nil {
+					file["size"] = fi.Size()
+				}
+				files = append(files, file)
+			}
+			plan["files"] = files
+		}
+		if l := p.Login; l != nil {
+			plan["registry_login"] = map[string]any{"host": l.Host, "username": l.Username}
 		}
 		plans = append(plans, plan)
 	}

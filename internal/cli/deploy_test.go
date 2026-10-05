@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -112,5 +113,135 @@ func TestDeployAbortsBeforeSSHWhenASecretDoesNotResolve(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(rec, "argv")); statErr == nil {
 		t.Error("ssh ran even though a secret did not resolve")
+	}
+}
+
+// prodBoxManifest writes a manifest whose deploy.path is a local directory, so
+// the remote script the deploy sends can be run here for real.
+func prodBoxManifest(t *testing.T, res secrets.Resolver) (ctx *Context, out *bytes.Buffer, box string) {
+	t.Helper()
+	root, box := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "proj", "files"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	override := "services:\n  tbot:\n    image: ghcr.io/acme/tbot\n"
+	if err := os.WriteFile(filepath.Join(root, "proj", "files", "override.yml"), []byte(override), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `project: proj
+env: prod
+services:
+  - name: web
+    role: app
+    connect: ssh
+    host: box
+    deploy:
+      method: compose
+      path: ` + box + `
+      service: app
+      registry: {host: ghcr.io, username: acme-bot, password: env://HP_TEST_GHCR}
+      files:
+        - {src: files/override.yml, dest: docker-compose.override.yml}
+        - {src: files/override.yml, dest: tbot/config.yaml, mode: 0600}
+    secrets:
+      STRIPE_KEY: env://HP_TEST_STRIPE
+`
+	if err := os.WriteFile(filepath.Join(root, "proj", "prod.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = &bytes.Buffer{}
+	return &Context{Cfg: &config.Config{RegistryPath: root}, Out: out, Err: out, Resolver: res}, out, box
+}
+
+func TestDeployDryRunListsFilesAndLoginWithoutResolving(t *testing.T) {
+	ctx, out, box := prodBoxManifest(t, refusingResolver{t})
+	ctx.DryRun = true
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		box + "/docker-compose.override.yml (0644, 47 bytes)",
+		box + "/tbot/config.yaml (0600, 47 bytes)",
+		"docker login ghcr.io -u acme-bot, password via stdin (redacted)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("dry-run should contain %q:\n%s", want, got)
+		}
+	}
+}
+
+// The whole round trip: the deploy's ssh argv and stdin are recorded, then the
+// script the box would run is run here against a fake docker. Everything has
+// to land where it should, and the password only on docker login's stdin.
+func TestDeployDeliversFilesAndLoginOverOneSession(t *testing.T) {
+	rec := fakeSSH(t)
+	t.Setenv("HP_TEST_STRIPE", "canary-stripe")
+	t.Setenv("HP_TEST_GHCR", "canary-ghcr-token")
+	ctx, out, box := prodBoxManifest(t, secrets.Default())
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	argv, _ := os.ReadFile(filepath.Join(rec, "argv"))
+	stdin, _ := os.ReadFile(filepath.Join(rec, "stdin"))
+	if strings.Contains(string(argv), "canary") || strings.Contains(out.String(), "canary") {
+		t.Fatalf("a secret reached argv or output:\nargv: %s\nout: %s", argv, out)
+	}
+
+	bin := t.TempDir()
+	fakeDocker := "#!/bin/sh\nif [ \"$1\" = login ]; then printf '%s\\n' \"$@\" >\"" + bin + "/login-argv\"; cat >\"" + bin + "/login-stdin\"; fi\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(argv)), "\n")
+	box1 := asShellSees(t, []string{lines[len(lines)-1]})
+	c := exec.Command(box1[0], box1[1:]...)
+	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c.Stdin = bytes.NewReader(stdin)
+	if o, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("remote script: %v\n%s", err, o)
+	}
+
+	check := func(name, want string, mode os.FileMode) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(box, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), want) {
+			t.Errorf("%s = %q, want it to contain %q", name, got, want)
+		}
+		if fi, _ := os.Stat(filepath.Join(box, name)); fi.Mode().Perm() != mode {
+			t.Errorf("%s mode = %o, want %o", name, fi.Mode().Perm(), mode)
+		}
+	}
+	check("app.env", `STRIPE_KEY="canary-stripe"`, 0o600)
+	check("docker-compose.override.yml", "ghcr.io/acme/tbot", 0o644)
+	check("tbot/config.yaml", "ghcr.io/acme/tbot", 0o600)
+
+	loginArgv, _ := os.ReadFile(filepath.Join(bin, "login-argv"))
+	loginStdin, _ := os.ReadFile(filepath.Join(bin, "login-stdin"))
+	if got := string(loginArgv); got != "login\nghcr.io\n-u\nacme-bot\n--password-stdin\n" {
+		t.Errorf("docker login argv = %q", got)
+	}
+	if string(loginStdin) != "canary-ghcr-token" {
+		t.Errorf("docker login stdin = %q, want exactly the password", loginStdin)
+	}
+}
+
+func TestDeployAbortsBeforeSSHWhenTheRegistryPasswordDoesNotResolve(t *testing.T) {
+	rec := fakeSSH(t)
+	t.Setenv("HP_TEST_STRIPE", "canary-stripe")
+	os.Unsetenv("HP_TEST_GHCR")
+	ctx, _, _ := prodBoxManifest(t, secrets.Default())
+	err := runDeploy(ctx, []string{"proj", "prod", "web"})
+	if err == nil || !strings.Contains(err.Error(), "registry password for ghcr.io (env://)") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "canary") {
+		t.Errorf("error leaked a value: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(rec, "argv")); statErr == nil {
+		t.Error("ssh ran even though the password did not resolve")
 	}
 }

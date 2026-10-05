@@ -141,6 +141,15 @@ func runInit(ctx *Context, args []string) error {
 		fmt.Fprintln(ctx.Out, ui.OK("wrote compose "+composePath))
 	}
 
+	var backupPath string
+	if strings.TrimSpace(rendered.Backup) != "" {
+		backupPath = filepath.Join(*outDir, fmt.Sprintf("%s-%s-backup.sh", project, env))
+		if err := os.WriteFile(backupPath, []byte(rendered.Backup), 0o755); err != nil {
+			return err
+		}
+		fmt.Fprintln(ctx.Out, ui.OK("wrote backup installer "+backupPath))
+	}
+
 	// Write the manifest.
 	manifestPath := filepath.Join(ctx.Cfg.RegistryPath, project, env+".yaml")
 	if _, err := os.Stat(manifestPath); err == nil && !*force {
@@ -158,7 +167,7 @@ func runInit(ctx *Context, args []string) error {
 	}
 
 	if *provision == "" {
-		printInitNextSteps(ctx, project, env, *host, scriptPath, composePath, tags)
+		printInitNextSteps(ctx, project, env, *host, scriptPath, composePath, backupPath, rendered.Env.Primary().Name, tags)
 		return nil
 	}
 
@@ -269,7 +278,7 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	return nil
 }
 
-func printInitNextSteps(ctx *Context, project, env, host, scriptPath, composePath string, tags []string) {
+func printInitNextSteps(ctx *Context, project, env, host, scriptPath, composePath, backupPath, primary string, tags []string) {
 	w := ctx.Out
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, ui.Bold("Next steps"))
@@ -284,6 +293,10 @@ func printInitNextSteps(ctx *Context, project, env, host, scriptPath, composePat
 	fmt.Fprintf(w, "     hypervisor) …or run the bootstrap yourself on any fresh Ubuntu box.\n")
 	fmt.Fprintf(w, "  3. Ensure your ACL owns these tags: %s\n", strings.Join(tags, ", "))
 	fmt.Fprintf(w, "     houseparty tags %s %s\n", project, env)
+	if backupPath != "" {
+		fmt.Fprintf(w, "  The bootstrap installs daily on-box Postgres backups. On a box that predates them:\n")
+		fmt.Fprintf(w, "     houseparty run %s %s %s -- sudo bash -s < %s\n", project, env, primary, backupPath)
+	}
 }
 
 // hostSuffix names the box after what the stack makes it. A stack whose only

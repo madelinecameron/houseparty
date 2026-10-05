@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -180,7 +181,7 @@ func TestWriteAppEnvCommandReplacesAtomically(t *testing.T) {
 	}
 	c := exec.Command("sh", "-c", writeAppEnvCommand(dir)+"true")
 	c.Dir = dir
-	c.Stdin = strings.NewReader("NEW=\"x\"\n")
+	c.Stdin = bytes.NewReader(frame([]byte("NEW=\"x\"\n")))
 	if out, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -329,5 +330,135 @@ func TestEncodeEnvValueRoundTripsThroughCompose(t *testing.T) {
 		if g := strings.ReplaceAll(got[k], "$$", "$"); g != want {
 			t.Errorf("%s: compose read %q, wrote %q", k, g, want)
 		}
+	}
+}
+
+func composeWithFilesAndLogin() *registry.Service {
+	svc := composeWithSecrets()
+	svc.Deploy.Registry = &registry.RegistryLogin{Host: "ghcr.io", Username: "bot", Password: "env://GHCR"}
+	svc.Deploy.Files = []registry.DeployFile{
+		{Src: "/local/override.yml", Dest: "docker-compose.override.yml"},
+		{Src: "/local/tbot.yaml", Dest: "tbot/config.yaml", Mode: "0600"},
+	}
+	return svc
+}
+
+// The script reads frames in the order RenderStdin writes them, and everything
+// has to be on the box — and the login done — before the pre-flight, which
+// already resolves the private image.
+func TestComposeDeployStepOrder(t *testing.T) {
+	p, err := Build(composeWithFilesAndLogin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := p.Argv[len(p.Argv)-1]
+	steps := []string{
+		`mv -f "$tmp" 'app.env'`,
+		`mv -f "$tmp" 'docker-compose.override.yml'`,
+		`mkdir -p 'tbot'`,
+		`chmod 0600 "$tmp" && mv -f "$tmp" 'tbot/config.yaml'`,
+		`docker login 'ghcr.io' -u 'bot' --password-stdin`,
+		"up --dry-run",
+		"compose pull",
+	}
+	last := -1
+	for _, s := range steps {
+		i := strings.Index(cmd, s)
+		if i < 0 || i < last {
+			t.Fatalf("%q missing or out of order in: %s", s, cmd)
+		}
+		last = i
+	}
+	if got := p.DestPath(p.Files[1]); got != "/srv/proj/tbot/config.yaml" {
+		t.Errorf("dest path = %s", got)
+	}
+	if p.Files[0].Mode != 0o644 {
+		t.Errorf("default mode = %o, want 644", p.Files[0].Mode)
+	}
+}
+
+func TestComposeDeployRejectsBadFileMode(t *testing.T) {
+	svc := composeWithFilesAndLogin()
+	svc.Deploy.Files[0].Mode = "rw-r--r--"
+	if _, err := Build(svc); err == nil {
+		t.Fatal("expected a non-octal mode to fail")
+	}
+}
+
+func TestPlanWithNothingToSendReadsNoStdin(t *testing.T) {
+	p, _ := Build(&registry.Service{Name: "web", Host: "box", Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj"}})
+	if p.HasStdin() || strings.Contains(p.Argv[len(p.Argv)-1], "read -r") {
+		t.Fatalf("a plan with nothing to deliver must not read stdin: %v", p.Argv)
+	}
+}
+
+func readFiles(m map[string]string) func(string) ([]byte, error) {
+	return func(p string) ([]byte, error) {
+		if v, ok := m[p]; ok {
+			return []byte(v), nil
+		}
+		return nil, os.ErrNotExist
+	}
+}
+
+func TestRenderStdinFramesInOrder(t *testing.T) {
+	p, _ := Build(composeWithFilesAndLogin())
+	got, err := p.RenderStdin(fakeResolver{
+		"vault://secret/proj/prod#stripe": "s", "env://PROJ_DB_URL": "d", "env://GHCR": "tok",
+	}, readFiles(map[string]string{"/local/override.yml": "ov", "/local/tbot.yaml": "tb\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := appEnvHeader + "DATABASE_URL=\"d\"\nSTRIPE_KEY=\"s\"\n"
+	want := fmt.Sprintf("%d\n%s2\nov3\ntb\n3\ntok", len(env), env)
+	if string(got) != want {
+		t.Errorf("stdin =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRenderStdinFailures(t *testing.T) {
+	secretsOK := fakeResolver{"vault://secret/proj/prod#stripe": "canary-s", "env://PROJ_DB_URL": "canary-d", "env://GHCR": "canary-tok"}
+	filesOK := readFiles(map[string]string{"/local/override.yml": "ov", "/local/tbot.yaml": "tb"})
+	cases := []struct {
+		name  string
+		res   fakeResolver
+		files func(string) ([]byte, error)
+		want  string
+	}{
+		{"missing file", secretsOK, readFiles(map[string]string{"/local/override.yml": "ov"}), "deploy file tbot/config.yaml"},
+		{"password unresolved", fakeResolver{"vault://secret/proj/prod#stripe": "canary-s", "env://PROJ_DB_URL": "canary-d"}, filesOK, "registry password for ghcr.io (env://)"},
+		{"password empty", fakeResolver{"vault://secret/proj/prod#stripe": "canary-s", "env://PROJ_DB_URL": "canary-d", "env://GHCR": "\n"}, filesOK, "resolved to an empty value"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p, _ := Build(composeWithFilesAndLogin())
+			_, err := p.RenderStdin(c.res, c.files)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, c.want)
+			}
+			if strings.Contains(err.Error(), "canary") {
+				t.Errorf("error leaked a value: %v", err)
+			}
+		})
+	}
+}
+
+// A truncated stream must fail the write and leave the old file in place.
+func TestWriteFileCommandRejectsAShortFrame(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command("sh", "-c", writeFileCommand("f", 0o644, "f")+"true")
+	c.Dir = dir
+	c.Stdin = strings.NewReader("10\nshort")
+	if out, err := c.CombinedOutput(); err == nil {
+		t.Fatalf("a short frame must fail: %s", out)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "f")); string(got) != "old" {
+		t.Errorf("file = %q, want the old content kept", got)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("temp file left behind: %v", entries)
 	}
 }
