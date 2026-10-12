@@ -135,6 +135,13 @@ func Build(svc *registry.Service) (*Plan, error) {
 // So `up --dry-run -d <svc>` takes the same path the real command will and fails
 // the same way, before anything is pulled or recreated.
 //
+// `--no-recreate` keeps the pre-flight from needing the new image. Without it,
+// the dry run recreates any container whose image tag changed and looks that
+// image up locally; the pull has not happened yet, so on Docker Engine 29.9
+// with Compose v5.6.0 it fails with "No such image" on every release that
+// changes a tag. The empty-image check is a project-load error and happens
+// before any container is considered, so it still fires.
+//
 // Deliberately generic: it never assumes the stack, only that a compose project
 // which will not load cannot be deployed.
 func composeCommand(target, dir string) string {
@@ -147,7 +154,7 @@ func composeCommand(target, dir string) string {
 		subject = strings.TrimSpace(target)
 	}
 	return fmt.Sprintf(
-		"docker compose up --dry-run -d%s >/dev/null || { "+
+		"docker compose up --dry-run --no-recreate -d%s >/dev/null || { "+
 			"echo \"deploy aborted: compose cannot start %s (error above)\" >&2; "+
 			"echo \"a variable it needs is read from %s — check that it is set\" >&2; "+
 			"exit 1; }; "+

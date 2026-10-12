@@ -98,7 +98,7 @@ func TestComposeDeployValidatesBeforePulling(t *testing.T) {
 	}
 	cmd := strings.Join(p.Argv, " ")
 
-	if !strings.Contains(cmd, "up --dry-run -d app") {
+	if !strings.Contains(cmd, "up --dry-run --no-recreate -d app") {
 		t.Errorf("deploy must pre-flight with `up --dry-run`, got: %s", cmd)
 	}
 	// `config --quiet` is not a substitute: a profiled service stays out of the
@@ -124,7 +124,7 @@ func TestComposeDeployWholeStackStillValidates(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	cmd := strings.Join(p.Argv, " ")
-	if !strings.Contains(cmd, "up --dry-run -d ") && !strings.Contains(cmd, "up --dry-run -d>") {
+	if !strings.Contains(cmd, "up --dry-run --no-recreate -d ") && !strings.Contains(cmd, "up --dry-run --no-recreate -d>") {
 		t.Errorf("whole-stack deploy must pre-flight too, got: %s", cmd)
 	}
 	if !strings.Contains(cmd, "this stack") {
