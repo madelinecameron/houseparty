@@ -137,8 +137,11 @@ type Service struct {
 	// Host is the MagicDNS short name (preferred), FQDN, or IP. For managed
 	// services reached purely by API this may be empty.
 	Host string `yaml:"host,omitempty" json:"host,omitempty"`
-	Port int    `yaml:"port,omitempty" json:"port,omitempty"`
-	User string `yaml:"user,omitempty" json:"user,omitempty"`
+	// Port is the port the service itself listens on, not the one ssh uses.
+	Port int `yaml:"port,omitempty" json:"port,omitempty"`
+	// SSHPort selects a non-default port for ssh and tailscale-ssh.
+	SSHPort int    `yaml:"ssh_port,omitempty" json:"ssh_port,omitempty"`
+	User    string `yaml:"user,omitempty" json:"user,omitempty"`
 
 	// ProviderID is the provider's own identifier (Hetzner numeric id, Render
 	// srv-xxx, Vultr uuid). Used by reconcile to correlate registry <-> live.

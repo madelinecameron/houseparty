@@ -23,9 +23,19 @@ func TestTailscaleSSHPlan(t *testing.T) {
 }
 
 func TestSSHWithUserAndPort(t *testing.T) {
-	svc := &registry.Service{Name: "web", Role: registry.RoleApp, Connect: registry.ConnectSSH, Host: "box", Port: 2222, User: "deploy"}
+	svc := &registry.Service{Name: "web", Role: registry.RoleApp, Connect: registry.ConnectSSH, Host: "box", SSHPort: 2222, User: "deploy"}
 	p, _ := Build(svc, Options{})
 	if got := argvString(p); got != "ssh -p 2222 deploy@box" {
+		t.Fatalf("argv = %q", got)
+	}
+}
+
+// Port is where the service listens. Using it for ssh sent every deploy of an
+// app on :8787 to `ssh -p 8787`.
+func TestServicePortIsNotTheSSHPort(t *testing.T) {
+	svc := &registry.Service{Name: "notifications", Role: registry.RoleApp, Connect: registry.ConnectSSH, Host: "box", Port: 8787, User: "operator"}
+	p, _ := Build(svc, Options{})
+	if got := argvString(p); got != "ssh operator@box" {
 		t.Fatalf("argv = %q", got)
 	}
 }

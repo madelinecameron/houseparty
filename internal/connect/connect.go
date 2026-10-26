@@ -99,8 +99,8 @@ func sshPlan(via string, svc *registry.Service, opt Options) (*Plan, error) {
 		argv = []string{"ssh"}
 	}
 	// Both `ssh` and `tailscale ssh` accept -p to select a non-default port.
-	if svc.Port != 0 {
-		argv = append(argv, "-p", fmt.Sprint(svc.Port))
+	if svc.SSHPort != 0 {
+		argv = append(argv, "-p", fmt.Sprint(svc.SSHPort))
 	}
 	argv = append(argv, target(svc, opt))
 	// One element, shell-quoted. ssh joins everything after the target with
