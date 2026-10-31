@@ -1,0 +1,192 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/madelinecameron/houseparty/internal/config"
+	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/secrets"
+)
+
+// TestMain points the config dir at a temp dir so no test, deploy tests
+// included, writes to the real ~/.houseparty.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "houseparty-home")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOUSEPARTY_HOME", dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func isolatedHome(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOUSEPARTY_HOME", dir)
+	return dir
+}
+
+func TestDeployRecordsSuccessInHistory(t *testing.T) {
+	home := isolatedHome(t)
+	fakeSSH(t)
+	t.Setenv("HP_TEST_STRIPE", "s")
+	t.Setenv("HP_TEST_DB", "d")
+	ctx, out := deployCtx(t, secrets.Default())
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got, _, err := history.Read(history.Path(home))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("want one record, got %+v (%v)", got, err)
+	}
+	r := got[0]
+	if r.Project != "proj" || r.Env != "prod" || r.Service != "web" || r.Method != "compose" || r.Host != "box" || !r.OK {
+		t.Errorf("record = %+v", r)
+	}
+}
+
+func TestDeployRecordsFailureInHistory(t *testing.T) {
+	home := isolatedHome(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\ncat >/dev/null\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HP_TEST_STRIPE", "s")
+	t.Setenv("HP_TEST_DB", "d")
+	ctx, _ := deployCtx(t, secrets.Default())
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err == nil {
+		t.Fatal("expected the deploy to fail")
+	}
+	got, _, _ := history.Read(history.Path(home))
+	if len(got) != 1 || got[0].OK || !strings.Contains(got[0].Error, "exit status 3") {
+		t.Fatalf("want one failed record, got %+v", got)
+	}
+}
+
+func TestDeployDoesNotRecordDryRunsOrAbortedDeploys(t *testing.T) {
+	home := isolatedHome(t)
+	ctx, _ := deployCtx(t, refusingResolver{t})
+	ctx.DryRun = true
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeSSH(t)
+	os.Unsetenv("HP_TEST_STRIPE")
+	t.Setenv("HP_TEST_DB", "d")
+	ctx, _ = deployCtx(t, secrets.Default())
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err == nil {
+		t.Fatal("expected an unresolved secret to abort the deploy")
+	}
+
+	if _, err := os.Stat(history.Path(home)); !os.IsNotExist(err) {
+		t.Errorf("history was written for a deploy that touched nothing: %v", err)
+	}
+}
+
+func historyCtx(t *testing.T, records ...history.Record) (*Context, *bytes.Buffer) {
+	t.Helper()
+	home := isolatedHome(t)
+	for _, r := range records {
+		if err := history.Append(history.Path(home), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	return &Context{
+		Cfg: &config.Config{}, Out: &out, Err: &out,
+		Now: func() time.Time { return time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC) },
+	}, &out
+}
+
+func TestHistoryListsNewestFirstAndFilters(t *testing.T) {
+	base := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	ctx, out := historyCtx(t,
+		history.Record{Time: base.AddDate(0, 0, -10), Project: "acme", Env: "prod", Service: "web", OK: true},
+		history.Record{Time: base.Add(time.Hour), Project: "acme", Env: "prod", Service: "api", Error: "boom"},
+		history.Record{Time: base.Add(2 * time.Hour), Project: "acme", Env: "prod", Service: "worker", OK: true},
+	)
+	ctx.JSON = true
+
+	run := func(args ...string) []history.Record {
+		t.Helper()
+		out.Reset()
+		if err := runHistory(ctx, args); err != nil {
+			t.Fatal(err)
+		}
+		var got []history.Record
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return got
+	}
+	services := func(rs []history.Record) string {
+		var s []string
+		for _, r := range rs {
+			s = append(s, r.Service)
+		}
+		return strings.Join(s, ",")
+	}
+
+	if got := services(run()); got != "worker,api,web" {
+		t.Errorf("all = %s", got)
+	}
+	if got := services(run("acme")); got != "worker,web" {
+		t.Errorf("acme = %s", got)
+	}
+	if got := services(run("--since", "7d")); got != "worker,api" {
+		t.Errorf("since 7d = %s", got)
+	}
+	if got := services(run("--failed")); got != "api" {
+		t.Errorf("failed = %s", got)
+	}
+	if got := services(run("-n", "1")); got != "worker" {
+		t.Errorf("-n 1 = %s", got)
+	}
+	if got := run("nope"); len(got) != 0 {
+		t.Errorf("unknown project = %+v", got)
+	}
+}
+
+func TestHistoryTable(t *testing.T) {
+	ctx, out := historyCtx(t, history.Record{
+		Time: time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC), Project: "acme", Env: "prod",
+		Service: "web", Method: "compose", Duration: 42 * time.Second, User: "operator", Machine: "laptop",
+	})
+	if err := runHistory(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"acme", "web", "compose", "failed", "42s", "operator@laptop"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("table missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestParseSince(t *testing.T) {
+	at := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	for in, want := range map[string]time.Time{
+		"7d":  at.AddDate(0, 0, -7),
+		"36h": at.Add(-36 * time.Hour),
+	} {
+		got, err := parseSince(in, at)
+		if err != nil || !got.Equal(want) {
+			t.Errorf("parseSince(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	if got, err := parseSince("2026-10-01", at); err != nil || got.Day() != 1 || got.Month() != time.October {
+		t.Errorf("date = %v, %v", got, err)
+	}
+	if _, err := parseSince("last week", at); err == nil {
+		t.Error("want an error for an unparseable --since")
+	}
+}

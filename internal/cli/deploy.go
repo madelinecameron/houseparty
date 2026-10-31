@@ -6,9 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
+	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/deploy"
+	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
@@ -66,11 +69,42 @@ func runDeploy(ctx *Context, args []string) error {
 	}
 
 	for i, svc := range targets {
-		if err := deployOne(ctx, svc, plans[i], stdins[i]); err != nil {
+		start := now(ctx)
+		err := deployOne(ctx, svc, plans[i], stdins[i])
+		if !ctx.DryRun {
+			recordDeploy(ctx, m.Env, svc, start, err)
+		}
+		if err != nil {
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
 		}
 	}
 	return nil
+}
+
+// recordDeploy appends the outcome to the local deploy log. A log that cannot
+// be written is a warning: the deploy already happened.
+func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start time.Time, deployErr error) {
+	r := history.Record{
+		Time:     start.UTC(),
+		Project:  env.Project,
+		Env:      env.Env,
+		Service:  svc.Name,
+		Method:   svc.Deploy.Method,
+		Host:     svc.Host,
+		OK:       deployErr == nil,
+		Duration: now(ctx).Sub(start),
+		User:     os.Getenv("USER"),
+		Version:  Version,
+	}
+	if deployErr != nil {
+		r.Error = deployErr.Error()
+	}
+	if h, err := os.Hostname(); err == nil {
+		r.Machine = h
+	}
+	if err := history.Append(history.Path(config.ConfigDir()), r); err != nil {
+		fmt.Fprintln(ctx.Err, ui.Warn("could not record deploy in history: "+err.Error()))
+	}
 }
 
 // deployOne runs a plan. stdin, when the plan reads one, carries app.env, the
