@@ -16,8 +16,10 @@ import (
 // goes on stdin as a frame, its length in decimal on a line of its own and
 // then exactly that many bytes. The remote script reads the length with the
 // shell's `read` (which consumes a pipe one byte at a time, so never past the
-// newline) and the body with `head -c`, which GNU coreutils reads with exact
-// sized reads. Nothing secret is ever in the script, only in the frames.
+// newline) and the body with `dd bs=1`, which never reads past it. `head -c`
+// is only safe for the last frame (the registry password, a files deploy's
+// tar): BSD and uutils head read ahead from a pipe and would eat the next
+// frame. Nothing secret is ever in the script, only in the frames.
 
 func frame(b []byte) []byte {
 	return append([]byte(strconv.Itoa(len(b))+"\n"), b...)
@@ -33,7 +35,7 @@ func writeFileCommand(dest string, mode fs.FileMode, display string) string {
 		mkdir = "mkdir -p " + shellquote.Quote(dir) + " && "
 	}
 	return fmt.Sprintf(
-		"tmp=; read -r n && %stmp=$(mktemp %s) && head -c \"$n\" >\"$tmp\" && "+
+		"tmp=; read -r n && %stmp=$(mktemp %s) && dd bs=1 count=\"$n\" of=\"$tmp\" 2>/dev/null && "+
 			"[ $(wc -c <\"$tmp\") -eq \"$n\" ] && chmod %04o \"$tmp\" && mv -f \"$tmp\" %s || { "+
 			"rm -f \"$tmp\"; echo %s >&2; exit 1; }; ",
 		mkdir, shellquote.Quote(dest+".XXXXXX"), mode, shellquote.Quote(dest),
@@ -51,12 +53,12 @@ func loginCommand(host, username string) string {
 
 // HasStdin reports whether the remote command reads frames from stdin.
 func (p *Plan) HasStdin() bool {
-	return len(p.AppEnv) > 0 || len(p.Files) > 0 || p.Login != nil || p.Archive != nil
+	return len(p.AppEnv) > 0 || len(p.EnvFiles) > 0 || len(p.Files) > 0 || p.Login != nil || p.Archive != nil
 }
 
 // RenderStdin builds everything the remote command reads, in the order it
-// reads it: app.env, a files deploy's tar (already fetched), each
-// deploy file, the registry password. Every secret is resolved and every file
+// reads it: app.env, each extra env file, a files deploy's tar (already
+// fetched), each deploy file, the registry password. Every secret is resolved and every file
 // read before it returns, so a failure stops the deploy before the box is
 // touched. Errors never carry a value.
 func (p *Plan) RenderStdin(res secrets.Resolver, readFile func(string) ([]byte, error)) ([]byte, error) {
@@ -65,7 +67,15 @@ func (p *Plan) RenderStdin(res secrets.Resolver, readFile func(string) ([]byte, 
 		return nil, fmt.Errorf("the archive from %s was not fetched", a.Checkout)
 	}
 	if len(p.AppEnv) > 0 {
+		res = &memoResolver{Resolver: res, seen: map[string]string{}}
 		env, err := p.RenderAppEnv(res)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, frame(env)...)
+	}
+	for _, name := range p.EnvFileNames() {
+		env, err := p.RenderEnvFile(res, name)
 		if err != nil {
 			return nil, err
 		}

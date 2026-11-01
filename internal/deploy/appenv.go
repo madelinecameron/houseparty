@@ -43,9 +43,52 @@ func (p *Plan) AppEnvPath() string {
 // before returning anything, so one bad pointer stops the deploy before the box
 // is touched. Errors name the key and the pointer's scheme, never a value.
 func (p *Plan) RenderAppEnv(res secrets.Resolver) ([]byte, error) {
+	return p.renderEnv(res, p.AppEnvKeys())
+}
+
+// EnvFileNames returns the extra env files a plan writes, sorted: the order
+// the remote command reads them in.
+func (p *Plan) EnvFileNames() []string {
+	return slices.Sorted(maps.Keys(p.EnvFiles))
+}
+
+// EnvFilePath is where the plan writes the env file name on the box.
+func (p *Plan) EnvFilePath(name string) string { return joinDir(p.Dir, name) }
+
+// RenderEnvFile returns the contents of one extra env file: only its keys.
+func (p *Plan) RenderEnvFile(res secrets.Resolver, name string) ([]byte, error) {
+	keys := slices.Clone(p.EnvFiles[name])
+	slices.Sort(keys)
+	for _, k := range keys {
+		if _, ok := p.AppEnv[k]; !ok {
+			return nil, fmt.Errorf("env file %s: key %s is not in the service's secrets", name, k)
+		}
+	}
+	return p.renderEnv(res, keys)
+}
+
+// memoResolver resolves each pointer once, so a key in app.env and in an
+// env file costs one lookup.
+type memoResolver struct {
+	secrets.Resolver
+	seen map[string]string
+}
+
+func (m *memoResolver) Resolve(ptr string) (string, error) {
+	if v, ok := m.seen[ptr]; ok {
+		return v, nil
+	}
+	v, err := m.Resolver.Resolve(ptr)
+	if err == nil {
+		m.seen[ptr] = v
+	}
+	return v, err
+}
+
+func (p *Plan) renderEnv(res secrets.Resolver, keys []string) ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(appEnvHeader)
-	for _, k := range p.AppEnvKeys() {
+	for _, k := range keys {
 		ptr := p.AppEnv[k]
 		v, err := res.Resolve(ptr)
 		if err != nil {

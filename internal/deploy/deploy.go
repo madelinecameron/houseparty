@@ -6,6 +6,8 @@ package deploy
 import (
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -22,6 +24,9 @@ type Plan struct {
 	// command first replaces app.env with their resolved values, read from its
 	// stdin (see RenderAppEnv) so no value is ever part of an argv.
 	AppEnv map[string]string
+	// EnvFiles are written after app.env, in name order, each holding only
+	// its listed keys of AppEnv.
+	EnvFiles map[string][]string
 	// Files are copied into Dir before compose runs, after app.env.
 	Files []File
 	// Login, when set, is the registry the remote command logs in to before
@@ -62,6 +67,9 @@ func Build(svc *registry.Service) (*Plan, error) {
 		if len(svc.Secrets) > 0 {
 			cmd.WriteString(writeAppEnvCommand(d.Path))
 		}
+		for _, name := range slices.Sorted(maps.Keys(d.EnvFiles)) {
+			cmd.WriteString(writeFileCommand(name, 0o600, joinDir(d.Path, name)))
+		}
 		var files []File
 		for _, f := range d.Files {
 			mode, err := f.FileMode()
@@ -76,13 +84,14 @@ func Build(svc *registry.Service) (*Plan, error) {
 		}
 		cmd.WriteString(composeCommand(target, d.Path))
 		return &Plan{
-			Argv:   []string{"sh", "-c", cmd.String()},
-			Dir:    d.Path,
-			Remote: svc,
-			Note:   fmt.Sprintf("docker compose up -d (%s) on %s", note, svc.Host),
-			AppEnv: svc.Secrets,
-			Files:  files,
-			Login:  d.Registry,
+			Argv:     []string{"sh", "-c", cmd.String()},
+			Dir:      d.Path,
+			Remote:   svc,
+			Note:     fmt.Sprintf("docker compose up -d (%s) on %s", note, svc.Host),
+			AppEnv:   svc.Secrets,
+			EnvFiles: d.EnvFiles,
+			Files:    files,
+			Login:    d.Registry,
 		}, nil
 	case "render":
 		id := d.Service

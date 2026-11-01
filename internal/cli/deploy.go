@@ -186,6 +186,10 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 			fmt.Fprintf(ctx.Out, "%s writes %s (0600) via stdin: %s (values redacted)\n",
 				ui.Dim("#"), plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))
 		}
+		for _, name := range plan.EnvFileNames() {
+			fmt.Fprintf(ctx.Out, "%s writes %s (0600) via stdin: %s (values redacted)\n",
+				ui.Dim("#"), plan.EnvFilePath(name), strings.Join(plan.EnvFiles[name], ", "))
+		}
 		for _, f := range plan.Files {
 			size := "unreadable"
 			if fi, err := os.Stat(f.Local); err == nil {
@@ -220,6 +224,9 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 	}
 	if len(plan.AppEnv) > 0 {
 		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("writing %s: %s", plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))))
+	}
+	for _, name := range plan.EnvFileNames() {
+		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("writing %s: %s", plan.EnvFilePath(name), strings.Join(plan.EnvFiles[name], ", "))))
 	}
 	for _, f := range plan.Files {
 		fmt.Fprintf(ctx.Err, "%s\n", ui.Info("writing "+plan.DestPath(f)))

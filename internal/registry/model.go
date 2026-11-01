@@ -210,6 +210,10 @@ type Deploy struct {
 	// runs — typically a docker-compose.override.yml, which compose merges
 	// into the stack's compose file on its own.
 	Files []DeployFile `yaml:"files,omitempty" json:"files,omitempty"`
+	// EnvFiles are more env files a compose deploy writes next to app.env,
+	// each named by its key and holding only the listed keys of the
+	// service's secrets, so a container can get a subset of them.
+	EnvFiles map[string][]string `yaml:"env_files,omitempty" json:"env_files,omitempty"`
 
 	// Checkout is the local git clone a files deploy ships from. It ships the
 	// tip of origin/<source.branch> after a fetch, never the working tree.

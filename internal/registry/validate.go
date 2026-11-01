@@ -218,8 +218,50 @@ func validateDeploy(add func(string, ...any), s *Service, where, manifestDir str
 			add("%s.%v", at, err)
 		}
 	}
+	validateEnvFiles(add, s, where, dests)
 	validateFilesDeploy(add, s, where)
 	validateRollback(add, s, where)
+}
+
+var envFileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// validateEnvFiles checks deploy.env_files: compose only, plain file names
+// that collide with nothing else written into deploy.path, and keys that the
+// service's secrets define.
+func validateEnvFiles(add func(string, ...any), s *Service, where string, dests map[string]bool) {
+	d := s.Deploy
+	if len(d.EnvFiles) == 0 {
+		return
+	}
+	if d.Method != "compose" {
+		add("%s: deploy.env_files applies only to method compose, not %q", where, d.Method)
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.EnvFiles)) {
+		at := fmt.Sprintf("%s: deploy.env_files[%q]", where, name)
+		switch {
+		case !envFileNameRe.MatchString(name):
+			add("%s: must be a plain file name (letters, digits, '.', '_', '-'; no '/')", at)
+		case name == "app.env":
+			add("%s: app.env is written from all of the service's secrets", at)
+		case dests[name]:
+			add("%s: deploy.files also writes this file", at)
+		}
+		keys := d.EnvFiles[name]
+		if len(keys) == 0 {
+			add("%s: list at least one key", at)
+		}
+		seen := map[string]bool{}
+		for _, k := range keys {
+			if _, ok := s.Secrets[k]; !ok {
+				add("%s: key %q is not in the service's secrets", at, k)
+			}
+			if seen[k] {
+				add("%s: key %q is listed twice", at, k)
+			}
+			seen[k] = true
+		}
+	}
 }
 
 // validateRollback checks that a service with deploy.rollback has a health
