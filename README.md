@@ -273,11 +273,18 @@ After a successful deploy, houseparty reads back the commit the service runs
 (the same read as `provenance`, so the service needs a `source` with
 `revision_from`) and stores it in the record. When `poppy` is on `PATH` the
 record is also handed to `poppy deploy-record`, which publishes it to the poppy
-hub. That is how operations sees deploys run from every machine. When
-`HOUSEPARTY_METRICS_URL` is set (a VictoriaMetrics base URL), houseparty also
-posts `houseparty_deploy_total` and `houseparty_deploy_duration_seconds`, one
-sample per deploy labeled by project, env, service and outcome, with a 2s
-timeout. None of these steps can fail a deploy; each only warns.
+hub. That is how operations sees deploys run from every machine. houseparty
+also posts `houseparty_deploy_timestamp_seconds` (when the deploy started) and
+`houseparty_deploy_duration_seconds` to VictoriaMetrics, one sample per deploy
+labeled by project, environment, service and outcome. Set the destination with
+`HOUSEPARTY_METRICS_URL`. Count deployments with
+`count_over_time`, not `rate` or `increase`:
+
+```promql
+sum by (project, env, service) (count_over_time(houseparty_deploy_timestamp_seconds[7d]))
+```
+
+None of these steps can fail a deploy; each only warns.
 
 Finally, `mcp` runs the MCP server for agents — see [Agents (MCP)](#agents-mcp).
 
