@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"example.invalid/legacy/mailbox/client"
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/metrics"
@@ -39,6 +40,9 @@ type Context struct {
 	// PushMetrics sends a recorded deploy to the metrics store. Nil sends
 	// nothing.
 	PushMetrics func(history.Record) error
+	// SendShipped announces a successful prod deploy as SHIPPED mail. Nil
+	// sends nothing.
+	SendShipped func(client.Shipped) error
 
 	reg *registry.Registry // lazily loaded
 }
@@ -176,6 +180,7 @@ func Main(args []string) int {
 		PublishDeploy: func(r history.Record) error {
 			return poppybridge.RecordDeploy(context.Background(), r)
 		},
+		SendShipped: sendShipped,
 	}
 	metricsURL := metrics.URL()
 	ctx.PushMetrics = func(r history.Record) error {

@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"os"
-	"strings"
 	"time"
 
+	"example.invalid/legacy/mailbox/apiclient"
+	"example.invalid/legacy/mailbox/client"
 	"github.com/madelinecameron/houseparty/internal/brief"
 	"github.com/madelinecameron/houseparty/internal/fleet"
 	"github.com/madelinecameron/houseparty/internal/mailclient"
@@ -21,19 +21,21 @@ var cmdBrief = &Command{
 	Short: "Compose the fleet's state into one report and send it as mail",
 	Long: `Collect what the fleet already knows — credentials poppy found where they
 should not be, machines behind the contract, machines that have stopped
-reporting, uncommitted and unpushed work — and send it as a DIGEST addressed to
-a person.
+reporting, uncommitted and unpushed work — and send it as a DIGEST. Mailbox
+routes DIGEST to whoever reads it; --to names a recipient instead.
 
 Everything in it is available today by running three commands and reading three
 tables. The point is that nobody does that on a Tuesday, and the one thing that
 does push notifications says so little that it trained everyone to ignore it.
 
   houseparty brief --dry-run           # print it, send nothing
+  houseparty brief
   houseparty brief --to human:operator
-  houseparty brief --to human:operator --json
+  houseparty brief --json
 
-Sending needs MAILBOX_URL (the /mcp endpoint) and WORKPLACE_PROTOCOLS_AGENT (who is sending).
-Both are read from the environment; --dry-run needs neither.`,
+Sending needs MAILBOX_TOKEN, a Mailbox API key, which also names the sender.
+MAILBOX_URL defaults to https://mailbox.example.invalid. --dry-run needs
+neither.`,
 	Run: runBrief,
 }
 
@@ -44,7 +46,7 @@ func runBrief(ctx *Context, args []string) error {
 	// exposes on Context. Redefining them here would shadow flags the dispatcher
 	// has consumed, so the local set is silently never populated.
 	var (
-		to    = fs.String("to", "human:operator", "recipient address")
+		to    = fs.String("to", "", "recipient address; empty sends by the DIGEST type route")
 		since = fs.Duration("since", 24*time.Hour, "period the report covers")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -95,23 +97,34 @@ func runBrief(ctx *Context, args []string) error {
 		return nil
 	}
 
-	endpoint := strings.TrimSpace(os.Getenv("MAILBOX_URL"))
-	sender := strings.TrimSpace(os.Getenv("WORKPLACE_PROTOCOLS_AGENT"))
-	switch {
-	case endpoint == "":
-		return fmt.Errorf("MAILBOX_URL is unset; set it to mailbox's /mcp endpoint, or use --dry-run")
-	case sender == "":
-		return fmt.Errorf("WORKPLACE_PROTOCOLS_AGENT is unset; mailbox refuses a message that does not say who sent it")
+	mc, err := mailclient.FromEnv()
+	if err != nil {
+		return fmt.Errorf("%w, or use --dry-run", err)
+	}
+	var opts []apiclient.SendOption
+	if *to != "" {
+		opts = append(opts, apiclient.To(*to))
 	}
 
 	cctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	reply, err := mailclient.New(endpoint, sender).Send(cctx, []string{*to}, "DIGEST", digest)
+	id, err := mc.Send(cctx, client.Digest{
+		Subject:  digest.Subject,
+		Period:   digest.Period,
+		NeedsYou: digest.NeedsYou,
+		Handled:  digest.Handled,
+		HeadsUp:  digest.HeadsUp,
+		Links:    digest.Links,
+	}, opts...)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(ctx.Out, "sent to %s: %s\n", *to, reply)
+	if *to == "" {
+		fmt.Fprintf(ctx.Out, "sent DIGEST %s by type route\n", id)
+	} else {
+		fmt.Fprintf(ctx.Out, "sent DIGEST %s to %s\n", id, *to)
+	}
 	return nil
 }
 

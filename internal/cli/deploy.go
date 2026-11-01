@@ -84,7 +84,8 @@ func runDeploy(ctx *Context, args []string) error {
 }
 
 // recordDeploy appends the outcome to the local deploy log, hands it to the
-// fleet and pushes it to the metrics store. Neither failing fails the command: the deploy already happened.
+// fleet, pushes it to the metrics store and, for prod, sends SHIPPED. None of
+// these failing fails the command: the deploy already happened.
 func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start time.Time, deployErr error) {
 	r := history.Record{
 		Time:     start.UTC(),
@@ -127,6 +128,7 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start 
 			fmt.Fprintln(ctx.Err, ui.Warn("could not push deploy metrics: "+err.Error()))
 		}
 	}
+	announceShipped(ctx, svc, r)
 }
 
 // deployedRevision reads back the commit a service now runs. A service that

@@ -286,6 +286,13 @@ sum by (project, env, service) (count_over_time(houseparty_deploy_timestamp_seco
 
 None of these steps can fail a deploy; each only warns.
 
+After a successful prod deploy, houseparty sends one `SHIPPED` mail through
+Mailbox with the service's repo id, `project/env/service` and the deployed
+revision. The notifier handles routing.
+Set `MAILBOX_TOKEN` and `MAILBOX_URL`. A service without a `source.repo` sends
+nothing. Like the steps above, a failed send prints one warning line and never
+fails the deploy.
+
 Finally, `mcp` runs the MCP server for agents — see [Agents (MCP)](#agents-mcp).
 
 Names resolve by exact match, then unambiguous prefix, then subsequence — so
