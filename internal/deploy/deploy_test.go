@@ -98,7 +98,7 @@ func TestComposeDeployValidatesBeforePulling(t *testing.T) {
 	}
 	cmd := strings.Join(p.Argv, " ")
 
-	if !strings.Contains(cmd, "up --dry-run --no-recreate -d app") {
+	if !strings.Contains(cmd, "up --dry-run --no-recreate --no-deps -d app") {
 		t.Errorf("deploy must pre-flight with `up --dry-run`, got: %s", cmd)
 	}
 	// `config --quiet` is not a substitute: a profiled service stays out of the
@@ -109,6 +109,9 @@ func TestComposeDeployValidatesBeforePulling(t *testing.T) {
 	}
 	if !strings.Contains(cmd, "/srv/proj/.env") {
 		t.Errorf("the hint must name the env file to edit, got: %s", cmd)
+	}
+	if strings.Count(cmd, "--no-deps") != 1 {
+		t.Errorf("only the pre-flight skips depends_on; the real up must wait for it, got: %s", cmd)
 	}
 	if i, j := strings.Index(cmd, "--dry-run"), strings.Index(cmd, "compose pull"); i < 0 || j < 0 || i > j {
 		t.Errorf("the check must come before the pull, got: %s", cmd)
@@ -124,7 +127,7 @@ func TestComposeDeployWholeStackStillValidates(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	cmd := strings.Join(p.Argv, " ")
-	if !strings.Contains(cmd, "up --dry-run --no-recreate -d ") && !strings.Contains(cmd, "up --dry-run --no-recreate -d>") {
+	if !strings.Contains(cmd, "up --dry-run --no-recreate --no-deps -d ") && !strings.Contains(cmd, "up --dry-run --no-recreate --no-deps -d>") {
 		t.Errorf("whole-stack deploy must pre-flight too, got: %s", cmd)
 	}
 	if !strings.Contains(cmd, "this stack") {

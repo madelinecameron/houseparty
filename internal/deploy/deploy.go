@@ -147,6 +147,13 @@ func Build(svc *registry.Service) (*Plan, error) {
 // changes a tag. The empty-image check is a project-load error and happens
 // before any container is considered, so it still fires.
 //
+// `--no-deps` keeps the dry run from waiting on depends_on. With
+// `condition: service_completed_successfully` and Compose v5.3.1, the dry run
+// hangs when the one-shot container has never been created, and exits 1 when
+// its last run failed, so one bad run would block every later deploy. With
+// --no-deps both pass, and an empty image still fails, for one service and
+// for the whole stack. The real `up -d` still starts and waits for them.
+//
 // Deliberately generic: it never assumes the stack, only that a compose project
 // which will not load cannot be deployed.
 func composeCommand(target, dir string) string {
@@ -159,7 +166,7 @@ func composeCommand(target, dir string) string {
 		subject = strings.TrimSpace(target)
 	}
 	return fmt.Sprintf(
-		"docker compose up --dry-run --no-recreate -d%s >/dev/null || { "+
+		"docker compose up --dry-run --no-recreate --no-deps -d%s >/dev/null || { "+
 			"echo \"deploy aborted: compose cannot start %s (error above)\" >&2; "+
 			"echo \"a variable it needs is read from %s — check that it is set\" >&2; "+
 			"exit 1; }; "+
