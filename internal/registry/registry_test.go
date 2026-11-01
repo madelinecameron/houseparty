@@ -548,3 +548,36 @@ func TestValidateRollback(t *testing.T) {
 		t.Errorf("script: err = %v", err)
 	}
 }
+
+func TestValidateEnvFiles(t *testing.T) {
+	withEnvFiles := func(files map[string][]string) *Env {
+		e := composeService(&Deploy{Service: "app", EnvFiles: files})
+		e.Services[0].Secrets = map[string]string{"TOKEN": "env://T", "DB": "env://D"}
+		return e
+	}
+	if err := withEnvFiles(map[string][]string{"mcp.env": {"TOKEN"}}).Validate(); err != nil {
+		t.Fatalf("valid env_files rejected: %v", err)
+	}
+	cases := map[string]struct {
+		files map[string][]string
+		want  string
+	}{
+		"unknown key": {map[string][]string{"mcp.env": {"NOPE"}}, `key "NOPE" is not in`},
+		"app.env":     {map[string][]string{"app.env": {"TOKEN"}}, "app.env is written from all"},
+		"path":        {map[string][]string{"sub/mcp.env": {"TOKEN"}}, "plain file name"},
+		"dotdot":      {map[string][]string{"..": {"TOKEN"}}, "plain file name"},
+		"empty":       {map[string][]string{"mcp.env": {}}, "at least one key"},
+		"twice":       {map[string][]string{"mcp.env": {"TOKEN", "TOKEN"}}, "listed twice"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := withEnvFiles(c.files).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+	files := filesEnv(&Deploy{Checkout: "/src", Path: "/x", EnvFiles: map[string][]string{"a.env": {"TOKEN"}}})
+	if err := files.Validate(); err == nil || !strings.Contains(err.Error(), "only to method compose") {
+		t.Errorf("files method: err = %v", err)
+	}
+}

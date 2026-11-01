@@ -142,6 +142,28 @@ verbatim. The compose file has to load `app.env` into the container — the
 Docker Compose 2.24+). A key the compose file also sets under `environment:`
 is shadowed by it, because compose gives `environment:` precedence.
 
+A compose service can also give a container only some of its secrets.
+`deploy.env_files` names more env files, each holding only the keys listed:
+
+```yaml
+    deploy:
+      method: compose
+      path: /srv/records
+      service: mcp
+      env_files:
+        mcp.env: [RECORDS_TEAM_TOKEN]   # not the database URL in app.env
+    secrets:
+      RECORDS_TEAM_TOKEN: vault://secret/acme/prod#team_token
+      DATABASE_URL: vault://secret/acme/prod#database_url
+```
+
+Each file is written next to `app.env` the same way: in `deploy.path`, 0600,
+temp file then rename, values only on stdin, keys only in `--dry-run` and MCP.
+Each pointer resolves once even when several files use it. The compose file
+loads the subset with `env_file: mcp.env` on that service. Validation checks
+that every key is in `secrets:`, that each name is a plain file name, and that
+none is `app.env` or a `deploy.files` destination.
+
 #### Private registries and extra files
 
 A compose deploy can also log in to a private registry and ship files that

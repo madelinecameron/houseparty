@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -176,9 +175,6 @@ func TestDeployDryRunListsFilesAndLoginWithoutResolving(t *testing.T) {
 // script the box would run is run here against a fake docker. Everything has
 // to land where it should, and the password only on docker login's stdin.
 func TestDeployDeliversFilesAndLoginOverOneSession(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("the remote script reads frames with head -c, which on macOS consumes the whole pipe; deploy boxes run GNU head")
-	}
 	rec := fakeSSH(t)
 	t.Setenv("HP_TEST_STRIPE", "canary-stripe")
 	t.Setenv("HP_TEST_GHCR", "canary-ghcr-token")
