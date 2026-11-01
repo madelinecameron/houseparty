@@ -14,7 +14,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -365,4 +367,52 @@ func RecordDeploy(ctx context.Context, record any) error {
 		return fmt.Errorf("poppy deploy-record: %w", err)
 	}
 	return nil
+}
+
+// MachineName is what poppy calls this machine: the `machine` field of its
+// config, so a deploy record names the machine the same way the fleet does.
+// Without a poppy config it falls back to the hostname, trimmed the way poppy
+// trims it when it has no config either.
+func MachineName() string {
+	if name := configuredMachine(); name != "" {
+		return name
+	}
+	h, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	for _, suffix := range []string{".local", ".lan", ".home"} {
+		h = strings.TrimSuffix(h, suffix)
+	}
+	return h
+}
+
+func configuredMachine() string {
+	data, err := os.ReadFile(configPath())
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Machine string `json:"machine"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Machine)
+}
+
+// configPath mirrors where poppy reads its config.
+func configPath() string {
+	if p := os.Getenv("POPPY_CONFIG"); p != "" {
+		return p
+	}
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, "poppy", "config.json")
 }

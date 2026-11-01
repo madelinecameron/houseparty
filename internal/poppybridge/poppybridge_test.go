@@ -2,6 +2,9 @@ package poppybridge
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -140,5 +143,43 @@ func TestInstalledParsesDaemonsAndName(t *testing.T) {
 	}
 	if lap.Reported {
 		t.Error("laptop reported no daemons; Reported must be false")
+	}
+}
+
+func TestMachineNameReadsPoppyConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"machine":"laptop","roots":["~/code"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POPPY_CONFIG", path)
+	if got := MachineName(); got != "laptop" {
+		t.Errorf("MachineName() = %q, want laptop", got)
+	}
+}
+
+func TestMachineNameFindsConfigUnderXDG(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "poppy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "poppy", "config.json"), []byte(`{"machine":"example-workstation"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POPPY_CONFIG", "")
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if got := MachineName(); got != "example-workstation" {
+		t.Errorf("MachineName() = %q, want example-workstation", got)
+	}
+}
+
+func TestMachineNameFallsBackToHostname(t *testing.T) {
+	t.Setenv("POPPY_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+	h, err := os.Hostname()
+	if err != nil {
+		t.Skip(err)
+	}
+	want := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(h, ".local"), ".lan"), ".home")
+	if got := MachineName(); got != want {
+		t.Errorf("MachineName() = %q, want %q", got, want)
 	}
 }
