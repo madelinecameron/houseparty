@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +13,9 @@ import (
 	"time"
 
 	"github.com/madelinecameron/houseparty/internal/config"
+	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/metrics"
+	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
 	"github.com/madelinecameron/houseparty/internal/ui"
@@ -29,6 +33,12 @@ type Context struct {
 	JSON     bool
 	Resolver secrets.Resolver
 	Now      func() time.Time
+	// PublishDeploy hands a recorded deploy to the fleet. Nil publishes
+	// nothing.
+	PublishDeploy func(history.Record) error
+	// PushMetrics sends a recorded deploy to the metrics store. Nil sends
+	// nothing.
+	PushMetrics func(history.Record) error
 
 	reg *registry.Registry // lazily loaded
 }
@@ -163,6 +173,14 @@ func Main(args []string) int {
 		DryRun:   *dryRun,
 		JSON:     *asJSON,
 		Resolver: secrets.Default(),
+		PublishDeploy: func(r history.Record) error {
+			return poppybridge.RecordDeploy(context.Background(), r)
+		},
+	}
+	if url := os.Getenv(metrics.URLEnv); url != "" {
+		ctx.PushMetrics = func(r history.Record) error {
+			return metrics.Push(context.Background(), nil, url, r)
+		}
 	}
 
 	if err := cmd.Run(ctx, subArgs); err != nil {

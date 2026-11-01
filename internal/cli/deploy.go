@@ -12,6 +12,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/deploy"
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
@@ -81,8 +82,8 @@ func runDeploy(ctx *Context, args []string) error {
 	return nil
 }
 
-// recordDeploy appends the outcome to the local deploy log. A log that cannot
-// be written is a warning: the deploy already happened.
+// recordDeploy appends the outcome to the local deploy log, hands it to the
+// fleet and pushes it to the metrics store. Neither failing fails the command: the deploy already happened.
 func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start time.Time, deployErr error) {
 	r := history.Record{
 		Time:     start.UTC(),
@@ -102,9 +103,41 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start 
 	if h, err := os.Hostname(); err == nil {
 		r.Machine = h
 	}
+	if svc.Source != nil {
+		r.Repo = svc.Source.Repo
+		r.Branch = provenance.Branch(svc.Source)
+	}
+	if deployErr == nil {
+		rev, err := ctx.deployedRevision(svc)
+		if err != nil {
+			fmt.Fprintln(ctx.Err, ui.Warn("could not read the deployed revision: "+err.Error()))
+		}
+		r.Revision = rev
+	}
+	r.ID = history.NewID(r)
 	if err := history.Append(history.Path(config.ConfigDir()), r); err != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn("could not record deploy in history: "+err.Error()))
 	}
+	if ctx.PublishDeploy != nil {
+		if err := ctx.PublishDeploy(r); err != nil {
+			fmt.Fprintln(ctx.Err, ui.Warn("could not hand the deploy to poppy: "+err.Error()))
+		}
+	}
+	if ctx.PushMetrics != nil {
+		if err := ctx.PushMetrics(r); err != nil {
+			fmt.Fprintln(ctx.Err, ui.Warn("could not push deploy metrics: "+err.Error()))
+		}
+	}
+}
+
+// deployedRevision reads back the commit a service now runs. A service that
+// declares no way to read one returns an empty revision and no error.
+func (ctx *Context) deployedRevision(svc *registry.Service) (string, error) {
+	read, err := provenance.PlanRead(svc)
+	if err != nil || read == nil {
+		return "", err
+	}
+	return ctx.readDeployed(svc, read)
 }
 
 // deployOne runs a plan. stdin, when the plan reads one, carries app.env, the

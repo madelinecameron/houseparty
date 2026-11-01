@@ -4,6 +4,8 @@ package history
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 
 // Record is one deploy of one service.
 type Record struct {
+	ID       string        `json:"id"`
 	Time     time.Time     `json:"time"`
 	Project  string        `json:"project"`
 	Env      string        `json:"env"`
@@ -26,6 +29,21 @@ type Record struct {
 	User     string        `json:"user,omitempty"`
 	Machine  string        `json:"machine,omitempty"`
 	Version  string        `json:"houseparty_version,omitempty"`
+
+	// Repo and Branch are the service's declared source. Revision is the
+	// commit read back from the service after a successful deploy; it is empty
+	// when the service declares no way to read one or the read failed.
+	Repo     string `json:"repo,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Revision string `json:"revision,omitempty"`
+}
+
+// NewID derives a record's id from when, where and what was deployed, so the
+// same deploy always gets the same id wherever it is copied to.
+func NewID(r Record) string {
+	sum := sha256.Sum256([]byte(r.Time.UTC().Format(time.RFC3339Nano) + "|" + r.Machine + "|" +
+		r.Project + "/" + r.Env + "/" + r.Service))
+	return hex.EncodeToString(sum[:8])
 }
 
 // Path is the log file inside a houseparty config dir.

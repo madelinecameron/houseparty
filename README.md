@@ -250,7 +250,8 @@ another project's resources are never mistaken for untracked or orphaned.
 |---|---|
 | `join <p> <e> [svc]` | connect: ssh / render ssh / psql / redis-cli (`--dry-run`) |
 | `run <p> <e> <svc> -- <cmd>` | run a one-off command on a box (`join`, non-interactive) |
-| `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) |
+| `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) and record it |
+| `history [p] [e] [svc]` | deploys recorded on this machine, newest first (`--since`, `--failed`, `-n`, `--json`) |
 | `register …` | add/update a service (flag-driven, agent-friendly) |
 | `import [provider] [--apply]` | adopt live provider resources into the registry as manifests; dry-run by default |
 | `init <p> <e>` | scaffold + optionally provision the idealized stack |
@@ -266,6 +267,17 @@ namespaced accordingly. See [the development contract](#the-development-contract
 | `dev list` / `dev check` / `dev contract` | what has a working copy, does it conform, what the verbs mean |
 | `dev init [dir]` | scaffold the contract and the stack hint into a repository (`--dry-run`, `--register`) |
 | `dev auth <action>` | the login cache for local dev apps: `get`, `add`, `worked`, `list`, `forget` |
+
+Each deploy that reaches a box is appended to `~/.houseparty/deploys.jsonl`.
+After a successful deploy, houseparty reads back the commit the service runs
+(the same read as `provenance`, so the service needs a `source` with
+`revision_from`) and stores it in the record. When `poppy` is on `PATH` the
+record is also handed to `poppy deploy-record`, which publishes it to the poppy
+hub. That is how operations sees deploys run from every machine. When
+`HOUSEPARTY_METRICS_URL` is set (a VictoriaMetrics base URL), houseparty also
+posts `houseparty_deploy_total` and `houseparty_deploy_duration_seconds`, one
+sample per deploy labeled by project, env, service and outcome, with a 2s
+timeout. None of these steps can fail a deploy; each only warns.
 
 Finally, `mcp` runs the MCP server for agents — see [Agents (MCP)](#agents-mcp).
 

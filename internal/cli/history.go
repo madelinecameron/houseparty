@@ -8,6 +8,7 @@ import (
 
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
@@ -92,17 +93,24 @@ func runHistory(ctx *Context, args []string) error {
 		return nil
 	}
 
-	t := ui.NewTable("WHEN", "PROJECT", "ENV", "SERVICE", "METHOD", "RESULT", "TOOK", "BY")
+	t := ui.NewTable("WHEN", "PROJECT", "ENV", "SERVICE", "METHOD", "RESULT", "REVISION", "TOOK", "BY")
 	for _, r := range picked {
 		result := ui.Green("ok")
 		if !r.OK {
 			result = ui.Red("failed")
 		}
 		t.Row(r.Time.Local().Format("2006-01-02 15:04"), r.Project, r.Env, r.Service,
-			r.Method, result, r.Duration.Round(time.Second).String(), by(r))
+			r.Method, result, revision(r), r.Duration.Round(time.Second).String(), by(r))
 	}
 	t.Render(ctx.Out)
 	return nil
+}
+
+func revision(r history.Record) string {
+	if r.Revision == "" {
+		return ui.Dim("-")
+	}
+	return provenance.Short(r.Revision)
 }
 
 func by(r history.Record) string {

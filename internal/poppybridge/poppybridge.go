@@ -10,11 +10,13 @@
 package poppybridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -335,4 +337,32 @@ func unpushedBranches(r repo) int {
 		}
 	}
 	return n
+}
+
+// recordTimeout bounds handing one deploy to poppy. poppy only writes a local
+// file; its agent publishes it later.
+const recordTimeout = 10 * time.Second
+
+// RecordDeploy passes a deploy record to `poppy deploy-record` on stdin, which
+// keeps it for poppy's agent to publish to the hub. Without poppy on PATH it
+// does nothing.
+func RecordDeploy(ctx context.Context, record any) error {
+	if !Available() {
+		return nil
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "poppy", "deploy-record")
+	cmd.Stdin = bytes.NewReader(data)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("poppy deploy-record: %w: %s", err, msg)
+		}
+		return fmt.Errorf("poppy deploy-record: %w", err)
+	}
+	return nil
 }

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,5 +189,79 @@ func TestParseSince(t *testing.T) {
 	}
 	if _, err := parseSince("last week", at); err == nil {
 		t.Error("want an error for an unparseable --since")
+	}
+}
+
+const sourcedManifest = `project: proj
+env: prod
+services:
+  - name: web
+    role: app
+    connect: ssh
+    host: box
+    source:
+      repo: https://github.com/example/proj
+      revision_from: file
+      revision_path: /srv/proj/REVISION
+    deploy:
+      method: compose
+      path: /srv/proj
+      service: app
+`
+
+func TestDeployRecordsRevisionAndHandsItToPoppy(t *testing.T) {
+	home := isolatedHome(t)
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *REVISION*) echo 0123456789abcdef0123456789abcdef01234567;; *) cat >/dev/null;; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "prod.yaml"), []byte(sourcedManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	var published []history.Record
+	ctx := &Context{Cfg: &config.Config{RegistryPath: root}, Out: &out, Err: &out, Resolver: secrets.Default(),
+		PublishDeploy: func(r history.Record) error { published = append(published, r); return nil }}
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+
+	got, _, err := history.Read(history.Path(home))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("want one record, got %+v (%v)", got, err)
+	}
+	r := got[0]
+	if r.Revision != "0123456789abcdef0123456789abcdef01234567" || r.Repo != "https://github.com/example/proj" || r.Branch != "main" || r.ID == "" {
+		t.Errorf("record = %+v\n%s", r, out.String())
+	}
+	if len(published) != 1 || published[0].ID != r.ID || published[0].Revision != r.Revision {
+		t.Errorf("published = %+v, want the logged record", published)
+	}
+}
+
+func TestDeployStillRecordsWhenPoppyAndMetricsRefuse(t *testing.T) {
+	home := isolatedHome(t)
+	fakeSSH(t)
+	t.Setenv("HP_TEST_STRIPE", "s")
+	t.Setenv("HP_TEST_DB", "d")
+	ctx, out := deployCtx(t, secrets.Default())
+	ctx.PublishDeploy = func(history.Record) error { return errors.New("hub unreachable") }
+	pushed := 0
+	ctx.PushMetrics = func(history.Record) error { pushed++; return errors.New("store down") }
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("a poppy failure failed the deploy: %v", err)
+	}
+	if got, _, _ := history.Read(history.Path(home)); len(got) != 1 {
+		t.Errorf("records = %d, want 1", len(got))
+	}
+	if !strings.Contains(out.String(), "hub unreachable") || !strings.Contains(out.String(), "store down") {
+		t.Errorf("the poppy and metrics failures were not reported: %s", out)
+	}
+	if pushed != 1 {
+		t.Errorf("metrics pushed %d times, want 1", pushed)
 	}
 }
