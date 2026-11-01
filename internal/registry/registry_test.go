@@ -489,6 +489,9 @@ func TestValidateFilesDeploy(t *testing.T) {
 	}{
 		"no checkout":   {Deploy{Path: "/x"}, "deploy.checkout: required"},
 		"relative path": {Deploy{Checkout: "/src", Path: "x"}, "absolute path"},
+		"prune escapes": {Deploy{Checkout: "/src", Path: "/x", Prune: []string{"../etc"}}, "deploy.prune[0]"},
+		"prune dot":     {Deploy{Checkout: "/src", Path: "/x", Prune: []string{"src", "."}}, "deploy.prune[1]"},
+		"prune abs":     {Deploy{Checkout: "/src", Path: "/x", Prune: []string{"/etc"}}, "deploy.prune[0]"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -501,9 +504,11 @@ func TestValidateFilesDeploy(t *testing.T) {
 }
 
 func TestFilesFieldsAreFilesOnly(t *testing.T) {
-	e := composeService(&Deploy{RunAs: "bot"})
-	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "only to method files") {
-		t.Fatalf("err = %v", err)
+	for _, d := range []Deploy{{RunAs: "bot"}, {Prune: []string{"src"}}} {
+		e := composeService(&d)
+		if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "only to method files") {
+			t.Fatalf("%+v: err = %v", d, err)
+		}
 	}
 }
 

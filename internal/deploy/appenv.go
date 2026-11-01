@@ -31,7 +31,12 @@ func (p *Plan) AppEnvKeys() []string {
 }
 
 // AppEnvPath is where the plan writes app.env on the box.
-func (p *Plan) AppEnvPath() string { return appEnvPath(p.Dir) }
+func (p *Plan) AppEnvPath() string {
+	if p.Archive != nil {
+		return appEnvPath(p.Archive.Dest)
+	}
+	return appEnvPath(p.Dir)
+}
 
 // RenderAppEnv resolves every pointer in the plan and returns the app.env
 // contents to send on the remote command's stdin. It resolves all of them

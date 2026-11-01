@@ -227,10 +227,16 @@ func validateDeploy(add func(string, ...any), s *Service, where, manifestDir str
 func validateFilesDeploy(add func(string, ...any), s *Service, where string) {
 	d := s.Deploy
 	if d.Method != "files" {
-		if d.Checkout != "" || len(d.Paths) > 0 || d.RunAs != "" || d.After != "" {
-			add("%s: deploy.checkout, paths, run_as and after apply only to method files, not %q", where, d.Method)
+		if d.Checkout != "" || len(d.Paths) > 0 || d.RunAs != "" || d.After != "" || len(d.Prune) > 0 {
+			add("%s: deploy.checkout, paths, run_as, after and prune apply only to method files, not %q", where, d.Method)
 		}
 		return
+	}
+	for i, p := range d.Prune {
+		clean := path.Clean(p)
+		if p == "" || path.IsAbs(p) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || slices.Contains(strings.Split(p, "/"), "..") {
+			add("%s: deploy.prune[%d] %q: must be a path inside deploy.path (relative, no '..', not '.')", where, i, p)
+		}
 	}
 	if d.Checkout == "" {
 		add("%s: deploy.checkout: required for method files (the local git clone to ship from)", where)

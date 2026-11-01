@@ -165,3 +165,118 @@ func TestFilesDeployRejectsAShortTar(t *testing.T) {
 		t.Fatalf("nothing should be written: %v", err)
 	}
 }
+
+func TestFilesPlanWithSecretsAndPrune(t *testing.T) {
+	svc := filesService("/home/bot/scripts", "bot", "true")
+	svc.Secrets = map[string]string{"TOKEN": "env://TOKEN"}
+	svc.Deploy.Prune = []string{"lib", "old dir"}
+	p, err := Build(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.AppEnvPath(); got != "/home/bot/scripts/app.env" {
+		t.Errorf("AppEnvPath = %q", got)
+	}
+	if got := p.AppEnvKeys(); len(got) != 1 || got[0] != "TOKEN" {
+		t.Errorf("AppEnvKeys = %v", got)
+	}
+	cmd := p.Argv[2]
+	for _, want := range []string{"dd bs=1", `'\''lib'\'' '\''old dir'\''`, "mv -f"} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("command lacks %q:\n%s", want, cmd)
+		}
+	}
+	if strings.Contains(cmd, "env://TOKEN") {
+		t.Error("the command must not carry pointers or values")
+	}
+}
+
+// app.env goes first and the tar last, because uutils and BSD head read past
+// the frame they are asked for. On macOS (BSD head) a frame after the tar
+// would be eaten, so running this there is part of the check.
+func TestFilesDeployWritesAppEnvAndPrunesEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	repo, clone, dest := filepath.Join(root, "repo"), filepath.Join(root, "clone"), filepath.Join(root, "dest")
+	git(t, root, "init", "-q", "-b", "trunk", repo)
+	write(t, filepath.Join(repo, "job.py"), "v1\n")
+	write(t, filepath.Join(repo, "lib", "util.py"), "util\n")
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-q", "-m", "one")
+	git(t, root, "clone", "-q", "-b", "trunk", repo, clone)
+
+	write(t, filepath.Join(dest, "lib", "removed.py"), "stale\n")
+	write(t, filepath.Join(dest, "keep", "state.db"), "data\n")
+	write(t, filepath.Join(dest, "app.env"), "OLD=1\n")
+
+	svc := filesService(dest, "", `. ./app.env && printf '%s' "$TOKEN" > after.txt`)
+	svc.Deploy.Checkout = clone
+	svc.Deploy.Prune = []string{"lib"}
+	svc.Secrets = map[string]string{"TOKEN": "env://TOKEN"}
+	p, err := Build(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Archive.Fetch(runGitForTest); err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := p.RenderStdin(fakeResolver{"env://TOKEN": `a "quoted" $value`}, os.ReadFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(p.Argv[0], p.Argv[1:]...)
+	c.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+	c.Stdin = bytes.NewReader(stdin)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("remote script: %v\n%s", err, out)
+	}
+
+	if _, err := os.Stat(filepath.Join(dest, "lib", "removed.py")); !os.IsNotExist(err) {
+		t.Errorf("lib/ is pruned, so removed.py must be gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "lib", "util.py")); err != nil {
+		t.Errorf("lib/util.py must ship after the prune: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "keep", "state.db")); err != nil {
+		t.Errorf("paths outside prune are kept: %v", err)
+	}
+	fi, err := os.Stat(filepath.Join(dest, "app.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("app.env mode = %o, want 0600", fi.Mode().Perm())
+	}
+	if env, _ := os.ReadFile(filepath.Join(dest, "app.env")); strings.Contains(string(env), "OLD=1") {
+		t.Errorf("app.env must be replaced whole:\n%s", env)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "after.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `a "quoted" $value` {
+		t.Errorf("after saw TOKEN = %q", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dest, ".app.env.*")); len(left) > 0 {
+		t.Errorf("temp files left behind: %v", left)
+	}
+}
+
+func TestFilesDeployShortAppEnvChangesNothing(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "dest")
+	svc := filesService(dest, "", "")
+	svc.Secrets = map[string]string{"TOKEN": "env://TOKEN"}
+	p, _ := Build(svc)
+	c := exec.Command(p.Argv[0], p.Argv[1:]...)
+	c.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+	c.Stdin = bytes.NewReader([]byte("50\nTOKEN="))
+	out, err := c.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "could not receive app.env") {
+		t.Fatalf("want an abort, got err=%v\n%s", err, out)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("nothing should be written: %v", err)
+	}
+}

@@ -220,8 +220,11 @@ type Deploy struct {
 	// sudo -n. Empty means the ssh user.
 	RunAs string `yaml:"run_as,omitempty" json:"run_as,omitempty"`
 	// After is a shell command a files deploy runs in Path, in a login shell,
-	// once the files and REVISION are in place.
+	// once the files, REVISION and app.env are in place.
 	After string `yaml:"after,omitempty" json:"after,omitempty"`
+	// Prune lists paths inside Path that a files deploy deletes before it
+	// unpacks, so files removed from the repository do not linger there.
+	Prune []string `yaml:"prune,omitempty" json:"prune,omitempty"`
 }
 
 // RegistryLogin names a container registry and the account to log in as.

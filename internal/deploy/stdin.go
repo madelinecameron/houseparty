@@ -55,17 +55,14 @@ func (p *Plan) HasStdin() bool {
 }
 
 // RenderStdin builds everything the remote command reads, in the order it
-// reads it: a files deploy's tar (already fetched), app.env, each
+// reads it: app.env, a files deploy's tar (already fetched), each
 // deploy file, the registry password. Every secret is resolved and every file
 // read before it returns, so a failure stops the deploy before the box is
 // touched. Errors never carry a value.
 func (p *Plan) RenderStdin(res secrets.Resolver, readFile func(string) ([]byte, error)) ([]byte, error) {
 	var out []byte
-	if a := p.Archive; a != nil {
-		if a.Rev == "" {
-			return nil, fmt.Errorf("the archive from %s was not fetched", a.Checkout)
-		}
-		out = append(out, frame(a.Tar)...)
+	if a := p.Archive; a != nil && a.Rev == "" {
+		return nil, fmt.Errorf("the archive from %s was not fetched", a.Checkout)
 	}
 	if len(p.AppEnv) > 0 {
 		env, err := p.RenderAppEnv(res)
@@ -73,6 +70,9 @@ func (p *Plan) RenderStdin(res secrets.Resolver, readFile func(string) ([]byte, 
 			return nil, err
 		}
 		out = append(out, frame(env)...)
+	}
+	if a := p.Archive; a != nil {
+		out = append(out, frame(a.Tar)...)
 	}
 	for _, f := range p.Files {
 		b, err := readFile(f.Local)
