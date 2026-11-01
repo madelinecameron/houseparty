@@ -40,6 +40,11 @@ func TestDeployRecordsSuccessInHistory(t *testing.T) {
 	fakeSSH(t)
 	t.Setenv("HP_TEST_STRIPE", "s")
 	t.Setenv("HP_TEST_DB", "d")
+	poppyConfig := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(poppyConfig, []byte(`{"machine":"laptop"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POPPY_CONFIG", poppyConfig)
 	ctx, out := deployCtx(t, secrets.Default())
 	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -49,7 +54,7 @@ func TestDeployRecordsSuccessInHistory(t *testing.T) {
 		t.Fatalf("want one record, got %+v (%v)", got, err)
 	}
 	r := got[0]
-	if r.Project != "proj" || r.Env != "prod" || r.Service != "web" || r.Method != "compose" || r.Host != "box" || !r.OK {
+	if r.Project != "proj" || r.Env != "prod" || r.Service != "web" || r.Method != "compose" || r.Host != "box" || !r.OK || r.Machine != "laptop" {
 		t.Errorf("record = %+v", r)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/deploy"
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/ui"
@@ -100,9 +101,7 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start 
 	if deployErr != nil {
 		r.Error = deployErr.Error()
 	}
-	if h, err := os.Hostname(); err == nil {
-		r.Machine = h
-	}
+	r.Machine = poppybridge.MachineName()
 	if svc.Source != nil {
 		r.Repo = svc.Source.Repo
 		r.Branch = provenance.Branch(svc.Source)
