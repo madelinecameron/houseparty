@@ -64,6 +64,8 @@ func ParsePrevious(svc *registry.Service, out string) (string, error) {
 // normal files deploy, shipping the previous commit instead of origin's tip,
 // with the same secrets, prune and after. For compose it tags the previous
 // image as the service's image and recreates the container without pulling.
+// Other services sharing that image ref keep their containers, but the tag
+// now names the old image on that box, so the command warns when it is shared.
 func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 	previous, err := ParsePrevious(svc, previous)
 	if err != nil {
@@ -87,7 +89,10 @@ func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 		cmd := fmt.Sprintf(
 			`ref=$(docker compose config --images %s | head -n 1) && [ -n "$ref" ] && `+
 				`docker tag %s "$ref" && docker compose up -d --pull never %s || `+
-				`{ echo %s >&2; exit 1; }`,
+				`{ echo %s >&2; exit 1; }; `+
+				`[ "$(docker compose config --images | grep -cxF "$ref")" -le 1 ] || `+
+				`echo "warning: other services in this project also use $ref. Their containers keep running, `+
+				`but until the next pull, starting them without a pull uses the rolled back image." >&2`,
 			svcQ, shellquote.Quote(previous), svcQ,
 			shellquote.Quote("rollback failed: could not start "+d.Service+" on image "+previous))
 		return &Plan{

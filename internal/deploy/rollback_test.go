@@ -69,6 +69,9 @@ func TestComposeRollbackTagsThePreviousImage(t *testing.T) {
 			t.Errorf("command lacks %q:\n%s", want, cmd)
 		}
 	}
+	if !strings.Contains(cmd, `grep -cxF "$ref"`) || !strings.Contains(cmd, "warning: other services") {
+		t.Errorf("command must warn when the image ref is shared:\n%s", cmd)
+	}
 	if p.Dir != "/srv/p" || p.Remote == nil || p.HasStdin() {
 		t.Errorf("plan = %+v", p)
 	}
