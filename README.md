@@ -187,6 +187,47 @@ password pointer, that each `src` exists, and that each `dest` stays inside
 `deploy.path` (relative, no `..`, not `app.env`). A YAML file in the registry
 that a `src` points at is not parsed as a manifest.
 
+#### Files deploys
+
+`method: files` ships committed files from a git repository to a directory on a
+box, for services that are a set of scripts rather than a container:
+
+```yaml
+  - name: report-scripts
+    connect: ssh
+    host: 192.0.2.10
+    user: operator
+    ssh_jump: root@192.0.2.11          # ssh -J; connect: ssh only
+    source:
+      repo: https://github.com/example-org/report-scripts
+      branch: main
+      revision_from: file
+    deploy:
+      method: files
+      checkout: ~/code/reports/scripts   # local clone
+      path: /home/reports/.reports/scripts                              # on the box
+      paths: [":(glob)*.py", collectors, lib, cron, deploy]      # git pathspecs; empty ships the tree
+      run_as: reports                                                  # sudo -n -u; empty = the ssh user
+      after: python3 deploy/cron_sync.py --apply                      # runs in path, login shell
+```
+
+On your machine houseparty runs `git fetch origin <branch>` in `checkout` and
+archives the tip of `origin/<branch>` with `git archive`, adding the commit as
+`REVISION`. The working tree is never read, so the checkout can be on any
+branch with uncommitted work. The tar goes over the ssh session's stdin to a
+temp file, is size-checked, and is unpacked into `path` as `run_as`. Then
+`after` runs in `path` as `run_as`. If the fetch or archive fails, the box is
+not touched. If `after` fails, the files are already in place and the deploy
+reports the failure.
+
+Files removed from the repository are not removed from the box. A plain `*` in
+a git pathspec also matches `/`, so `*.py` ships every `.py` file in the tree;
+use `:(glob)*.py` for the top level only. Making the archive needs git 2.40 or
+later on the deploying machine.
+
+With `source.revision_from: file`, provenance reads `<path>/REVISION`, through
+`sudo -n -u <run_as>` when `run_as` is set.
+
 ### Preview lifecycle
 
 Disposable environments declare their expiry and exact cleanup command in the

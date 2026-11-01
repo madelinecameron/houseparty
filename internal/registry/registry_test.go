@@ -470,3 +470,47 @@ func TestLoadStillReportsUnreferencedBrokenYAML(t *testing.T) {
 		t.Fatalf("err = %v, want the stray file reported", err)
 	}
 }
+
+func filesEnv(d *Deploy) *Env {
+	d.Method = "files"
+	return &Env{Project: "p", Env: "prod", Services: []*Service{{
+		Name: "scripts", Role: RoleCron, Connect: ConnectSSH, Host: "vm", SSHJump: "root@bastion", Deploy: d,
+	}}}
+}
+
+func TestValidateFilesDeploy(t *testing.T) {
+	ok := filesEnv(&Deploy{Checkout: "/src/scripts", Path: "/home/bot/scripts", RunAs: "bot", After: "true"})
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid files deploy rejected: %v", err)
+	}
+	cases := map[string]struct {
+		deploy Deploy
+		want   string
+	}{
+		"no checkout":   {Deploy{Path: "/x"}, "deploy.checkout: required"},
+		"relative path": {Deploy{Checkout: "/src", Path: "x"}, "absolute path"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := c.deploy
+			if err := filesEnv(&d).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestFilesFieldsAreFilesOnly(t *testing.T) {
+	e := composeService(&Deploy{RunAs: "bot"})
+	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "only to method files") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSSHJumpIsSSHOnly(t *testing.T) {
+	e := filesEnv(&Deploy{Checkout: "/src", Path: "/x"})
+	e.Services[0].Connect = ConnectTailscaleSSH
+	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "ssh_jump applies only") {
+		t.Fatalf("err = %v", err)
+	}
+}

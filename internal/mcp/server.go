@@ -562,6 +562,9 @@ func (s *Server) toolDeployPlan(raw json.RawMessage) (string, error) {
 			}
 			plan["files"] = files
 		}
+		if a := p.Archive; a != nil {
+			plan["archive"] = map[string]any{"checkout": a.Checkout, "ref": a.Ref(), "paths": a.Paths}
+		}
 		if l := p.Login; l != nil {
 			plan["registry_login"] = map[string]any{"host": l.Host, "username": l.Username}
 		}

@@ -187,3 +187,23 @@ func TestPlanRead_RenderAPIFallsBackToDeployService(t *testing.T) {
 		t.Errorf("RenderID = %q, want srv-xyz", read.RenderID)
 	}
 }
+
+// A files deploy that unpacks as another user can leave REVISION where the ssh
+// user cannot read it, so the read goes through the same sudo.
+func TestPlanRead_FileReadsAsRunAs(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "scripts",
+		Connect: registry.ConnectSSH,
+		Host:    "vm",
+		Deploy:  &registry.Deploy{Method: "files", Path: "/home/bot/scripts", RunAs: "bot"},
+		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromFile},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sudo", "-n", "-u", "bot", "cat", "/home/bot/scripts/REVISION"}
+	if !reflect.DeepEqual(read.RemoteCmd, want) {
+		t.Errorf("RemoteCmd = %v, want %v", read.RemoteCmd, want)
+	}
+}

@@ -116,6 +116,9 @@ func (e *Env) Validate() error {
 				add("%s: %q is not a resolvable secret pointer — use one of: %s", where, redact(ptr), knownSchemes)
 			}
 		}
+		if s.SSHJump != "" && s.Connect != ConnectSSH {
+			add("%s: ssh_jump applies only to connect ssh, not %q", where, s.Connect)
+		}
 		validateSource(add, s, where)
 		validateDeploy(add, s, where, filepath.Dir(e.SourceFile))
 	}
@@ -214,6 +217,29 @@ func validateDeploy(add func(string, ...any), s *Service, where, manifestDir str
 		if _, err := f.FileMode(); err != nil {
 			add("%s.%v", at, err)
 		}
+	}
+	validateFilesDeploy(add, s, where)
+}
+
+// validateFilesDeploy checks method files: a checkout to ship from, an
+// absolute destination, a host to reach, and no files-only fields elsewhere.
+// The checkout is not looked up here; it exists only on the deploying machine.
+func validateFilesDeploy(add func(string, ...any), s *Service, where string) {
+	d := s.Deploy
+	if d.Method != "files" {
+		if d.Checkout != "" || len(d.Paths) > 0 || d.RunAs != "" || d.After != "" {
+			add("%s: deploy.checkout, paths, run_as and after apply only to method files, not %q", where, d.Method)
+		}
+		return
+	}
+	if d.Checkout == "" {
+		add("%s: deploy.checkout: required for method files (the local git clone to ship from)", where)
+	}
+	if !path.IsAbs(d.Path) {
+		add("%s: deploy.path %q: method files needs an absolute path on the box", where, d.Path)
+	}
+	if s.Host == "" || (s.Connect != ConnectSSH && s.Connect != ConnectTailscaleSSH) {
+		add("%s: method files needs a host reached by ssh or tailscale-ssh", where)
 	}
 }
 

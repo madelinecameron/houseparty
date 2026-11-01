@@ -193,3 +193,11 @@ func TestStringDoesNotDoubleQuoteTheRemoteWord(t *testing.T) {
 		t.Errorf("String() = %s\nwant        %s", got, want)
 	}
 }
+
+func TestSSHThroughAJump(t *testing.T) {
+	svc := &registry.Service{Name: "vm", Role: registry.RoleApp, Connect: registry.ConnectSSH, Host: "192.0.2.98", User: "operator", SSHJump: "root@bastion"}
+	p, _ := Build(svc, Options{})
+	if got := argvString(p); got != "ssh -J root@bastion operator@192.0.2.98" {
+		t.Fatalf("argv = %q", got)
+	}
+}

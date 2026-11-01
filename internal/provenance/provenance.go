@@ -92,9 +92,13 @@ func PlanRead(svc *registry.Service) (*Read, error) {
 			}
 			path = strings.TrimRight(dir, "/") + "/REVISION"
 		}
+		cmd := []string{"cat", path}
+		if svc.Deploy != nil && svc.Deploy.RunAs != "" {
+			cmd = append([]string{"sudo", "-n", "-u", svc.Deploy.RunAs}, cmd...)
+		}
 		return &Read{
 			Method:    src.RevisionFrom,
-			RemoteCmd: []string{"cat", path},
+			RemoteCmd: cmd,
 			Note:      fmt.Sprintf("cat %s on %s", path, svc.Host),
 		}, nil
 

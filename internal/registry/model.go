@@ -142,6 +142,9 @@ type Service struct {
 	// SSHPort selects a non-default port for ssh and tailscale-ssh.
 	SSHPort int    `yaml:"ssh_port,omitempty" json:"ssh_port,omitempty"`
 	User    string `yaml:"user,omitempty" json:"user,omitempty"`
+	// SSHJump is the host ssh hops through to reach Host, as ssh -J takes it
+	// ([user@]host[:port]). Only connect: ssh uses it.
+	SSHJump string `yaml:"ssh_jump,omitempty" json:"ssh_jump,omitempty"`
 
 	// ProviderID is the provider's own identifier (Hetzner numeric id, Render
 	// srv-xxx, Vultr uuid). Used by reconcile to correlate registry <-> live.
@@ -194,7 +197,7 @@ const (
 
 // Deploy captures how a service ships new code.
 type Deploy struct {
-	Method  string            `yaml:"method" json:"method"` // compose|render|script
+	Method  string            `yaml:"method" json:"method"` // compose|render|script|files
 	Path    string            `yaml:"path,omitempty" json:"path,omitempty"`
 	Service string            `yaml:"service,omitempty" json:"service,omitempty"` // render service id, compose service
 	Command string            `yaml:"command,omitempty" json:"command,omitempty"` // for method: script
@@ -207,6 +210,18 @@ type Deploy struct {
 	// runs — typically a docker-compose.override.yml, which compose merges
 	// into the stack's compose file on its own.
 	Files []DeployFile `yaml:"files,omitempty" json:"files,omitempty"`
+
+	// Checkout is the local git clone a files deploy ships from. It ships the
+	// tip of origin/<source.branch> after a fetch, never the working tree.
+	Checkout string `yaml:"checkout,omitempty" json:"checkout,omitempty"`
+	// Paths are the git pathspecs a files deploy ships; empty ships the tree.
+	Paths []string `yaml:"paths,omitempty" json:"paths,omitempty"`
+	// RunAs is the user a files deploy unpacks and runs After as, through
+	// sudo -n. Empty means the ssh user.
+	RunAs string `yaml:"run_as,omitempty" json:"run_as,omitempty"`
+	// After is a shell command a files deploy runs in Path, in a login shell,
+	// once the files and REVISION are in place.
+	After string `yaml:"after,omitempty" json:"after,omitempty"`
 }
 
 // RegistryLogin names a container registry and the account to log in as.

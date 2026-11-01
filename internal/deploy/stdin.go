@@ -51,15 +51,22 @@ func loginCommand(host, username string) string {
 
 // HasStdin reports whether the remote command reads frames from stdin.
 func (p *Plan) HasStdin() bool {
-	return len(p.AppEnv) > 0 || len(p.Files) > 0 || p.Login != nil
+	return len(p.AppEnv) > 0 || len(p.Files) > 0 || p.Login != nil || p.Archive != nil
 }
 
 // RenderStdin builds everything the remote command reads, in the order it
-// reads it: app.env, each deploy file, the registry password. Every secret is
-// resolved and every file read before it returns, so a failure stops the
-// deploy before the box is touched. Errors never carry a value.
+// reads it: a files deploy's tar (already fetched), app.env, each
+// deploy file, the registry password. Every secret is resolved and every file
+// read before it returns, so a failure stops the deploy before the box is
+// touched. Errors never carry a value.
 func (p *Plan) RenderStdin(res secrets.Resolver, readFile func(string) ([]byte, error)) ([]byte, error) {
 	var out []byte
+	if a := p.Archive; a != nil {
+		if a.Rev == "" {
+			return nil, fmt.Errorf("the archive from %s was not fetched", a.Checkout)
+		}
+		out = append(out, frame(a.Tar)...)
+	}
 	if len(p.AppEnv) > 0 {
 		env, err := p.RenderAppEnv(res)
 		if err != nil {
