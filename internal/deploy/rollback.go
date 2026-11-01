@@ -34,7 +34,7 @@ func PreviousCommand(svc *registry.Service) ([]string, error) {
 		if d.Service == "" {
 			return nil, fmt.Errorf("service %q: rollback needs deploy.service", svc.Name)
 		}
-		read := fmt.Sprintf(`cd %s && id=$(docker compose ps -q %s | head -n 1) && { [ -z "$id" ] || docker inspect -f '{{.Image}}' "$id"; }`,
+		read := fmt.Sprintf(`cd %s && id=$(docker compose ps -a -q %s | head -n 1) && { [ -z "$id" ] || docker inspect -f '{{.Image}}' "$id"; }`,
 			shellquote.Quote(d.Path), shellquote.Quote(d.Service))
 		return []string{"sh", "-c", read}, nil
 	default:
@@ -64,8 +64,12 @@ func ParsePrevious(svc *registry.Service, out string) (string, error) {
 // normal files deploy, shipping the previous commit instead of origin's tip,
 // with the same secrets, prune and after. For compose it tags the previous
 // image as the service's image and recreates the container without pulling.
-// Other services sharing that image ref keep their containers, but the tag
-// now names the old image on that box, so the command warns when it is shared.
+// The image ref is read from the service's own container, not from
+// `compose config --images <svc>`: that also lists the service's
+// dependencies, and leaves out a service behind a profile, so its first line
+// can be another service's image (postgres, say). Other services sharing the
+// ref keep their containers, but the tag now names the old image on that box,
+// so the command warns when it is shared.
 func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 	previous, err := ParsePrevious(svc, previous)
 	if err != nil {
@@ -87,10 +91,11 @@ func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 	case "compose":
 		svcQ := shellquote.Quote(d.Service)
 		cmd := fmt.Sprintf(
-			`ref=$(docker compose config --images %s | head -n 1) && [ -n "$ref" ] && `+
+			`id=$(docker compose ps -a -q %s | head -n 1) && [ -n "$id" ] && `+
+				`ref=$(docker inspect -f '{{.Config.Image}}' "$id") && [ -n "$ref" ] && `+
 				`docker tag %s "$ref" && docker compose up -d --pull never %s || `+
 				`{ echo %s >&2; exit 1; }; `+
-				`[ "$(docker compose config --images | grep -cxF "$ref")" -le 1 ] || `+
+				`[ "$(docker compose ps -a -q | xargs docker inspect -f '{{.Config.Image}}' | grep -cxF "$ref")" -le 1 ] || `+
 				`echo "warning: other services in this project also use $ref. Their containers keep running, `+
 				`but until the next pull, starting them without a pull uses the rolled back image." >&2`,
 			svcQ, shellquote.Quote(previous), svcQ,

@@ -1,6 +1,8 @@
 package deploy
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,7 +34,7 @@ func TestPreviousCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := compose[2]; !strings.Contains(got, "docker compose ps -q 'app'") || !strings.Contains(got, "{{.Image}}") {
+	if got := compose[2]; !strings.Contains(got, "docker compose ps -a -q 'app'") || !strings.Contains(got, "{{.Image}}") {
 		t.Errorf("compose = %q", got)
 	}
 }
@@ -64,12 +66,15 @@ func TestComposeRollbackTagsThePreviousImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := p.Argv[2]
-	for _, want := range []string{"docker compose config --images 'app'", "docker tag '" + oldImage + "' \"$ref\"", "docker compose up -d --pull never 'app'"} {
+	if strings.Contains(cmd, "config --images") {
+		t.Errorf("config --images lists dependencies and skips profiled services; read the ref from the container:\n%s", cmd)
+	}
+	for _, want := range []string{"docker compose ps -a -q 'app'", "{{.Config.Image}}", "docker tag '" + oldImage + "' \"$ref\"", "docker compose up -d --pull never 'app'"} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("command lacks %q:\n%s", want, cmd)
 		}
 	}
-	if !strings.Contains(cmd, `grep -cxF "$ref"`) || !strings.Contains(cmd, "warning: other services") {
+	if !strings.Contains(cmd, `xargs docker inspect -f '{{.Config.Image}}' | grep -cxF "$ref"`) || !strings.Contains(cmd, "warning: other services") {
 		t.Errorf("command must warn when the image ref is shared:\n%s", cmd)
 	}
 	if p.Dir != "/srv/p" || p.Remote == nil || p.HasStdin() {
@@ -108,5 +113,48 @@ func TestFilesRollbackShipsThePreviousCommit(t *testing.T) {
 	}
 	if _, err := BuildRollback(svc, ""); err == nil {
 		t.Error("an empty previous revision must not plan a rollback")
+	}
+}
+
+// A box shaped like widgets: app sits behind a profile and depends on db, so
+// `compose config --images app` would print postgres first. The rollback must
+// tag the app's own image ref, read from its container.
+func TestComposeRollbackTagsTheServicesOwnRef(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	fake := `#!/bin/sh
+log="` + bin + `/calls"
+echo "$*" >>"$log"
+case "$*" in
+  "compose ps -a -q app") echo appcid ;;
+  "compose ps -a -q") printf 'appcid\ndbcid\n' ;;
+  "compose config --images"*) printf 'postgres:16\nghcr.io/acme/app:new\n' ;;
+  "inspect -f {{.Config.Image}} appcid") echo ghcr.io/acme/app:new ;;
+  "inspect -f {{.Config.Image}} appcid dbcid") printf 'ghcr.io/acme/app:new\npostgres:16\n' ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, err := BuildRollback(composeRollbackService(), oldImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(p.Argv[0], p.Argv[1:]...)
+	c.Dir = dir
+	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("rollback: %v\n%s", err, out)
+	}
+	calls, _ := os.ReadFile(filepath.Join(bin, "calls"))
+	if !strings.Contains(string(calls), "tag "+oldImage+" ghcr.io/acme/app:new\n") {
+		t.Errorf("want the old image tagged as the app's ref, calls:\n%s", calls)
+	}
+	if strings.Contains(string(calls), "postgres:16") && strings.Contains(string(calls), "tag "+oldImage+" postgres") {
+		t.Errorf("tagged a dependency's image:\n%s", calls)
+	}
+	if strings.Contains(string(out), "warning") {
+		t.Errorf("the ref is not shared, so no warning:\n%s", out)
 	}
 }
