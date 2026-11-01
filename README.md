@@ -251,7 +251,7 @@ another project's resources are never mistaken for untracked or orphaned.
 | `join <p> <e> [svc]` | connect: ssh / render ssh / psql / redis-cli (`--dry-run`) |
 | `run <p> <e> <svc> -- <cmd>` | run a one-off command on a box (`join`, non-interactive) |
 | `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) and record it |
-| `history [p] [e] [svc]` | deploys recorded on this machine, newest first (`--since`, `--failed`, `-n`, `--json`) |
+| `history [p] [e] [svc]` | deploys across the fleet from `poppy deploys`, plus this machine's log, newest first (`--since`, `--failed`, `-n`, `--local`, `--json`) |
 | `register …` | add/update a service (flag-driven, agent-friendly) |
 | `import [provider] [--apply]` | adopt live provider resources into the registry as manifests; dry-run by default |
 | `init <p> <e>` | scaffold + optionally provision the idealized stack |

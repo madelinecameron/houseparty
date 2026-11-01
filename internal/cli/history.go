@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,26 +16,32 @@ import (
 var cmdHistory = &Command{
 	Name:  "history",
 	Args:  "[project] [env] [service]",
-	Short: "Show past deploys run from this machine, newest first",
-	Long: `List the deploys 'houseparty deploy' has run from this machine, across every
-project, newest first. Each deploy is appended to ~/.houseparty/deploys.jsonl
-when it finishes; dry runs are not recorded. Deploys run from other machines
-(another laptop, a registry server's post-receive hook) are in their own logs.
+	Short: "Show past deploys across the fleet, newest first",
+	Long: `List the deploys 'houseparty deploy' has run, across every project, newest
+first. Each deploy is appended to ~/.houseparty/deploys.jsonl when it finishes
+and handed to poppy, which publishes it to the fleet hub; dry runs are not
+recorded. When poppy is on PATH, history lists every machine's deploys from
+'poppy deploys' (the last 90 days unless --since says otherwise) together with
+this machine's log, so a deploy poppy has not published yet still shows. If
+poppy is missing or fails, history reads only this machine's log.
 
   houseparty history
   houseparty history acme prod
   houseparty history --since 7d --failed
   houseparty history -n 50 --json
+  houseparty history --local
 
 Flags:
   -n <count>      show at most this many (default 20, 0 for all)
   --since <age>   only deploys newer than this: 36h, 7d, or a date (2026-10-01)
-  --failed        only deploys that failed`,
+  --failed        only deploys that failed
+  --local         only this machine's log; do not ask poppy`,
 	Run: runHistory,
 }
 
 func runHistory(ctx *Context, args []string) error {
 	failed := popFlag(&args, "--failed")
+	local := popFlag(&args, "--local")
 	sinceArg := popStringFlag(&args, "--since")
 	limitArg := popStringFlag(&args, "-n")
 	if len(args) > 3 {
@@ -72,6 +79,20 @@ func runHistory(ctx *Context, args []string) error {
 		fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("skipped %d unreadable line(s) in %s", skipped, path)))
 	}
 
+	source := path
+	if ctx.FleetDeploys != nil && !local {
+		window := fleetWindow
+		if !f.Since.IsZero() {
+			window = now(ctx).Sub(f.Since)
+		}
+		if fleet, err := ctx.FleetDeploys(window); err != nil {
+			fmt.Fprintln(ctx.Err, ui.Warn(err.Error()+"; showing this machine's log only"))
+		} else {
+			all = mergeDeploys(fleet, all)
+			source = "poppy and " + path
+		}
+	}
+
 	var picked []history.Record
 	for i := len(all) - 1; i >= 0; i-- {
 		if f.Match(all[i]) {
@@ -89,7 +110,7 @@ func runHistory(ctx *Context, args []string) error {
 		return ctx.writeJSON(picked)
 	}
 	if len(picked) == 0 {
-		fmt.Fprintln(ctx.Out, ui.Dim("no deploys recorded ("+path+")"))
+		fmt.Fprintln(ctx.Out, ui.Dim("no deploys recorded ("+source+")"))
 		return nil
 	}
 
@@ -104,6 +125,28 @@ func runHistory(ctx *Context, args []string) error {
 	}
 	t.Render(ctx.Out)
 	return nil
+}
+
+// fleetWindow is how far back history asks poppy by default: as long as
+// poppy keeps a deploy.
+const fleetWindow = 90 * 24 * time.Hour
+
+// mergeDeploys joins the fleet's deploys with this machine's log, dropping
+// duplicates by id, oldest first like the log.
+func mergeDeploys(fleet, local []history.Record) []history.Record {
+	seen := map[string]bool{}
+	var out []history.Record
+	for _, list := range [][]history.Record{fleet, local} {
+		for _, r := range list {
+			if r.ID != "" && seen[r.ID] {
+				continue
+			}
+			seen[r.ID] = true
+			out = append(out, r)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
+	return out
 }
 
 func revision(r history.Record) string {

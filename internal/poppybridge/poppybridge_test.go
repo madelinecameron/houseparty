@@ -1,11 +1,13 @@
 package poppybridge
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A fleet document shaped like `poppy status --json`: two machines, one repo
@@ -181,5 +183,37 @@ func TestMachineNameFallsBackToHostname(t *testing.T) {
 	want := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(h, ".local"), ".lan"), ".home")
 	if got := MachineName(); got != want {
 		t.Errorf("MachineName() = %q, want %q", got, want)
+	}
+}
+
+func TestDeploysAsksPoppyForJSON(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho \"$*\" > \"$0.args\"\necho '[]'\n"
+	if err := os.WriteFile(filepath.Join(dir, "poppy"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	out, err := Deploys(context.Background(), 72*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != "[]" {
+		t.Errorf("out = %q", out)
+	}
+	args, _ := os.ReadFile(filepath.Join(dir, "poppy.args"))
+	if got := strings.TrimSpace(string(args)); got != "deploys --json --since 72h0m0s" {
+		t.Errorf("args = %q", got)
+	}
+}
+
+func TestDeploysReportsPoppysComplaint(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho 'poppy: unknown command \"deploys\"' >&2\necho >&2\necho 'usage text' >&2\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "poppy"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if _, err := Deploys(context.Background(), time.Hour); err == nil || !strings.Contains(err.Error(), `unknown command "deploys"`) || strings.Contains(err.Error(), "usage") {
+		t.Errorf("err = %v", err)
 	}
 }
