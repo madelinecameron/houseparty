@@ -230,10 +230,10 @@ type Deploy struct {
 	// unpacks, so files removed from the repository do not linger there.
 	Prune []string `yaml:"prune,omitempty" json:"prune,omitempty"`
 
-	// Rollback, for compose (one deploy.service) and files deploys, probes the
-	// service's health after the deploy and, when it stays unhealthy,
-	// redeploys what ran before: the previous image, or the previous
-	// REVISION's archive.
+	// Rollback, for compose and files deploys, probes the service's health
+	// after the deploy and, when it stays unhealthy, redeploys what ran
+	// before: the previous image of one compose service, or of every service
+	// for a whole-stack deploy, or the previous REVISION's archive.
 	Rollback bool `yaml:"rollback,omitempty" json:"rollback,omitempty"`
 }
 

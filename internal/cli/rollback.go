@@ -91,26 +91,28 @@ func (ctx *Context) waitHealthy(svc *registry.Service) error {
 	return health.Wait(context.Background(), svc.Health, ctx.healthRunner(svc), ctx.healthWithin(), ctx.healthEvery())
 }
 
-// checkOrRollBack runs after a deploy with rollback succeeded. If the
-// service passes its health check it returns nil. Otherwise it redeploys
+// checkOrRollBack runs after every deploy attempt of a service with
+// rollback, including one whose command failed: a compose `up` that stops on
+// a failed one-shot gate has already changed the box. If the service passes
+// its health check, the deploy's own result stands. Otherwise it redeploys
 // previous and returns the failure, what it rolled back to, and whether the
 // rollback deploy worked.
-func (ctx *Context) checkOrRollBack(svc *registry.Service, previous string) (rolledBackTo string, rolledBack bool, err error) {
+func (ctx *Context) checkOrRollBack(svc *registry.Service, previous string, deployErr error) (rolledBackTo string, rolledBack bool, err error) {
 	fmt.Fprintln(ctx.Err, ui.Info(fmt.Sprintf("checking %s health for up to %s", svc.Name, ctx.healthWithin())))
 	herr := ctx.waitHealthy(svc)
 	if herr == nil {
 		fmt.Fprintln(ctx.Err, ui.OK(svc.Name+" is healthy"))
-		return "", false, nil
+		return "", false, deployErr
 	}
 	failed := fmt.Errorf("health check failed after the deploy: %w", herr)
+	if deployErr != nil {
+		failed = fmt.Errorf("%v, and the health check failed after it: %w", deployErr, herr)
+	}
 	fmt.Fprintln(ctx.Err, ui.Warn(failed.Error()))
 	if previous == "" {
 		return "", false, fmt.Errorf("%w; nothing to roll back to", failed)
 	}
-	short := previous
-	if len(short) > 19 {
-		short = short[:19]
-	}
+	short := deploy.DescribePrevious(previous)
 	if err := ctx.rollBack(svc, previous); err != nil {
 		return previous, false, fmt.Errorf("%w; rollback to %s failed: %v", failed, short, err)
 	}

@@ -265,7 +265,8 @@ func validateEnvFiles(add func(string, ...any), s *Service, where string, dests 
 }
 
 // validateRollback checks that a service with deploy.rollback has a health
-// check to judge the deploy by and a method that can put the old one back.
+// check to judge the deploy by and a method that can put the old one back. A
+// compose deploy without deploy.service rolls back the whole stack.
 func validateRollback(add func(string, ...any), s *Service, where string) {
 	d := s.Deploy
 	if !d.Rollback {
@@ -277,9 +278,6 @@ func validateRollback(add func(string, ...any), s *Service, where string) {
 	switch d.Method {
 	case "files":
 	case "compose":
-		if d.Service == "" {
-			add("%s: deploy.rollback on a compose deploy needs deploy.service (one container to roll back)", where)
-		}
 	default:
 		add("%s: deploy.rollback applies only to methods compose and files, not %q", where, d.Method)
 	}

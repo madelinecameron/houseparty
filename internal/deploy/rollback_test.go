@@ -158,3 +158,79 @@ exit 0
 		t.Errorf("the ref is not shared, so no warning:\n%s", out)
 	}
 }
+
+const oldImage2 = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+
+func stackService() *registry.Service {
+	return &registry.Service{
+		Name: "stack", Host: "box", Connect: registry.ConnectSSH,
+		Deploy: &registry.Deploy{Method: "compose", Path: "/srv/p", Rollback: true},
+	}
+}
+
+func TestParseStackPrevious(t *testing.T) {
+	got, err := ParsePrevious(stackService(), "app "+oldImage+"\npreflight "+oldImage2+"\n")
+	if err != nil || got != "app="+oldImage+",preflight="+oldImage2 {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := ParsePrevious(stackService(), "app "+oldImage+"\nbad; reboot "+oldImage2); err == nil {
+		t.Error("a service name that is not one must be rejected")
+	}
+	if _, err := ParsePrevious(stackService(), "app latest"); err == nil {
+		t.Error("an image that is not an id must be rejected")
+	}
+	cmd, err := PreviousCommand(stackService())
+	if err != nil || !strings.Contains(cmd[2], "docker compose ps -a -q |") || !strings.Contains(cmd[2], "config --services") {
+		t.Errorf("previous command = %v, %v", cmd, err)
+	}
+	if got := DescribePrevious("app=" + oldImage + ",preflight=" + oldImage2); got != "2 services' previous images" {
+		t.Errorf("DescribePrevious = %q", got)
+	}
+}
+
+// app and a one-shot preflight: both images go back, under each one's own
+// ref, and the whole stack comes up without a pull.
+func TestStackRollbackTagsEveryServiceThenUps(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	fake := `#!/bin/sh
+echo "$*" >>"` + bin + `/calls"
+case "$*" in
+  "compose ps -a -q app") echo appcid ;;
+  "compose ps -a -q preflight") echo precid ;;
+  "compose ps -a -q gone") ;;
+  "inspect -f {{.Config.Image}} appcid") echo acme/app:main ;;
+  "inspect -f {{.Config.Image}} precid") echo acme/app-preflight:main ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, err := BuildRollback(stackService(), "app="+oldImage+",gone="+oldImage2+",preflight="+oldImage2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(p.Argv[0], p.Argv[1:]...)
+	c.Dir = dir
+	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("rollback: %v\n%s", err, out)
+	}
+	calls, _ := os.ReadFile(filepath.Join(bin, "calls"))
+	for _, want := range []string{
+		"tag " + oldImage + " acme/app:main\n",
+		"tag " + oldImage2 + " acme/app-preflight:main\n",
+		"compose up -d --pull never\n",
+	} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("calls lack %q:\n%s", want, calls)
+		}
+	}
+	if i, j := strings.Index(string(calls), "tag "+oldImage2), strings.Index(string(calls), "compose up"); i > j {
+		t.Errorf("every tag must come before the up:\n%s", calls)
+	}
+	if !strings.Contains(string(out), "gone has no container now; skipped") {
+		t.Errorf("a service with no container is skipped, not fatal:\n%s", out)
+	}
+}

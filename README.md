@@ -273,8 +273,8 @@ With `source.revision_from: file`, provenance reads `<path>/REVISION`, through
 #### Rollback
 
 Rollback is opt-in per service with `deploy.rollback: true`. It works for
-`files` deploys and for `compose` deploys that name one `deploy.service`, and
-it needs a `health` check:
+`files` deploys and for `compose` deploys, of one `deploy.service` or of the
+whole stack, and it needs a `health` check:
 
 ```yaml
   - name: api
@@ -286,9 +286,14 @@ it needs a `health` check:
 ```
 
 Before the deploy, houseparty reads what the service runs now: the commit in
-`<path>/REVISION` for files, the running container's image id for compose.
-After a deploy that succeeded, it probes the health check for up to 60 seconds,
-every 3 seconds. `health.http` and `health.tcp` are probed from your machine;
+`<path>/REVISION` for files, the container's image id for one compose service,
+or every service's image id for a whole-stack compose deploy (one-shots that
+have exited included, profiled services left out, since a whole-stack `up` does
+not start them). After the deploy, whether or not its command succeeded, it
+probes the health check for up to 60 seconds, every 3 seconds. A compose `up`
+that stops on a failed one-shot gate has often already stopped the app, so a
+failed command is checked too. When the service is healthy, the deploy's own
+result stands. `health.http` and `health.tcp` are probed from your machine;
 `health.cmd` runs on the box for a service reached over ssh, and locally
 otherwise. If the service never passes, houseparty redeploys what ran before:
 
@@ -304,14 +309,20 @@ otherwise. If the service never passes, houseparty redeploys what ran before:
   names the old image, so a later `up` without a pull starts them on it.
   houseparty deploys always pull first, so this only affects an `up` run by
   hand. The rollback prints a warning when the ref is shared.
+- **compose, whole stack**: each service's previous image id is tagged as its
+  current image ref (read from its container), then `docker compose up -d
+  --pull never` brings the stack up. One-shot services go back too, so a gate
+  or migration runs again on its old image, and `up` waits for it the same way
+  the deploy did.
 
 The deploy is recorded as failed either way. When the rollback worked, the
 history record has `rolled_back: true` and `rolled_back_to`, `houseparty
 history` shows it as `rolled back`, and the metric's `outcome` label is
 `rolled_back` rather than `failed`. Then houseparty checks health again and
 says if the old revision is unhealthy too. A first deploy, or a box with no
-`REVISION`, has nothing to go back to and just fails. A deploy whose own
-command fails does not roll back; only the health check triggers it.
+`REVISION`, has nothing to go back to and just fails. A deploy whose command
+failed but whose service stays healthy (a pre-flight abort, a failed pull)
+does not roll back.
 
 Rollback is off by default because redeploying the old revision runs its
 `after` again, and that is not safe for every service (an old migration, for

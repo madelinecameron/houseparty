@@ -127,8 +127,11 @@ func TestComposeDeployWholeStackStillValidates(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	cmd := strings.Join(p.Argv, " ")
-	if !strings.Contains(cmd, "up --dry-run --no-recreate --no-deps -d ") && !strings.Contains(cmd, "up --dry-run --no-recreate --no-deps -d>") {
-		t.Errorf("whole-stack deploy must pre-flight too, got: %s", cmd)
+	if !strings.Contains(cmd, "docker compose config --quiet ||") {
+		t.Errorf("whole-stack deploy must pre-flight with config --quiet, got: %s", cmd)
+	}
+	if strings.Contains(cmd, "--dry-run") {
+		t.Errorf("a whole-stack dry run waits on completion one-shots forever, got: %s", cmd)
 	}
 	if !strings.Contains(cmd, "this stack") {
 		t.Errorf("message should say 'this stack' when no service is named, got: %s", cmd)

@@ -538,8 +538,8 @@ func TestValidateRollback(t *testing.T) {
 	}
 	wholeStack := composeService(&Deploy{Rollback: true})
 	wholeStack.Services[0].Health = &Health{TCP: "box:80"}
-	if err := wholeStack.Validate(); err == nil || !strings.Contains(err.Error(), "needs deploy.service") {
-		t.Errorf("whole stack: err = %v", err)
+	if err := wholeStack.Validate(); err != nil {
+		t.Errorf("a whole-stack compose rollback is allowed: %v", err)
 	}
 	script := composeService(&Deploy{Rollback: true})
 	script.Services[0].Deploy.Method, script.Services[0].Deploy.Command = "script", "true"
