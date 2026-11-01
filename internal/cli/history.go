@@ -117,7 +117,10 @@ func runHistory(ctx *Context, args []string) error {
 	t := ui.NewTable("WHEN", "PROJECT", "ENV", "SERVICE", "METHOD", "RESULT", "REVISION", "TOOK", "BY")
 	for _, r := range picked {
 		result := ui.Green("ok")
-		if !r.OK {
+		switch r.Outcome() {
+		case "rolled_back":
+			result = ui.Yellow("rolled back")
+		case "failed":
 			result = ui.Red("failed")
 		}
 		t.Row(r.Time.Local().Format("2006-01-02 15:04"), r.Project, r.Env, r.Service,

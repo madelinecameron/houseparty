@@ -219,6 +219,28 @@ func validateDeploy(add func(string, ...any), s *Service, where, manifestDir str
 		}
 	}
 	validateFilesDeploy(add, s, where)
+	validateRollback(add, s, where)
+}
+
+// validateRollback checks that a service with deploy.rollback has a health
+// check to judge the deploy by and a method that can put the old one back.
+func validateRollback(add func(string, ...any), s *Service, where string) {
+	d := s.Deploy
+	if !d.Rollback {
+		return
+	}
+	if h := s.Health; h == nil || (h.HTTP == "" && h.TCP == "" && h.Cmd == "") {
+		add("%s: deploy.rollback needs a health check (health.http, health.tcp or health.cmd)", where)
+	}
+	switch d.Method {
+	case "files":
+	case "compose":
+		if d.Service == "" {
+			add("%s: deploy.rollback on a compose deploy needs deploy.service (one container to roll back)", where)
+		}
+	default:
+		add("%s: deploy.rollback applies only to methods compose and files, not %q", where, d.Method)
+	}
 }
 
 // validateFilesDeploy checks method files: a checkout to ship from, an

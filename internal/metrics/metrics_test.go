@@ -89,3 +89,14 @@ func TestPushGivesUpOnAStoreThatDoesNotAnswer(t *testing.T) {
 		t.Errorf("push took %s, want about %s", took, Timeout)
 	}
 }
+
+func TestLinesMarksARolledBackDeploy(t *testing.T) {
+	r := history.Record{Project: "p", Env: "prod", Service: "web", RolledBack: true, RolledBackTo: "abc"}
+	if got := Lines(r); !strings.Contains(got, `outcome="rolled_back"`) {
+		t.Errorf("lines = %s", got)
+	}
+	r.RolledBack = false
+	if got := Lines(r); !strings.Contains(got, `outcome="failed"`) {
+		t.Errorf("a rollback that did not work is a plain failure: %s", got)
+	}
+}

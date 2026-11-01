@@ -15,8 +15,11 @@ type Archive struct {
 	Branch   string
 	Paths    []string
 	Dest     string // where it unpacks on the box
-	Rev      string
-	Tar      []byte
+	// Pin, when set, is the commit to ship instead of the branch tip: a
+	// rollback to what ran before.
+	Pin string
+	Rev string
+	Tar []byte
 }
 
 // Git runs git with args in dir and returns its stdout.
@@ -28,15 +31,31 @@ func (a *Archive) Ref() string { return "origin/" + a.Branch }
 // Fetch updates the clone's view of origin and archives the branch tip, with
 // the commit added as REVISION. The working tree is never read, so local edits
 // and the checked-out branch do not matter. It needs git 2.40 or later.
+//
+// With Pin set it archives that commit, fetching only when the clone does not
+// have it yet.
 func (a *Archive) Fetch(git Git) error {
-	if _, err := git(a.Checkout, "fetch", "--quiet", "origin", a.Branch); err != nil {
-		return fmt.Errorf("git fetch origin %s in %s: %w", a.Branch, a.Checkout, err)
+	if a.Pin != "" {
+		if _, err := git(a.Checkout, "cat-file", "-e", a.Pin+"^{commit}"); err != nil {
+			if _, err := git(a.Checkout, "fetch", "--quiet", "origin", a.Branch); err != nil {
+				return fmt.Errorf("git fetch origin %s in %s: %w", a.Branch, a.Checkout, err)
+			}
+			if _, err := git(a.Checkout, "cat-file", "-e", a.Pin+"^{commit}"); err != nil {
+				return fmt.Errorf("commit %s is not in %s: %w", a.Pin, a.Checkout, err)
+			}
+		}
+		a.Rev = a.Pin
+	} else {
+		if _, err := git(a.Checkout, "fetch", "--quiet", "origin", a.Branch); err != nil {
+			return fmt.Errorf("git fetch origin %s in %s: %w", a.Branch, a.Checkout, err)
+		}
+		out, err := git(a.Checkout, "rev-parse", "--verify", "refs/remotes/"+a.Ref()+"^{commit}")
+		if err != nil {
+			return fmt.Errorf("%s in %s: %w", a.Ref(), a.Checkout, err)
+		}
+		a.Rev = strings.TrimSpace(string(out))
 	}
-	out, err := git(a.Checkout, "rev-parse", "--verify", "refs/remotes/"+a.Ref()+"^{commit}")
-	if err != nil {
-		return fmt.Errorf("%s in %s: %w", a.Ref(), a.Checkout, err)
-	}
-	a.Rev = strings.TrimSpace(string(out))
+	var err error
 	args := append([]string{"archive", "--format=tar", "--add-virtual-file=REVISION:" + a.Rev + "\n", a.Rev, "--"}, a.Paths...)
 	if a.Tar, err = git(a.Checkout, args...); err != nil {
 		return fmt.Errorf("git archive %s in %s: %w", a.Rev, a.Checkout, err)

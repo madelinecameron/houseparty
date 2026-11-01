@@ -78,9 +78,18 @@ func runDeploy(ctx *Context, args []string) error {
 
 	for i, svc := range targets {
 		start := now(ctx)
+		rollback := svc.Deploy.Rollback && !ctx.DryRun
+		previous := ""
+		if rollback {
+			previous = ctx.readPrevious(svc)
+		}
 		err := deployOne(ctx, svc, plans[i], stdins[i])
+		rolledBackTo, rolledBack := "", false
+		if err == nil && rollback {
+			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous)
+		}
 		if !ctx.DryRun {
-			recordDeploy(ctx, m.Env, svc, start, err)
+			recordDeploy(ctx, m.Env, svc, start, err, rolledBackTo, rolledBack)
 		}
 		if err != nil {
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
@@ -92,18 +101,20 @@ func runDeploy(ctx *Context, args []string) error {
 // recordDeploy appends the outcome to the local deploy log, hands it to the
 // fleet, pushes it to the metrics store and, for prod, sends SHIPPED. None of
 // these failing fails the command: the deploy already happened.
-func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start time.Time, deployErr error) {
+func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start time.Time, deployErr error, rolledBackTo string, rolledBack bool) {
 	r := history.Record{
-		Time:     start.UTC(),
-		Project:  env.Project,
-		Env:      env.Env,
-		Service:  svc.Name,
-		Method:   svc.Deploy.Method,
-		Host:     svc.Host,
-		OK:       deployErr == nil,
-		Duration: now(ctx).Sub(start),
-		User:     os.Getenv("USER"),
-		Version:  Version,
+		RolledBackTo: rolledBackTo,
+		RolledBack:   rolledBack,
+		Time:         start.UTC(),
+		Project:      env.Project,
+		Env:          env.Env,
+		Service:      svc.Name,
+		Method:       svc.Deploy.Method,
+		Host:         svc.Host,
+		OK:           deployErr == nil,
+		Duration:     now(ctx).Sub(start),
+		User:         os.Getenv("USER"),
+		Version:      Version,
 	}
 	if deployErr != nil {
 		r.Error = deployErr.Error()
@@ -194,6 +205,10 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 		if l := plan.Login; l != nil {
 			fmt.Fprintf(ctx.Out, "%s docker login %s -u %s, password via stdin (redacted)\n",
 				ui.Dim("#"), l.Host, l.Username)
+		}
+		if svc.Deploy.Rollback {
+			fmt.Fprintf(ctx.Out, "%s then checks health for up to %s; if it stays unhealthy, rolls back to what runs now\n",
+				ui.Dim("#"), ctx.healthWithin())
 		}
 		fmt.Fprintln(ctx.Out, quoteArgv(argv))
 		return nil
