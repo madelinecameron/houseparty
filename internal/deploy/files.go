@@ -14,6 +14,7 @@ type Archive struct {
 	Checkout string
 	Branch   string
 	Paths    []string
+	Dest     string // where it unpacks on the box
 	Rev      string
 	Tar      []byte
 }
@@ -57,43 +58,77 @@ func buildFiles(svc *registry.Service) (*Plan, error) {
 		who = d.RunAs
 	}
 	note := fmt.Sprintf("unpack origin/%s into %s on %s as %s", branch, d.Path, svc.Host, who)
+	if len(d.Prune) > 0 {
+		note = fmt.Sprintf("delete %s in %s, then %s", strings.Join(d.Prune, " "), d.Path, note)
+	}
+	if len(svc.Secrets) > 0 {
+		note += ", write " + AppEnvFile
+	}
 	if d.After != "" {
 		note += ", then run: " + d.After
 	}
 	return &Plan{
-		Argv:   []string{"sh", "-c", filesCommand(d.Path, d.RunAs, d.After)},
+		Argv:   []string{"sh", "-c", filesCommand(d.Path, d.RunAs, d.After, d.Prune, len(svc.Secrets) > 0)},
 		Remote: svc,
 		Note:   note,
+		AppEnv: svc.Secrets,
 		Archive: &Archive{
 			Checkout: d.Checkout,
 			Branch:   branch,
 			Paths:    d.Paths,
+			Dest:     d.Path,
 		},
 	}, nil
 }
 
-// filesCommand reads one frame, a tar that carries REVISION, unpacks it into
-// dest over what is there, then runs after in dest. The tar goes to a temp
-// file first, so a short stream changes nothing. Files removed from the repo
-// stay on the box. It is a single frame because only GNU head reads exactly
-// n bytes from a pipe; BSD and uutils head read ahead and would eat the next.
-func filesCommand(dest, runAs, after string) string {
+// filesCommand reads app.env, when the service has secrets, and then the tar,
+// which carries REVISION. The tar is the last frame because only GNU head
+// reads exactly n bytes from a pipe; BSD and uutils head read ahead and would
+// eat whatever followed it. app.env is small, so dd bs=1 reads it exactly.
+// Both go to temp files first, so a short stream changes nothing on the box.
+// Then, as runAs: delete the prune paths, unpack into dest over what is
+// there, move app.env into dest (0600) and run after in dest.
+func filesCommand(dest, runAs, after string, prune []string, appEnv bool) string {
 	as := ""
 	if runAs != "" {
 		as = "sudo -n -u " + shellquote.Quote(runAs) + " -H "
 	}
-	unpack := `mkdir -p "$1" && tar -x --no-same-owner -C "$1"`
-	cmd := fmt.Sprintf(
-		"tmp=; read -r n && tmp=$(mktemp \"${TMPDIR:-/tmp}/houseparty.XXXXXX\") && "+
+	var cmd strings.Builder
+	cmd.WriteString("tmp=; env=; ")
+	if appEnv {
+		fmt.Fprintf(&cmd,
+			"read -r n && env=$(mktemp \"${TMPDIR:-/tmp}/houseparty.XXXXXX\") && "+
+				"dd bs=1 count=\"$n\" of=\"$env\" 2>/dev/null && [ $(wc -c <\"$env\") -eq \"$n\" ] || "+
+				"{ rm -f \"$env\"; echo %s >&2; exit 1; }; ",
+			shellquote.Quote("deploy aborted: could not receive "+AppEnvFile))
+	}
+	unpack := `mkdir -p "$1" && cd "$1" && `
+	if len(prune) > 0 {
+		quoted := make([]string, len(prune))
+		for i, p := range prune {
+			quoted[i] = shellquote.Quote(p)
+		}
+		unpack += "rm -rf -- " + strings.Join(quoted, " ") + " && "
+	}
+	unpack += "tar -x --no-same-owner -f -"
+	fmt.Fprintf(&cmd,
+		"read -r n && tmp=$(mktemp \"${TMPDIR:-/tmp}/houseparty.XXXXXX\") && "+
 			"head -c \"$n\" >\"$tmp\" && [ $(wc -c <\"$tmp\") -eq \"$n\" ] && "+
-			"%ssh -c %s sh %s <\"$tmp\" || { rm -f \"$tmp\"; echo %s >&2; exit 1; }; "+
+			"%ssh -c %s sh %s <\"$tmp\" || { rm -f \"$tmp\" ${env:+\"$env\"}; echo %s >&2; exit 1; }; "+
 			"rm -f \"$tmp\"; ",
 		as, shellquote.Quote(unpack), shellquote.Quote(dest),
 		shellquote.Quote("deploy aborted: could not unpack into "+dest))
+	if appEnv {
+		install := `t=$(mktemp "$1/.` + AppEnvFile + `.XXXXXX") && cat >"$t" && chmod 0600 "$t" && mv -f "$t" "$1/` + AppEnvFile + `"`
+		fmt.Fprintf(&cmd,
+			"%ssh -c %s sh %s <\"$env\" || { rm -f \"$env\"; echo %s >&2; exit 1; }; rm -f \"$env\"; ",
+			as, shellquote.Quote(install), shellquote.Quote(dest),
+			shellquote.Quote("deploy failed: the files are in place but "+appEnvPath(dest)+" could not be written"))
+	}
 	if after != "" {
-		cmd += fmt.Sprintf("%ssh -lc %s || { echo %s >&2; exit 1; }",
+		fmt.Fprintf(&cmd, "%ssh -lc %s || { echo %s >&2; exit 1; }",
 			as, shellquote.Quote("cd "+shellquote.Quote(dest)+" && "+after),
 			shellquote.Quote("deploy failed: the files are in place but this failed: "+after))
 	}
-	return cmd
+	return cmd.String()
 }

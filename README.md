@@ -220,7 +220,27 @@ temp file, is size-checked, and is unpacked into `path` as `run_as`. Then
 not touched. If `after` fails, the files are already in place and the deploy
 reports the failure.
 
-Files removed from the repository are not removed from the box. A plain `*` in
+A files service can have `secrets:`, the same pointer map as a compose
+service. houseparty resolves them on your machine and the box writes them to
+`<path>/app.env` (mode 0600, owned by `run_as`), after the unpack and before
+`after`. The same rules apply: values travel only on stdin, `--dry-run` lists
+the keys, a failed pointer stops the deploy before the box is touched, and
+`app.env` is replaced whole on every deploy. `after` is where the service
+reads it, or moves it to wherever the service expects its env file.
+
+Files removed from the repository are not removed from the box unless you
+list their directories in `prune`:
+
+```yaml
+    deploy:
+      method: files
+      path: /home/reports/doctor
+      prune: [src, deploy, docs]    # deleted in path before the unpack
+```
+
+Each `prune` entry is relative to `path` and deleted as `run_as` once the whole
+archive has arrived, just before it is unpacked. Anything not listed, such as a
+`.venv`, is kept. A plain `*` in
 a git pathspec also matches `/`, so `*.py` ships every `.py` file in the tree;
 use `:(glob)*.py` for the top level only. Making the archive needs git 2.40 or
 later on the deploying machine.
