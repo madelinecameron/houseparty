@@ -23,7 +23,8 @@ var cmdDeploy = &Command{
 	Args:  "<project> <env> [service]",
 	Short: "Deploy a service (or every deployable service in an env)",
 	Long: `Run the deploy method declared on a service: docker compose (over ssh on the
-target box), a Render deploy, or a custom script. With no service, deploy every
+target box), a Render deploy, a custom script, or files (a git archive of
+origin/<branch> unpacked on the box). With no service, deploy every
 service in the env that declares a deploy config.
 
 Always preview first:
@@ -64,6 +65,11 @@ func runDeploy(ctx *Context, args []string) error {
 		plans[i] = plan
 		if !plan.HasStdin() || ctx.DryRun {
 			continue
+		}
+		if a := plan.Archive; a != nil {
+			if err := a.Fetch(runGit); err != nil {
+				return fmt.Errorf("deploy %s: nothing was changed on %s: %w", svc.Name, svc.Host, err)
+			}
 		}
 		if stdins[i], err = plan.RenderStdin(ctx.Resolver, os.ReadFile); err != nil {
 			return fmt.Errorf("deploy %s: nothing was changed on %s: %w", svc.Name, svc.Host, err)
@@ -177,6 +183,14 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 			fmt.Fprintf(ctx.Out, "%s writes %s (%04o, %s) via stdin from %s\n",
 				ui.Dim("#"), plan.DestPath(f), f.Mode, size, f.Local)
 		}
+		if a := plan.Archive; a != nil {
+			paths := "the whole tree"
+			if len(a.Paths) > 0 {
+				paths = strings.Join(a.Paths, " ")
+			}
+			fmt.Fprintf(ctx.Out, "%s fetches %s in %s and sends git archive of %s via stdin\n",
+				ui.Dim("#"), a.Ref(), a.Checkout, paths)
+		}
 		if l := plan.Login; l != nil {
 			fmt.Fprintf(ctx.Out, "%s docker login %s -u %s, password via stdin (redacted)\n",
 				ui.Dim("#"), l.Host, l.Username)
@@ -186,6 +200,9 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 	}
 
 	fmt.Fprintf(ctx.Err, "%s\n", ui.Info(plan.Note))
+	if a := plan.Archive; a != nil {
+		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("shipping %s (%s, %d bytes)", a.Ref(), a.Rev[:min(12, len(a.Rev))], len(a.Tar))))
+	}
 	if len(plan.AppEnv) > 0 {
 		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("writing %s: %s", plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))))
 	}
@@ -247,4 +264,16 @@ func containsSpace(s string) bool {
 		}
 	}
 	return false
+}
+
+// runGit runs git in dir. A failure carries git's stderr.
+func runGit(dir string, args ...string) ([]byte, error) {
+	c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	out, err := c.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
 }

@@ -27,6 +27,9 @@ type Plan struct {
 	// Login, when set, is the registry the remote command logs in to before
 	// the pre-flight, with the resolved password read from stdin.
 	Login *registry.RegistryLogin
+	// Archive, for a files deploy, is fetched before the deploy and sent on
+	// stdin ahead of everything else.
+	Archive *Archive
 }
 
 // File is one local file a compose deploy writes on the box.
@@ -103,8 +106,10 @@ func Build(svc *registry.Service) (*Plan, error) {
 			Env:  d.Env,
 			Note: fmt.Sprintf("run deploy script for %s", svc.Name),
 		}, nil
+	case "files":
+		return buildFiles(svc)
 	default:
-		return nil, fmt.Errorf("service %q: unknown deploy method %q (compose|render|script)", svc.Name, d.Method)
+		return nil, fmt.Errorf("service %q: unknown deploy method %q (compose|render|script|files)", svc.Name, d.Method)
 	}
 }
 

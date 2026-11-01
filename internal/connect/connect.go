@@ -102,6 +102,9 @@ func sshPlan(via string, svc *registry.Service, opt Options) (*Plan, error) {
 	if svc.SSHPort != 0 {
 		argv = append(argv, "-p", fmt.Sprint(svc.SSHPort))
 	}
+	if svc.SSHJump != "" && via == "" {
+		argv = append(argv, "-J", svc.SSHJump)
+	}
 	argv = append(argv, target(svc, opt))
 	// One element, shell-quoted. ssh joins everything after the target with
 	// spaces and hands the remote login shell a single string to re-split, so
