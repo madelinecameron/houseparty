@@ -270,3 +270,63 @@ func TestDeployStillRecordsWhenPoppyAndMetricsRefuse(t *testing.T) {
 		t.Errorf("metrics pushed %d times, want 1", pushed)
 	}
 }
+
+func TestHistoryReadsTheFleetAndKeepsUnpublishedLocalDeploys(t *testing.T) {
+	base := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	published := history.Record{ID: "a1", Time: base, Project: "acme", Env: "prod", Service: "web", OK: true, Machine: "laptop"}
+	ctx, out := historyCtx(t,
+		published,
+		history.Record{ID: "b2", Time: base.Add(2 * time.Hour), Project: "acme", Env: "prod", Service: "worker", OK: true, Machine: "laptop"},
+	)
+	var asked time.Duration
+	ctx.FleetDeploys = func(since time.Duration) ([]history.Record, error) {
+		asked = since
+		return []history.Record{
+			{ID: "c3", Time: base.Add(time.Hour), Project: "example-ops", Env: "prod", Service: "notifications", OK: true, Machine: "example-workstation"},
+			published,
+		}, nil
+	}
+	ctx.JSON = true
+	if err := runHistory(ctx, []string{"--since", "7d"}); err != nil {
+		t.Fatal(err)
+	}
+	var got []history.Record
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var ids []string
+	for _, r := range got {
+		ids = append(ids, r.ID)
+	}
+	if strings.Join(ids, ",") != "b2,c3,a1" {
+		t.Errorf("ids = %v, want b2,c3,a1", ids)
+	}
+	if asked != 7*24*time.Hour {
+		t.Errorf("asked poppy for %s, want 168h", asked)
+	}
+}
+
+func TestHistoryFallsBackToTheLocalLog(t *testing.T) {
+	ctx, out := historyCtx(t, history.Record{ID: "a1", Time: time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC),
+		Project: "acme", Env: "prod", Service: "web", OK: true})
+	ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) {
+		return nil, errors.New("poppy deploys: exit status 2: unknown command")
+	}
+	if err := runHistory(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "unknown command; showing this machine's log only") || !strings.Contains(out.String(), "web") {
+		t.Errorf("out:\n%s", out)
+	}
+}
+
+func TestHistoryLocalSkipsPoppy(t *testing.T) {
+	ctx, _ := historyCtx(t)
+	ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) {
+		t.Error("--local asked poppy")
+		return nil, nil
+	}
+	if err := runHistory(ctx, []string{"--local"}); err != nil {
+		t.Fatal(err)
+	}
+}

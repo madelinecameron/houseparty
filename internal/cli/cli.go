@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -43,6 +44,9 @@ type Context struct {
 	// SendShipped announces a successful prod deploy as SHIPPED mail. Nil
 	// sends nothing.
 	SendShipped func(client.Shipped) error
+	// FleetDeploys lists deploys newer than since from every machine. Nil,
+	// or an error, means history reads only this machine's log.
+	FleetDeploys func(since time.Duration) ([]history.Record, error)
 
 	reg *registry.Registry // lazily loaded
 }
@@ -181,6 +185,19 @@ func Main(args []string) int {
 			return poppybridge.RecordDeploy(context.Background(), r)
 		},
 		SendShipped: sendShipped,
+	}
+	if poppybridge.Available() {
+		ctx.FleetDeploys = func(since time.Duration) ([]history.Record, error) {
+			out, err := poppybridge.Deploys(context.Background(), since)
+			if err != nil {
+				return nil, err
+			}
+			var records []history.Record
+			if err := json.Unmarshal(out, &records); err != nil {
+				return nil, fmt.Errorf("poppy deploys: %w", err)
+			}
+			return records, nil
+		}
 	}
 	metricsURL := metrics.URL()
 	ctx.PushMetrics = func(r history.Record) error {

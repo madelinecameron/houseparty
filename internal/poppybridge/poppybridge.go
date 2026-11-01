@@ -416,3 +416,28 @@ func configPath() string {
 	}
 	return filepath.Join(dir, "poppy", "config.json")
 }
+
+// deploysTimeout bounds `poppy deploys`, which fetches the hub first.
+const deploysTimeout = 30 * time.Second
+
+// Deploys runs `poppy deploys --json` for deploys newer than since and returns
+// its output: a JSON array of deploy records from every machine, newest first.
+// A poppy without the deploys command fails like any other error.
+func Deploys(ctx context.Context, since time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, deploysTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "poppy", "deploys", "--json", "--since", since.String())
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		// An older poppy answers with its whole usage text; the first line
+		// says what went wrong.
+		msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		if msg != "" {
+			return nil, fmt.Errorf("poppy deploys: %w: %s", err, msg)
+		}
+		return nil, fmt.Errorf("poppy deploys: %w", err)
+	}
+	return out, nil
+}
