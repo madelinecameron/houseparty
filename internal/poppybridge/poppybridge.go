@@ -55,6 +55,10 @@ type machine struct {
 		Daemons   []Daemon  `json:"daemons"`
 		Heartbeat time.Time `json:"heartbeat"`
 	} `json:"Manifest"`
+
+	// Stale is poppy's own judgement of the heartbeat (see poppy
+	// docs/status-json.md). Nil means a poppy too old to say.
+	Stale *bool `json:"stale"`
 }
 
 // daemons reports the published tool list from whichever shape poppy used.
@@ -137,6 +141,30 @@ type repo struct {
 	Head     struct {
 		Unborn bool `json:"unborn"`
 	} `json:"head"`
+
+	// AtRisk and Unpushed are poppy's judgements of this repository. Nil
+	// means a poppy too old to say; then they are derived from the fields
+	// above.
+	AtRisk   *bool `json:"atRisk"`
+	Unpushed *int  `json:"unpushed"`
+}
+
+// atRisk is whether the repository holds work that exists only on this
+// machine, as poppy judges it.
+func (r repo) atRisk() bool {
+	if r.AtRisk != nil {
+		return *r.AtRisk
+	}
+	return derivedAtRisk(r)
+}
+
+// unpushed is how many branches have commits no remote has, as poppy counts
+// them.
+func (r repo) unpushed() int {
+	if r.Unpushed != nil {
+		return *r.Unpushed
+	}
+	return derivedUnpushed(r)
 }
 
 type branch struct {
@@ -202,7 +230,8 @@ func machineNameFor(m machine, r repo) string {
 	return r.Machine
 }
 
-// Stale reports machines whose last heartbeat is older than after.
+// Stale reports machines poppy marks stale. For a poppy that does not say, it
+// falls back to a heartbeat older than after.
 //
 // A machine that stops reporting looks exactly like a machine with nothing to
 // say, which is the failure mode worth naming: every other signal about it goes
@@ -214,10 +243,13 @@ func (f *Fleet) Stale(after time.Duration) []string {
 		// A machine that has never reported a heartbeat is running a poppy too
 		// old to send one, not a machine that has gone away. Saying it is stale
 		// would be a confident wrong answer.
-		if m.Manifest.Heartbeat.IsZero() {
-			continue
-		}
-		if m.Manifest.Heartbeat.Before(cutoff) {
+		switch {
+		case m.Stale != nil:
+			if *m.Stale {
+				out = append(out, m.name())
+			}
+		case m.Manifest.Heartbeat.IsZero():
+		case m.Manifest.Heartbeat.Before(cutoff):
 			out = append(out, m.name())
 		}
 	}
@@ -243,7 +275,7 @@ func (f *Fleet) Totals() FleetTotals {
 			if r.Dirty.total() > 0 {
 				t.Dirty++
 			}
-			if unpushedBranches(r) > 0 {
+			if r.unpushed() > 0 {
 				t.Unpushed++
 			}
 		}
@@ -292,12 +324,12 @@ func (f *Fleet) WIPFor(repoID string) *WIP {
 				continue
 			}
 			seen = true
-			if !atRisk(r) {
+			if !r.atRisk() {
 				continue
 			}
 			w.AtRisk = true
 			w.DirtyFiles += r.Dirty.total()
-			w.Unpushed += unpushedBranches(r)
+			w.Unpushed += r.unpushed()
 			w.Stashes += r.Stashes
 			if !machines[r.Machine] {
 				machines[r.Machine] = true
@@ -311,24 +343,16 @@ func (f *Fleet) WIPFor(repoID string) *WIP {
 	return w
 }
 
-// atRisk mirrors poppy's own notion: work that exists in exactly one place.
-func atRisk(r repo) bool {
-	if r.Broken {
+// derivedAtRisk and derivedUnpushed reproduce poppy's rules for a poppy
+// that predates the atRisk and unpushed fields. A newer poppy's fields win.
+func derivedAtRisk(r repo) bool {
+	if r.Broken || r.Dirty.total() > 0 || r.Stashes > 0 || derivedUnpushed(r) > 0 {
 		return true
 	}
-	if r.Dirty.total() > 0 || r.Stashes > 0 {
-		return true
-	}
-	if unpushedBranches(r) > 0 {
-		return true
-	}
-	// A repo with commits but no remote at all is local-only.
 	return len(r.Remotes) == 0 && !r.Head.Unborn
 }
 
-// unpushedBranches counts branches holding commits no remote has. A repo without
-// a remote is handled by atRisk's local-only case, not counted per-branch.
-func unpushedBranches(r repo) int {
+func derivedUnpushed(r repo) int {
 	if len(r.Remotes) == 0 {
 		return 0
 	}
