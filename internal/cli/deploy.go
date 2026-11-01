@@ -85,8 +85,8 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 		err := deployOne(ctx, svc, plans[i], stdins[i])
 		rolledBackTo, rolledBack := "", false
-		if err == nil && rollback {
-			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous)
+		if rollback {
+			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous, err)
 		}
 		if !ctx.DryRun {
 			recordDeploy(ctx, m.Env, svc, start, err, rolledBackTo, rolledBack)

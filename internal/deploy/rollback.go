@@ -12,7 +12,30 @@ import (
 var (
 	commitRe  = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 	imageIDRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	// composeServiceRe is what compose accepts as a service name.
+	composeServiceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 )
+
+// A whole-stack compose rollback target is every service's image id, written
+// as "svc=sha256:...,svc2=sha256:..." in service order.
+func stackPairs(previous string) []string {
+	return strings.Split(previous, ",")
+}
+
+// DescribePrevious shortens a rollback target for messages.
+func DescribePrevious(previous string) string {
+	if strings.Contains(previous, "=") {
+		n := len(stackPairs(previous))
+		if n == 1 {
+			return "1 service's previous image"
+		}
+		return fmt.Sprintf("%d services' previous images", n)
+	}
+	if len(previous) > 19 {
+		return previous[:19]
+	}
+	return previous
+}
 
 // PreviousCommand is the remote shell that prints what a service runs now,
 // read before a deploy so a rollback can put it back: the commit in
@@ -32,7 +55,16 @@ func PreviousCommand(svc *registry.Service) ([]string, error) {
 		return []string{"sh", "-c", read}, nil
 	case "compose":
 		if d.Service == "" {
-			return nil, fmt.Errorf("service %q: rollback needs deploy.service", svc.Name)
+			// Every container of the project, one-shots that have exited
+			// included, limited to the services a whole-stack `up` starts
+			// (no profiled ones), one line per service: "svc sha256:...".
+			read := fmt.Sprintf(`cd %s && active=$(docker compose config --services) && `+
+				`docker compose ps -a -q | while read -r cid; do `+
+				`docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.Image}}' "$cid"; done | `+
+				`while read -r s i; do printf '%%s\n' "$active" | grep -qxF "$s" && echo "$s $i"; done | `+
+				`sort | awk '!seen[$1]++'`,
+				shellquote.Quote(d.Path))
+			return []string{"sh", "-c", read}, nil
 		}
 		read := fmt.Sprintf(`cd %s && id=$(docker compose ps -a -q %s | head -n 1) && { [ -z "$id" ] || docker inspect -f '{{.Image}}' "$id"; }`,
 			shellquote.Quote(d.Path), shellquote.Quote(d.Service))
@@ -49,6 +81,21 @@ func ParsePrevious(svc *registry.Service, out string) (string, error) {
 	v := strings.TrimSpace(out)
 	if v == "" {
 		return "", nil
+	}
+	if svc.Deploy.Method == "compose" && svc.Deploy.Service == "" {
+		lines, sep := strings.Split(v, "\n"), " "
+		if strings.Contains(v, "=") {
+			lines, sep = stackPairs(v), "="
+		}
+		var pairs []string
+		for _, line := range lines {
+			s, id, ok := strings.Cut(strings.TrimSpace(line), sep)
+			if !ok || !composeServiceRe.MatchString(s) || !imageIDRe.MatchString(id) {
+				return "", fmt.Errorf("service %q: %q is not a compose service and image id houseparty can roll back to", svc.Name, line)
+			}
+			pairs = append(pairs, s+"="+id)
+		}
+		return strings.Join(pairs, ","), nil
 	}
 	re := commitRe
 	if svc.Deploy.Method == "compose" {
@@ -89,6 +136,9 @@ func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 		p.Note = "roll back: " + strings.Replace(p.Note, "origin/"+p.Archive.Branch, previous[:12], 1)
 		return p, nil
 	case "compose":
+		if d.Service == "" {
+			return buildStackRollback(svc, previous)
+		}
 		svcQ := shellquote.Quote(d.Service)
 		cmd := fmt.Sprintf(
 			`id=$(docker compose ps -a -q %s | head -n 1) && [ -n "$id" ] && `+
@@ -109,4 +159,42 @@ func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 	default:
 		return nil, fmt.Errorf("service %q: deploy method %q cannot roll back", svc.Name, d.Method)
 	}
+}
+
+// buildStackRollback puts back every service of a whole-stack compose deploy:
+// each previous image id is tagged as that service's current image ref (read
+// from its container), then the stack comes up without pulling. One-shot
+// services are in the list too, so a gate or migration runs again on its old
+// image, and `up` waits for it the way the deploy did. Two services that share
+// a ref but ran different images cannot both get theirs back; that warns and
+// the last one wins.
+func buildStackRollback(svc *registry.Service, previous string) (*Plan, error) {
+	d := svc.Deploy
+	pairs := stackPairs(previous)
+	quoted := make([]string, len(pairs))
+	for i, p := range pairs {
+		s, id, ok := strings.Cut(p, "=")
+		if !ok || !composeServiceRe.MatchString(s) || !imageIDRe.MatchString(id) {
+			return nil, fmt.Errorf("service %q: %q is not a compose service and image id", svc.Name, p)
+		}
+		quoted[i] = shellquote.Quote(p)
+	}
+	cmd := "set -- " + strings.Join(quoted, " ") + "; tagged=; " +
+		`for p; do s=${p%%=*}; img=${p#*=}; ` +
+		`cid=$(docker compose ps -a -q "$s" | head -n 1); ` +
+		`if [ -z "$cid" ]; then echo "rollback: $s has no container now; skipped" >&2; continue; fi; ` +
+		`ref=$(docker inspect -f '{{.Config.Image}}' "$cid") && [ -n "$ref" ] || ` +
+		`{ echo "rollback failed: could not read the image of $s" >&2; exit 1; }; ` +
+		`case " $tagged " in *" $ref=$img "*) continue ;; *" $ref="*) ` +
+		`echo "warning: $ref is shared by services that ran different images; $s's wins" >&2 ;; esac; ` +
+		`docker tag "$img" "$ref" || { echo "rollback failed: could not tag $img as $ref" >&2; exit 1; }; ` +
+		`tagged="$tagged $ref=$img"; done; ` +
+		`docker compose up -d --pull never || { echo ` +
+		shellquote.Quote("rollback failed: the stack did not come up on its previous images") + ` >&2; exit 1; }`
+	return &Plan{
+		Argv:   []string{"sh", "-c", cmd},
+		Dir:    d.Path,
+		Remote: svc,
+		Note:   fmt.Sprintf("roll back: whole stack for %s on %s to %s", svc.Name, svc.Host, DescribePrevious(previous)),
+	}, nil
 }

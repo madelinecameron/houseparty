@@ -177,3 +177,60 @@ func TestDryRunSaysItWillCheckHealth(t *testing.T) {
 		t.Errorf("a dry run must not touch the box: %v", err)
 	}
 }
+
+// A deploy whose own command fails after changing the box (here `after`
+// refuses the bad state, as a failed one-shot gate stops compose up) still
+// checks health and rolls back.
+func TestFailedDeployCommandStillRollsBackWhenUnhealthy(t *testing.T) {
+	f := newRollbackFixture(t)
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job"}); err != nil {
+		t.Fatalf("first deploy: %v\n%s", err, f.out)
+	}
+	good := f.commits[0]
+	f.setAfter(t, "grep -q good state.txt")
+	f.commit(t, "bad")
+	err := runDeploy(f.ctx, []string{"proj", "prod", "job"})
+	if err == nil || !strings.Contains(err.Error(), "and the health check failed after it") || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("err = %v\n%s", err, f.out)
+	}
+	if got := f.read(t, "REVISION"); got != good {
+		t.Errorf("REVISION = %s, want %s", got, good)
+	}
+	recs, _, _ := history.Read(history.Path(f.home))
+	if r := recs[len(recs)-1]; r.Outcome() != "rolled_back" {
+		t.Errorf("record = %+v", r)
+	}
+}
+
+// A failed deploy that left the service healthy keeps its own error and
+// does not roll back.
+func TestFailedDeployCommandThatStaysHealthyDoesNotRollBack(t *testing.T) {
+	f := newRollbackFixture(t)
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job"}); err != nil {
+		t.Fatalf("first deploy: %v\n%s", err, f.out)
+	}
+	f.setAfter(t, "false")
+	f.commit(t, "good again")
+	err := runDeploy(f.ctx, []string{"proj", "prod", "job"})
+	if err == nil || strings.Contains(err.Error(), "rolled back") || strings.Contains(err.Error(), "health check failed") {
+		t.Fatalf("err = %v\n%s", err, f.out)
+	}
+	recs, _, _ := history.Read(history.Path(f.home))
+	if r := recs[len(recs)-1]; r.Outcome() != "failed" || r.RolledBackTo != "" {
+		t.Errorf("record = %+v", r)
+	}
+}
+
+func (f *rollbackFixture) setAfter(t *testing.T, after string) {
+	t.Helper()
+	path := filepath.Join(f.ctx.Cfg.RegistryPath, "prod.yaml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := strings.Replace(string(b), "after: cat state.txt > after.log", "after: "+after, 1)
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.ctx.reg = nil
+}
