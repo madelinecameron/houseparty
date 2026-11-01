@@ -18,7 +18,7 @@ var rec = history.Record{
 }
 
 func TestLines(t *testing.T) {
-	want := `houseparty_deploy_total{project="example-ops",env="prod",service="notifications",outcome="ok"} 1 1793534400000
+	want := `houseparty_deploy_timestamp_seconds{project="example-ops",env="prod",service="notifications",outcome="ok"} 1793534400 1793534400000
 houseparty_deploy_duration_seconds{project="example-ops",env="prod",service="notifications",outcome="ok"} 1.5 1793534400000
 `
 	if got := Lines(rec); got != want {
@@ -60,5 +60,32 @@ func TestPushReportsAFailure(t *testing.T) {
 	defer srv.Close()
 	if err := Push(context.Background(), nil, srv.URL, rec); err == nil || !strings.Contains(err.Error(), "bad line") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestURLDefaultsToTheFixtureStore(t *testing.T) {
+	t.Setenv(URLEnv, "")
+	if got := URL(); got != DefaultURL {
+		t.Errorf("URL() = %q, want %q", got, DefaultURL)
+	}
+	t.Setenv(URLEnv, "https://metrics.example.invalid:8428")
+	if got := URL(); got != "https://metrics.example.invalid:8428" {
+		t.Errorf("URL() = %q", got)
+	}
+}
+
+func TestPushGivesUpOnAStoreThatDoesNotAnswer(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	start := time.Now()
+	if err := Push(context.Background(), nil, srv.URL, rec); err == nil {
+		t.Fatal("a store that never answered was reported as a success")
+	}
+	if took := time.Since(start); took > Timeout+time.Second {
+		t.Errorf("push took %s, want about %s", took, Timeout)
 	}
 }

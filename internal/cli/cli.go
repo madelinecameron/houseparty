@@ -177,10 +177,9 @@ func Main(args []string) int {
 			return poppybridge.RecordDeploy(context.Background(), r)
 		},
 	}
-	if url := os.Getenv(metrics.URLEnv); url != "" {
-		ctx.PushMetrics = func(r history.Record) error {
-			return metrics.Push(context.Background(), nil, url, r)
-		}
+	metricsURL := metrics.URL()
+	ctx.PushMetrics = func(r history.Record) error {
+		return metrics.Push(context.Background(), nil, metricsURL, r)
 	}
 
 	if err := cmd.Run(ctx, subArgs); err != nil {
