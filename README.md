@@ -277,6 +277,11 @@ otherwise. If the service never passes, houseparty redeploys what ran before:
   `docker compose up -d --pull never <service>`. When the image tag changes on
   every release, the new tag points at the old image on that box until the
   next pull.
+  When several Compose services share an image ref, only the named service is
+  recreated. The others keep running their containers, but the shared tag now
+  names the old image, so a later `up` without a pull starts them on it.
+  houseparty deploys always pull first, so this only affects an `up` run by
+  hand. The rollback prints a warning when the ref is shared.
 
 The deploy is recorded as failed either way. When the rollback worked, the
 history record has `rolled_back: true` and `rolled_back_to`, `houseparty
