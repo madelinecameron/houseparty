@@ -160,8 +160,15 @@ func Build(svc *registry.Service) (*Plan, error) {
 // `condition: service_completed_successfully` and Compose v5.3.1, the dry run
 // hangs when the one-shot container has never been created, and exits 1 when
 // its last run failed, so one bad run would block every later deploy. With
-// --no-deps both pass, and an empty image still fails, for one service and
-// for the whole stack. The real `up -d` still starts and waits for them.
+// --no-deps both pass and an empty image still fails. The real `up -d` still
+// starts and waits for them.
+//
+// A whole-stack deploy names no service, so every service is a target of
+// the dry run and --no-deps does not help: on a fresh stack it still waits
+// on the one-shot forever (Compose v5.3.1). It checks with `config --quiet`
+// instead. That misses only profiled services, and a whole-stack `up` does
+// not start those, while it does fail on an empty image in any service it
+// starts.
 //
 // Deliberately generic: it never assumes the stack, only that a compose project
 // which will not load cannot be deployed.
@@ -171,16 +178,18 @@ func composeCommand(target, dir string) string {
 		envPath = dir + "/.env"
 	}
 	subject := "this stack"
+	check := "docker compose config --quiet"
 	if target != "" {
 		subject = strings.TrimSpace(target)
+		check = "docker compose up --dry-run --no-recreate --no-deps -d" + target + " >/dev/null"
 	}
 	return fmt.Sprintf(
-		"docker compose up --dry-run --no-recreate --no-deps -d%s >/dev/null || { "+
+		"%s || { "+
 			"echo \"deploy aborted: compose cannot start %s (error above)\" >&2; "+
 			"echo \"a variable it needs is read from %s — check that it is set\" >&2; "+
 			"exit 1; }; "+
 			"docker compose pull%s && docker compose up -d%s",
-		target, subject, envPath, target, target)
+		check, subject, envPath, target, target)
 }
 
 // joinDir is name as it appears on the box, for messages.
