@@ -47,6 +47,10 @@ type Context struct {
 	// FleetDeploys lists deploys newer than since from every machine. Nil,
 	// or an error, means history reads only this machine's log.
 	FleetDeploys func(since time.Duration) ([]history.Record, error)
+	// HealthWithin and HealthEvery bound the health check after a deploy
+	// with rollback. Zero means DefaultHealthWithin and DefaultHealthEvery.
+	HealthWithin time.Duration
+	HealthEvery  time.Duration
 
 	reg *registry.Registry // lazily loaded
 }

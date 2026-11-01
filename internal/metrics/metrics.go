@@ -7,11 +7,15 @@
 //	houseparty_deploy_timestamp_seconds{project,env,service,outcome}  when it started, in Unix seconds
 //	houseparty_deploy_duration_seconds{project,env,service,outcome}   how long it took
 //
+// outcome is ok, failed, or rolled_back: the deploy failed its health check
+// and houseparty put the previous revision back. Count every failed deploy
+// with outcome!="ok".
+//
 // Neither is a counter. One sample is one deploy, so deploys are counted with
 // count_over_time, never rate or increase:
 //
 //	sum by (project, env, service) (count_over_time(houseparty_deploy_timestamp_seconds[7d]))
-//	sum(count_over_time(houseparty_deploy_timestamp_seconds{outcome="failed"}[1d]))
+//	sum(count_over_time(houseparty_deploy_timestamp_seconds{outcome!="ok"}[1d]))
 //	max by (project, env, service) (last_over_time(houseparty_deploy_timestamp_seconds{outcome="ok"}[30d]))
 package metrics
 
@@ -46,10 +50,7 @@ const Timeout = 2 * time.Second
 
 // Lines renders a deploy as Prometheus text exposition lines.
 func Lines(r history.Record) string {
-	outcome := "ok"
-	if !r.OK {
-		outcome = "failed"
-	}
+	outcome := r.Outcome()
 	labels := fmt.Sprintf(`project="%s",env="%s",service="%s",outcome="%s"`,
 		escape(r.Project), escape(r.Env), escape(r.Service), outcome)
 	ms := r.Time.UnixMilli()

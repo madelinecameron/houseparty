@@ -519,3 +519,32 @@ func TestSSHJumpIsSSHOnly(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestValidateRollback(t *testing.T) {
+	ok := filesEnv(&Deploy{Checkout: "/src", Path: "/x", Rollback: true})
+	ok.Services[0].Health = &Health{Cmd: "true"}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid rollback rejected: %v", err)
+	}
+	okCompose := composeService(&Deploy{Service: "app", Rollback: true})
+	okCompose.Services[0].Health = &Health{HTTP: "http://box/healthz"}
+	if err := okCompose.Validate(); err != nil {
+		t.Fatalf("valid compose rollback rejected: %v", err)
+	}
+
+	noHealth := filesEnv(&Deploy{Checkout: "/src", Path: "/x", Rollback: true})
+	if err := noHealth.Validate(); err == nil || !strings.Contains(err.Error(), "needs a health check") {
+		t.Errorf("no health: err = %v", err)
+	}
+	wholeStack := composeService(&Deploy{Rollback: true})
+	wholeStack.Services[0].Health = &Health{TCP: "box:80"}
+	if err := wholeStack.Validate(); err == nil || !strings.Contains(err.Error(), "needs deploy.service") {
+		t.Errorf("whole stack: err = %v", err)
+	}
+	script := composeService(&Deploy{Rollback: true})
+	script.Services[0].Deploy.Method, script.Services[0].Deploy.Command = "script", "true"
+	script.Services[0].Health = &Health{TCP: "box:80"}
+	if err := script.Validate(); err == nil || !strings.Contains(err.Error(), "only to methods compose and files") {
+		t.Errorf("script: err = %v", err)
+	}
+}

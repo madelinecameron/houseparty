@@ -248,6 +248,48 @@ later on the deploying machine.
 With `source.revision_from: file`, provenance reads `<path>/REVISION`, through
 `sudo -n -u <run_as>` when `run_as` is set.
 
+#### Rollback
+
+Rollback is opt-in per service with `deploy.rollback: true`. It works for
+`files` deploys and for `compose` deploys that name one `deploy.service`, and
+it needs a `health` check:
+
+```yaml
+  - name: api
+    health:
+      cmd: curl -fsS -o /dev/null http://127.0.0.1:8080/healthz   # runs on the box
+    deploy:
+      method: files
+      rollback: true
+```
+
+Before the deploy, houseparty reads what the service runs now: the commit in
+`<path>/REVISION` for files, the running container's image id for compose.
+After a deploy that succeeded, it probes the health check for up to 60 seconds,
+every 3 seconds. `health.http` and `health.tcp` are probed from your machine;
+`health.cmd` runs on the box for a service reached over ssh, and locally
+otherwise. If the service never passes, houseparty redeploys what ran before:
+
+- **files**: the previous commit's archive from the local checkout, with the
+  same `secrets`, `prune` and `after`. The checkout must still have that
+  commit.
+- **compose**: `docker tag <previous image id> <the service's image>` and then
+  `docker compose up -d --pull never <service>`. When the image tag changes on
+  every release, the new tag points at the old image on that box until the
+  next pull.
+
+The deploy is recorded as failed either way. When the rollback worked, the
+history record has `rolled_back: true` and `rolled_back_to`, `houseparty
+history` shows it as `rolled back`, and the metric's `outcome` label is
+`rolled_back` rather than `failed`. Then houseparty checks health again and
+says if the old revision is unhealthy too. A first deploy, or a box with no
+`REVISION`, has nothing to go back to and just fails. A deploy whose own
+command fails does not roll back; only the health check triggers it.
+
+Rollback is off by default because redeploying the old revision runs its
+`after` again, and that is not safe for every service (an old migration, for
+instance).
+
 ### Preview lifecycle
 
 Disposable environments declare their expiry and exact cleanup command in the

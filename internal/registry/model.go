@@ -225,6 +225,12 @@ type Deploy struct {
 	// Prune lists paths inside Path that a files deploy deletes before it
 	// unpacks, so files removed from the repository do not linger there.
 	Prune []string `yaml:"prune,omitempty" json:"prune,omitempty"`
+
+	// Rollback, for compose (one deploy.service) and files deploys, probes the
+	// service's health after the deploy and, when it stays unhealthy,
+	// redeploys what ran before: the previous image, or the previous
+	// REVISION's archive.
+	Rollback bool `yaml:"rollback,omitempty" json:"rollback,omitempty"`
 }
 
 // RegistryLogin names a container registry and the account to log in as.

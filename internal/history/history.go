@@ -36,6 +36,25 @@ type Record struct {
 	Repo     string `json:"repo,omitempty"`
 	Branch   string `json:"branch,omitempty"`
 	Revision string `json:"revision,omitempty"`
+
+	// RolledBackTo is what a deploy with rollback tried to put back after its
+	// health check failed: a commit or an image id. RolledBack is true when
+	// that redeploy succeeded. Either way the deploy itself is not OK.
+	RolledBackTo string `json:"rolled_back_to,omitempty"`
+	RolledBack   bool   `json:"rolled_back,omitempty"`
+}
+
+// Outcome is ok, failed, or rolled_back for a failed deploy that was
+// replaced by what ran before.
+func (r Record) Outcome() string {
+	switch {
+	case r.OK:
+		return "ok"
+	case r.RolledBack:
+		return "rolled_back"
+	default:
+		return "failed"
+	}
 }
 
 // NewID derives a record's id from when, where and what was deployed, so the
