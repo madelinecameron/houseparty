@@ -217,3 +217,52 @@ func TestDeploysReportsPoppysComplaint(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// poppy's judgements win over anything houseparty could derive. Each repo
+// below says the opposite of what its raw fields would give.
+const judgedFleetJSON = `{"Machines":[
+  {"Manifest":{"machine":"laptop","heartbeat":"2020-01-01T00:00:00Z"},"stale":false,"atRisk":1,"unpushed":1,
+   "Repos":[
+    {"repoId":"r1","machine":"laptop","remotes":{"origin":"x"},
+     "branches":[{"sha":"a","upstream":"origin/main","ahead":0}],
+     "dirty":{"staged":0,"unstaged":0,"untracked":0,"unmerged":0},
+     "atRisk":true,"unpushed":3},
+    {"repoId":"r2","machine":"laptop","remotes":{"origin":"x"},
+     "dirty":{"staged":4,"unstaged":0,"untracked":0,"unmerged":0},
+     "atRisk":false,"unpushed":0}]},
+  {"Manifest":{"machine":"devbox","heartbeat":"2999-01-01T00:00:00Z"},"stale":true,"Repos":[]}
+]}`
+
+func TestPoppysJudgementsWin(t *testing.T) {
+	var f Fleet
+	if err := json.Unmarshal([]byte(judgedFleetJSON), &f); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.WIPFor("r1"); w == nil || !w.AtRisk || w.Unpushed != 3 {
+		t.Errorf("r1 = %+v, want at risk with 3 unpushed from poppy", w)
+	}
+	if w := f.WIPFor("r2"); w == nil || w.AtRisk {
+		t.Errorf("r2 = %+v, want not at risk because poppy says so", w)
+	}
+	if got := f.Totals(); got.Unpushed != 1 || got.Dirty != 1 {
+		t.Errorf("totals = %+v, want 1 unpushed (poppy) and 1 dirty", got)
+	}
+	if got := f.Stale(time.Hour); len(got) != 1 || got[0] != "devbox" {
+		t.Errorf("stale = %v, want [devbox] from poppy's flags", got)
+	}
+}
+
+func TestOlderPoppyFallsBackToDerivedRules(t *testing.T) {
+	f := parseFleet(t)
+	if w := f.WIPFor("abc123"); w == nil || !w.AtRisk || w.Unpushed != 1 {
+		t.Errorf("abc123 = %+v, want derived at risk with 1 unpushed", w)
+	}
+	const old = `{"Machines":[{"Manifest":{"machine":"m","heartbeat":"2020-01-01T00:00:00Z"},"Repos":[]}]}`
+	var g Fleet
+	if err := json.Unmarshal([]byte(old), &g); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Stale(time.Hour); len(got) != 1 || got[0] != "m" {
+		t.Errorf("stale = %v, want [m] from the heartbeat", got)
+	}
+}
