@@ -16,6 +16,7 @@ import (
 	"example.invalid/legacy/mailbox/client"
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/metrics"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -38,9 +39,13 @@ type Context struct {
 	// PublishDeploy hands a recorded deploy to the fleet. Nil publishes
 	// nothing.
 	PublishDeploy func(history.Record) error
-	// PushMetrics sends a recorded deploy to the metrics store. Nil sends
+	// PushMetrics sends a recorded deploy, and what LeadTime measured for it
+	// (nil when nothing was), to the metrics store. Nil sends nothing.
+	PushMetrics func(history.Record, *leadtime.Report) error
+	// LeadTime measures a successful deploy against its source branch, given
+	// the revision the service ran before ("" when unknown). Nil measures
 	// nothing.
-	PushMetrics func(history.Record) error
+	LeadTime func(r history.Record, previous string) (*leadtime.Report, error)
 	// SendShipped announces a successful prod deploy as SHIPPED mail. Nil
 	// sends nothing.
 	SendShipped func(client.Shipped) error
@@ -204,9 +209,10 @@ func Main(args []string) int {
 		}
 	}
 	metricsURL := metrics.URL()
-	ctx.PushMetrics = func(r history.Record) error {
-		return metrics.Push(context.Background(), nil, metricsURL, r)
+	ctx.PushMetrics = func(r history.Record, lt *leadtime.Report) error {
+		return metrics.Push(context.Background(), nil, metricsURL, r, lt)
 	}
+	ctx.LeadTime = githubLeadTime
 
 	if err := cmd.Run(ctx, subArgs); err != nil {
 		// An empty message means the command already printed everything useful

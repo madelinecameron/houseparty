@@ -2,6 +2,7 @@ package provenance
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -205,5 +206,96 @@ func TestPlanRead_FileReadsAsRunAs(t *testing.T) {
 	want := []string{"sudo", "-n", "-u", "bot", "cat", "/home/bot/scripts/REVISION"}
 	if !reflect.DeepEqual(read.RemoteCmd, want) {
 		t.Errorf("RemoteCmd = %v, want %v", read.RemoteCmd, want)
+	}
+}
+
+func TestPlanRead_ComposeServiceDefaultsToItsImage(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "example-app",
+		Connect: registry.ConnectSSH,
+		Host:    "box",
+		Deploy:  &registry.Deploy{Method: "compose", Path: "/srv/example-app", Service: "app"},
+		Source:  &registry.Source{Repo: "https://github.com/o/example-app"},
+	}
+	read, err := PlanRead(svc)
+	if err != nil || read == nil {
+		t.Fatalf("read = %+v, err = %v", read, err)
+	}
+	cmd := read.RemoteCmd[len(read.RemoteCmd)-1]
+	for _, want := range []string{"cd '/srv/example-app'", "docker compose ps -q 'app'", "org.opencontainers.image.revision", ".Config.Image"} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("%q is missing %q", cmd, want)
+		}
+	}
+	if read.Method != registry.RevisionFromImageLabel {
+		t.Errorf("method = %q", read.Method)
+	}
+}
+
+func TestPlanRead_NoDefaultWithoutRepoOrTarget(t *testing.T) {
+	for name, svc := range map[string]*registry.Service{
+		"no repo": {Name: "web", Connect: registry.ConnectSSH, Host: "box",
+			Deploy: &registry.Deploy{Method: "compose", Path: "/srv/app", Service: "app"},
+			Source: &registry.Source{Branch: "main"}},
+		"whole stack": {Name: "web", Connect: registry.ConnectSSH, Host: "box",
+			Deploy: &registry.Deploy{Method: "compose", Path: "/srv/app"},
+			Source: &registry.Source{Repo: "r"}},
+		"files": {Name: "web", Connect: registry.ConnectSSH, Host: "box",
+			Deploy: &registry.Deploy{Method: "files", Path: "/srv/app", Service: "app"},
+			Source: &registry.Source{Repo: "r"}},
+		"no shell": {Name: "web", Connect: registry.ConnectProviderAPI,
+			Deploy: &registry.Deploy{Method: "compose", Path: "/srv/app", Service: "app"},
+			Source: &registry.Source{Repo: "r"}},
+	} {
+		if read, err := PlanRead(svc); read != nil || err != nil {
+			t.Errorf("%s: read = %+v, err = %v", name, read, err)
+		}
+	}
+}
+
+func TestPlanRead_ImageLabelPrefersNamedContainer(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "promptwatch",
+		Connect: registry.ConnectSSH,
+		Host:    "box",
+		Deploy:  &registry.Deploy{Method: "compose", Path: "/srv/pw", Service: "pw"},
+		Source:  &registry.Source{Repo: "r", RevisionFrom: registry.RevisionFromImageLabel, Container: "promptwatch"},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := read.RemoteCmd[len(read.RemoteCmd)-1]
+	if strings.Contains(cmd, "compose") || !strings.HasSuffix(cmd, "'promptwatch'") {
+		t.Errorf("cmd = %q", cmd)
+	}
+}
+
+func TestParseImageRevision(t *testing.T) {
+	for raw, want := range map[string]string{
+		"abcdef0123456789abcdef0123456789abcdef01 ghcr.io/o/example-app:sha-abcdef0\n": "abcdef0123456789abcdef0123456789abcdef01",
+		" ghcr.io/o/example-app:sha-abcdef0\n":                                         "abcdef0",
+		" ghcr.io/o/example-app:ABCDEF0":                                               "abcdef0",
+		"<no value> ghcr.io/o/example-app:sha-abcdef0":                                 "abcdef0",
+		" ghcr.io/o/example-app:latest":                                                "",
+		" registry:5000/example-app":                                                   "",
+		"":                                                                             "",
+		"v1.2.3 ghcr.io/o/example-app:sha-abcdef0":                                     "abcdef0",
+		"abc1234def ghcr.io/o/example-app:latest":                                      "abc1234def",
+	} {
+		if got := ParseImageRevision(raw); got != want {
+			t.Errorf("ParseImageRevision(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestReadParseByMethod(t *testing.T) {
+	image := &Read{Method: registry.RevisionFromImageLabel}
+	if got := image.Parse(" ghcr.io/o/app:sha-abcdef1"); got != "abcdef1" {
+		t.Errorf("image parse = %q", got)
+	}
+	file := &Read{Method: registry.RevisionFromFile}
+	if got := file.Parse("abcdef1\n"); got != "abcdef1" {
+		t.Errorf("file parse = %q", got)
 	}
 }

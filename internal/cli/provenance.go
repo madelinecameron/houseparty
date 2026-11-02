@@ -32,7 +32,9 @@ from and how to read the running revision via a 'source' block:
 
 The running revision is read over the service's own connect method (image-label
 inspects the running container, file reads a REVISION file, both on the box;
-render-api queries Render); the repo tip comes from 'git ls-remote'. Use
+render-api queries Render); the repo tip comes from 'git ls-remote'. A compose
+service with a repo and a deploy.service needs no revision_from: its
+container's image revision label is read, or its tag when the tag is a commit. Use
 --dry-run to print how each revision would be read without touching anything.
 
   houseparty provenance                 # every service in the registry
@@ -187,7 +189,7 @@ func (ctx *Context) readDeployed(svc *registry.Service, read *provenance.Read) (
 	if err != nil {
 		return "", err
 	}
-	return provenance.ParseRevision(out), nil
+	return read.Parse(out), nil
 }
 
 // readRepoTip asks the remote for a branch's tip SHA without cloning.

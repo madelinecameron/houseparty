@@ -6,12 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
@@ -161,6 +163,27 @@ func TestHistoryListsNewestFirstAndFilters(t *testing.T) {
 	if got := run("nope"); len(got) != 0 {
 		t.Errorf("unknown project = %+v", got)
 	}
+	for _, args := range [][]string{
+		{"acme", "prod", "worker"},
+		{"acme/prod/worker"},
+		{"acme prod worker"},
+		{"acme prod", "--since", "7d", "worker"},
+		{"--since", "7d", "acme", "prod", "worker"},
+	} {
+		if got := services(run(args...)); got != "worker" {
+			t.Errorf("%q = %s", args, got)
+		}
+	}
+}
+
+func TestHistorySaysWhichFilterMatchedNothing(t *testing.T) {
+	ctx, out := historyCtx(t, history.Record{Time: time.Now(), Project: "acme", Env: "prod", Service: "web", OK: true})
+	if err := runHistory(ctx, []string{"acme", "dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "no deploys of acme/dev recorded") {
+		t.Errorf("out = %s", out)
+	}
 }
 
 func TestHistoryTable(t *testing.T) {
@@ -256,7 +279,7 @@ func TestDeployStillRecordsWhenPoppyAndMetricsRefuse(t *testing.T) {
 	ctx, out := deployCtx(t, secrets.Default())
 	ctx.PublishDeploy = func(history.Record) error { return errors.New("hub unreachable") }
 	pushed := 0
-	ctx.PushMetrics = func(history.Record) error { pushed++; return errors.New("store down") }
+	ctx.PushMetrics = func(history.Record, *leadtime.Report) error { pushed++; return errors.New("store down") }
 	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
 		t.Fatalf("a poppy failure failed the deploy: %v", err)
 	}
@@ -328,5 +351,95 @@ func TestHistoryLocalSkipsPoppy(t *testing.T) {
 	}
 	if err := runHistory(ctx, []string{"--local"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeployRecordsAComposeImageRevision(t *testing.T) {
+	home := isolatedHome(t)
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *'compose ps -q'*) echo ' ghcr.io/example/proj:sha-abc1234';; *) cat >/dev/null;; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	manifest := strings.Replace(sourcedManifest, "      revision_from: file\n      revision_path: /srv/proj/REVISION\n", "", 1)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "prod.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	ctx := &Context{Cfg: &config.Config{RegistryPath: root}, Out: &out, Err: &out, Resolver: secrets.Default()}
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	got, _, _ := history.Read(history.Path(home))
+	if len(got) != 1 || got[0].Revision != "abc1234" {
+		t.Fatalf("records = %+v\n%s", got, out.String())
+	}
+}
+
+func TestDeployMeasuresLeadTimeFromThePreviousRevision(t *testing.T) {
+	isolatedHome(t)
+	dir := t.TempDir()
+	revFile := filepath.Join(dir, "rev")
+	script := "#!/bin/sh\ncase \"$*\" in *'compose ps -q'*) echo \"$(cat " + revFile + ") ghcr.io/example/proj:latest\";; *) cat >/dev/null;; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	manifest := strings.Replace(sourcedManifest, "      revision_from: file\n      revision_path: /srv/proj/REVISION\n", "", 1)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "prod.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	var previous []string
+	var reports []*leadtime.Report
+	clock := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	ctx := &Context{
+		Cfg: &config.Config{RegistryPath: root}, Out: &out, Err: &out, Resolver: secrets.Default(),
+		Now: func() time.Time { clock = clock.Add(time.Second); return clock },
+		LeadTime: func(r history.Record, prev string) (*leadtime.Report, error) {
+			previous = append(previous, prev)
+			if prev == "" {
+				return nil, errors.New("github unreachable")
+			}
+			return &leadtime.Report{Ahead: 1}, nil
+		},
+		PushMetrics: func(_ history.Record, lt *leadtime.Report) error { reports = append(reports, lt); return nil },
+	}
+	for _, rev := range []string{"aaaaaaa1111", "bbbbbbb2222"} {
+		if err := os.WriteFile(revFile, []byte(rev), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+			t.Fatalf("a lead time failure failed the deploy: %v\n%s", err, out.String())
+		}
+	}
+	if !reflect.DeepEqual(previous, []string{"", "aaaaaaa1111"}) {
+		t.Errorf("previous revisions = %q", previous)
+	}
+	if len(reports) != 2 || reports[0] != nil || reports[1] == nil || reports[1].Ahead != 1 {
+		t.Errorf("pushed reports = %+v", reports)
+	}
+	if !strings.Contains(out.String(), "github unreachable") {
+		t.Errorf("the lead time failure was not reported: %s", out.String())
+	}
+}
+
+func TestDeploySkipsLeadTimeWithoutARevision(t *testing.T) {
+	isolatedHome(t)
+	fakeSSH(t)
+	t.Setenv("HP_TEST_STRIPE", "s")
+	t.Setenv("HP_TEST_DB", "d")
+	ctx, out := deployCtx(t, secrets.Default())
+	ctx.LeadTime = func(history.Record, string) (*leadtime.Report, error) {
+		t.Error("measured a deploy with no revision")
+		return nil, nil
+	}
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

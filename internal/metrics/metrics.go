@@ -17,6 +17,23 @@
 //	sum by (project, env, service) (count_over_time(houseparty_deploy_timestamp_seconds[7d]))
 //	sum(count_over_time(houseparty_deploy_timestamp_seconds{outcome!="ok"}[1d]))
 //	max by (project, env, service) (last_over_time(houseparty_deploy_timestamp_seconds{outcome="ok"}[30d]))
+//
+// A successful deploy of a GitHub source with a known revision also writes
+//
+//	houseparty_deploy_main_ahead_commits{project,env,service}  commits on the source branch it does not ship
+//
+// and, when it ships pull requests the previous deploy did not, one
+// histogram of their merge-to-deploy waits, for this deploy alone:
+//
+//	houseparty_pr_merge_to_deploy_seconds_bucket{project,env,le}
+//	houseparty_pr_merge_to_deploy_seconds_sum{project,env}
+//	houseparty_pr_merge_to_deploy_seconds_count{project,env}
+//
+// Each sample counts only that deploy's pull requests, so sum the samples
+// over the window before taking a quantile:
+//
+//	histogram_quantile(0.5, sum by (le) (sum_over_time(houseparty_pr_merge_to_deploy_seconds_bucket[30d])))
+//	sum(sum_over_time(houseparty_pr_merge_to_deploy_seconds_count[7d]))
 package metrics
 
 import (
@@ -29,6 +46,7 @@ import (
 	"time"
 
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 )
 
 // URLEnv names the base URL of the metrics store. Unset means DefaultURL.
@@ -58,12 +76,50 @@ func Lines(r history.Record) string {
 		labels, r.Time.Unix(), ms, labels, r.Duration.Seconds(), ms)
 }
 
-// Push sends a deploy's samples to base's /api/v1/import/prometheus.
-func Push(ctx context.Context, client *http.Client, base string, r history.Record) error {
+// Buckets are the merge-to-deploy histogram's upper bounds in seconds: five
+// minutes, an hour, six hours, a day, three days and a week.
+var Buckets = []float64{300, 3600, 21600, 86400, 259200, 604800}
+
+// LeadTimeLines renders what leadtime measured for a deploy, stamped with the
+// deploy's start time. A nil report renders nothing.
+func LeadTimeLines(r history.Record, lt *leadtime.Report) string {
+	if lt == nil {
+		return ""
+	}
+	ms := r.Time.UnixMilli()
+	var b strings.Builder
+	fmt.Fprintf(&b, "houseparty_deploy_main_ahead_commits{project=\"%s\",env=\"%s\",service=\"%s\"} %d %d\n",
+		escape(r.Project), escape(r.Env), escape(r.Service), lt.Ahead, ms)
+	if len(lt.MergeToDeploy) == 0 {
+		return b.String()
+	}
+	labels := fmt.Sprintf(`project="%s",env="%s"`, escape(r.Project), escape(r.Env))
+	sum := 0.0
+	for _, w := range lt.MergeToDeploy {
+		sum += w.Seconds()
+	}
+	for _, le := range Buckets {
+		n := 0
+		for _, w := range lt.MergeToDeploy {
+			if w.Seconds() <= le {
+				n++
+			}
+		}
+		fmt.Fprintf(&b, "houseparty_pr_merge_to_deploy_seconds_bucket{%s,le=\"%g\"} %d %d\n", labels, le, n, ms)
+	}
+	fmt.Fprintf(&b, "houseparty_pr_merge_to_deploy_seconds_bucket{%s,le=\"+Inf\"} %d %d\n", labels, len(lt.MergeToDeploy), ms)
+	fmt.Fprintf(&b, "houseparty_pr_merge_to_deploy_seconds_sum{%s} %g %d\n", labels, sum, ms)
+	fmt.Fprintf(&b, "houseparty_pr_merge_to_deploy_seconds_count{%s} %d %d\n", labels, len(lt.MergeToDeploy), ms)
+	return b.String()
+}
+
+// Push sends a deploy's samples, and what leadtime measured for it when lt is
+// not nil, to base's /api/v1/import/prometheus.
+func Push(ctx context.Context, client *http.Client, base string, r history.Record, lt *leadtime.Report) error {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	url := strings.TrimRight(base, "/") + "/api/v1/import/prometheus"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(Lines(r)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(Lines(r)+LeadTimeLines(r, lt)))
 	if err != nil {
 		return err
 	}

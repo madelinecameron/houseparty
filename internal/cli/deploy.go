@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/deploy"
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -141,11 +143,56 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start 
 		}
 	}
 	if ctx.PushMetrics != nil {
-		if err := ctx.PushMetrics(r); err != nil {
+		lt := ctx.measureLeadTime(r)
+		if err := ctx.PushMetrics(r, lt); err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn("could not push deploy metrics: "+err.Error()))
 		}
 	}
 	announceShipped(ctx, svc, r)
+}
+
+// measureLeadTime runs LeadTime for a successful deploy whose revision and
+// source repo are known, against the revision the previous successful deploy
+// of the service recorded. It warns and returns nil when that fails.
+func (ctx *Context) measureLeadTime(r history.Record) *leadtime.Report {
+	if ctx.LeadTime == nil || !r.OK || r.Revision == "" || r.Repo == "" {
+		return nil
+	}
+	lt, err := ctx.LeadTime(r, ctx.previousRevision(r))
+	if err != nil {
+		fmt.Fprintln(ctx.Err, ui.Warn("could not measure merge-to-deploy: "+err.Error()))
+		return nil
+	}
+	return lt
+}
+
+// previousRevision is the revision recorded by the last successful deploy of
+// r's service before r, from this machine's log and the fleet's.
+func (ctx *Context) previousRevision(r history.Record) string {
+	all, _, _ := history.Read(history.Path(config.ConfigDir()))
+	if ctx.FleetDeploys != nil {
+		if fleet, err := ctx.FleetDeploys(fleetWindow); err == nil {
+			all = mergeDeploys(fleet, all)
+		}
+	}
+	prev := history.Record{}
+	for _, p := range all {
+		if p.OK && p.Revision != "" && p.ID != r.ID && p.Time.Before(r.Time) &&
+			p.Project == r.Project && p.Env == r.Env && p.Service == r.Service && p.Time.After(prev.Time) {
+			prev = p
+		}
+	}
+	return prev.Revision
+}
+
+// githubLeadTime measures a deploy on GitHub through gh. A source that is
+// not on GitHub measures nothing.
+func githubLeadTime(r history.Record, previous string) (*leadtime.Report, error) {
+	repo, ok := leadtime.GitHubRepo(r.Repo)
+	if !ok {
+		return nil, nil
+	}
+	return leadtime.Measure(context.Background(), leadtime.GH, repo, r.Branch, previous, r.Revision, r.Time.Add(r.Duration))
 }
 
 // deployedRevision reads back the commit a service now runs. A service that

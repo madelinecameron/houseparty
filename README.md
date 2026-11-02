@@ -412,7 +412,11 @@ namespaced accordingly. See [the development contract](#the-development-contract
 Each deploy that reaches a box is appended to `~/.houseparty/deploys.jsonl`.
 After a successful deploy, houseparty reads back the commit the service runs
 (the same read as `provenance`, so the service needs a `source` with
-`revision_from`) and stores it in the record. When `poppy` is on `PATH` the
+`revision_from`) and stores it in the record. A compose service with a
+`source.repo` and a `deploy.service` needs no `revision_from`: houseparty
+inspects that service's container and takes its image's
+`org.opencontainers.image.revision` label, or the image tag when the tag is a
+commit (`abc1234` or `sha-abc1234`). When `poppy` is on `PATH` the
 record is also handed to `poppy deploy-record`, which publishes it to the poppy
 hub. That is how operations sees deploys run from every machine. houseparty
 also posts `houseparty_deploy_timestamp_seconds` (when the deploy started) and
@@ -424,6 +428,23 @@ labeled by project, environment, service and outcome. Set the destination with
 ```promql
 sum by (project, env, service) (count_over_time(houseparty_deploy_timestamp_seconds[7d]))
 ```
+
+When a successful deploy has a revision and a GitHub `source.repo`, houseparty
+also asks GitHub through `gh api` how far it is from the source branch. It
+posts `houseparty_deploy_main_ahead_commits{project,env,service}`, the commits
+on the branch the deploy does not ship. For the pull requests merged into the
+branch whose merge commits this deploy ships and the previous recorded deploy
+of the service did not, it posts a histogram of the wait from merge to the end
+of the deploy, `houseparty_pr_merge_to_deploy_seconds{project,env}`, with
+buckets of 5m, 1h, 6h, 1d, 3d and 7d. Each deploy's samples count only its own
+pull requests, so sum them over the window first:
+
+```promql
+histogram_quantile(0.5, sum by (le) (sum_over_time(houseparty_pr_merge_to_deploy_seconds_bucket[30d])))
+```
+
+The first deploy of a service with a revision has nothing to compare against,
+so it only posts the ahead count.
 
 None of these steps can fail a deploy; each only warns.
 
