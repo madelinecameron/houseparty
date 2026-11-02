@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 )
 
 var rec = history.Record{
@@ -45,7 +46,7 @@ func TestPush(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-	if err := Push(context.Background(), nil, srv.URL+"/", rec); err != nil {
+	if err := Push(context.Background(), nil, srv.URL+"/", rec, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got != Lines(rec) {
@@ -58,7 +59,7 @@ func TestPushReportsAFailure(t *testing.T) {
 		http.Error(w, "bad line", http.StatusBadRequest)
 	}))
 	defer srv.Close()
-	if err := Push(context.Background(), nil, srv.URL, rec); err == nil || !strings.Contains(err.Error(), "bad line") {
+	if err := Push(context.Background(), nil, srv.URL, rec, nil); err == nil || !strings.Contains(err.Error(), "bad line") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -82,7 +83,7 @@ func TestPushGivesUpOnAStoreThatDoesNotAnswer(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 	start := time.Now()
-	if err := Push(context.Background(), nil, srv.URL, rec); err == nil {
+	if err := Push(context.Background(), nil, srv.URL, rec, nil); err == nil {
 		t.Fatal("a store that never answered was reported as a success")
 	}
 	if took := time.Since(start); took > Timeout+time.Second {
@@ -98,5 +99,46 @@ func TestLinesMarksARolledBackDeploy(t *testing.T) {
 	r.RolledBack = false
 	if got := Lines(r); !strings.Contains(got, `outcome="failed"`) {
 		t.Errorf("a rollback that did not work is a plain failure: %s", got)
+	}
+}
+
+func TestLeadTimeLines(t *testing.T) {
+	if got := LeadTimeLines(rec, nil); got != "" {
+		t.Errorf("nil report = %q", got)
+	}
+	ahead := LeadTimeLines(rec, &leadtime.Report{Ahead: 3})
+	if want := "houseparty_deploy_main_ahead_commits{project=\"example-ops\",env=\"prod\",service=\"notifications\"} 3 1793534400000\n"; ahead != want {
+		t.Errorf("ahead only:\n%s\nwant:\n%s", ahead, want)
+	}
+
+	got := LeadTimeLines(rec, &leadtime.Report{MergeToDeploy: []time.Duration{10 * time.Minute, 2 * 24 * time.Hour}})
+	want := `houseparty_deploy_main_ahead_commits{project="example-ops",env="prod",service="notifications"} 0 1793534400000
+houseparty_pr_merge_to_deploy_seconds_bucket{project="example-ops",env="prod",le="300"} 0 1793534400000
+houseparty_pr_merge_to_deploy_seconds_bucket{project="example-ops",env="prod",le="3600"} 1 1793534400000
+houseparty_pr_merge_to_deploy_seconds_bucket{project="example-ops",env="prod",le="21600"} 1 1793534400000
+houseparty_pr_merge_to_deploy_seconds_bucket{project="example-ops",env="prod",le="86400"} 1 1793534400000
+houseparty_pr_merge_to_deploy_seconds_bucket{project="example-ops",env="prod",le="259200"} 2 1793534400000
+houseparty_pr_merge_to_deploy_seconds_bucket{project="example-ops",env="prod",le="604800"} 2 1793534400000
+houseparty_pr_merge_to_deploy_seconds_bucket{project="example-ops",env="prod",le="+Inf"} 2 1793534400000
+houseparty_pr_merge_to_deploy_seconds_sum{project="example-ops",env="prod"} 173400 1793534400000
+houseparty_pr_merge_to_deploy_seconds_count{project="example-ops",env="prod"} 2 1793534400000
+`
+	if got != want {
+		t.Errorf("lines:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestPushSendsLeadTime(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+	}))
+	defer srv.Close()
+	if err := Push(context.Background(), nil, srv.URL, rec, &leadtime.Report{Ahead: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "houseparty_deploy_timestamp_seconds") || !strings.Contains(got, "houseparty_deploy_main_ahead_commits") {
+		t.Errorf("body = %s", got)
 	}
 }

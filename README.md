@@ -429,6 +429,23 @@ labeled by project, environment, service and outcome. Set the destination with
 sum by (project, env, service) (count_over_time(houseparty_deploy_timestamp_seconds[7d]))
 ```
 
+When a successful deploy has a revision and a GitHub `source.repo`, houseparty
+also asks GitHub through `gh api` how far it is from the source branch. It
+posts `houseparty_deploy_main_ahead_commits{project,env,service}`, the commits
+on the branch the deploy does not ship. For the pull requests merged into the
+branch whose merge commits this deploy ships and the previous recorded deploy
+of the service did not, it posts a histogram of the wait from merge to the end
+of the deploy, `houseparty_pr_merge_to_deploy_seconds{project,env}`, with
+buckets of 5m, 1h, 6h, 1d, 3d and 7d. Each deploy's samples count only its own
+pull requests, so sum them over the window first:
+
+```promql
+histogram_quantile(0.5, sum by (le) (sum_over_time(houseparty_pr_merge_to_deploy_seconds_bucket[30d])))
+```
+
+The first deploy of a service with a revision has nothing to compare against,
+so it only posts the ahead count.
+
 None of these steps can fail a deploy; each only warns.
 
 After a successful prod deploy, houseparty sends one `SHIPPED` mail through

@@ -11,6 +11,7 @@ import (
 
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/metrics"
 	"github.com/madelinecameron/houseparty/internal/secrets"
 )
@@ -95,7 +96,7 @@ services:
 	f.ctx = &Context{
 		Cfg: &config.Config{RegistryPath: reg}, Out: f.out, Err: f.out, Resolver: secrets.Default(),
 		HealthWithin: 200 * time.Millisecond, HealthEvery: 20 * time.Millisecond,
-		PushMetrics: func(r history.Record) error { f.pushed = append(f.pushed, r); return nil },
+		PushMetrics: func(r history.Record, _ *leadtime.Report) error { f.pushed = append(f.pushed, r); return nil },
 	}
 	return f
 }
