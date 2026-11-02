@@ -161,6 +161,27 @@ func TestHistoryListsNewestFirstAndFilters(t *testing.T) {
 	if got := run("nope"); len(got) != 0 {
 		t.Errorf("unknown project = %+v", got)
 	}
+	for _, args := range [][]string{
+		{"acme", "prod", "worker"},
+		{"acme/prod/worker"},
+		{"acme prod worker"},
+		{"acme prod", "--since", "7d", "worker"},
+		{"--since", "7d", "acme", "prod", "worker"},
+	} {
+		if got := services(run(args...)); got != "worker" {
+			t.Errorf("%q = %s", args, got)
+		}
+	}
+}
+
+func TestHistorySaysWhichFilterMatchedNothing(t *testing.T) {
+	ctx, out := historyCtx(t, history.Record{Time: time.Now(), Project: "acme", Env: "prod", Service: "web", OK: true})
+	if err := runHistory(ctx, []string{"acme", "dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "no deploys of acme/dev recorded") {
+		t.Errorf("out = %s", out)
+	}
 }
 
 func TestHistoryTable(t *testing.T) {

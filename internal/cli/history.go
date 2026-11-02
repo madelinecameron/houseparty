@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
@@ -27,6 +28,7 @@ poppy is missing or fails, history reads only this machine's log.
 
   houseparty history
   houseparty history acme prod
+  houseparty history acme/prod/web
   houseparty history --since 7d --failed
   houseparty history -n 50 --json
   houseparty history --local
@@ -44,6 +46,7 @@ func runHistory(ctx *Context, args []string) error {
 	local := popFlag(&args, "--local")
 	sinceArg := popStringFlag(&args, "--since")
 	limitArg := popStringFlag(&args, "-n")
+	args = splitRefArgs(args)
 	if len(args) > 3 {
 		return fmt.Errorf("usage: houseparty history [project] [env] [service]")
 	}
@@ -110,7 +113,11 @@ func runHistory(ctx *Context, args []string) error {
 		return ctx.writeJSON(picked)
 	}
 	if len(picked) == 0 {
-		fmt.Fprintln(ctx.Out, ui.Dim("no deploys recorded ("+source+")"))
+		what := "no deploys recorded"
+		if len(args) > 0 {
+			what = "no deploys of " + strings.Join(args, "/") + " recorded"
+		}
+		fmt.Fprintln(ctx.Out, ui.Dim(what+" ("+source+")"))
 		return nil
 	}
 
@@ -128,6 +135,16 @@ func runHistory(ctx *Context, args []string) error {
 	}
 	t.Render(ctx.Out)
 	return nil
+}
+
+// splitRefArgs lets a filter arrive as one project/env/service ref, or as one
+// quoted "project env" argument, as well as separate words.
+func splitRefArgs(args []string) []string {
+	var out []string
+	for _, a := range args {
+		out = append(out, strings.FieldsFunc(a, func(r rune) bool { return r == '/' || unicode.IsSpace(r) })...)
+	}
+	return out
 }
 
 // fleetWindow is how far back history asks poppy by default: as long as
