@@ -14,6 +14,7 @@ package provenance
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -77,12 +78,21 @@ func Branch(src *registry.Source) string {
 
 // PlanRead returns how to read the deployed revision for a service, or nil when
 // the service declares no source to read from (the caller reports no-source).
+// A compose service with a source repo and one target service needs no
+// revision_from: its container's image is read as for image-label.
 func PlanRead(svc *registry.Service) (*Read, error) {
 	src := svc.Source
-	if src == nil || src.RevisionFrom == "" {
+	if src == nil {
 		return nil, nil
 	}
-	switch src.RevisionFrom {
+	method := src.RevisionFrom
+	if method == "" {
+		if src.Repo == "" || composeService(svc) == "" || !svc.Shellable() {
+			return nil, nil
+		}
+		method = registry.RevisionFromImageLabel
+	}
+	switch method {
 	case registry.RevisionFromFile:
 		path := src.RevisionPath
 		if path == "" {
@@ -97,21 +107,30 @@ func PlanRead(svc *registry.Service) (*Read, error) {
 			cmd = append([]string{"sudo", "-n", "-u", svc.Deploy.RunAs}, cmd...)
 		}
 		return &Read{
-			Method:    src.RevisionFrom,
+			Method:    method,
 			RemoteCmd: cmd,
 			Note:      fmt.Sprintf("cat %s on %s", path, svc.Host),
 		}, nil
 
 	case registry.RevisionFromImageLabel:
+		inspect := "docker inspect --format " + shellquote.Quote(imageFormat)
+		if src.Container == "" && composeService(svc) != "" {
+			service := composeService(svc)
+			return &Read{
+				Method: method,
+				RemoteCmd: []string{"sh", "-c", fmt.Sprintf(`cd %s && id=$(docker compose ps -q %s | head -n 1) && [ -n "$id" ] && %s "$id"`,
+					shellquote.Quote(svc.Deploy.Path), shellquote.Quote(service), inspect)},
+				Note: fmt.Sprintf("image revision of compose service %s in %s on %s", service, svc.Deploy.Path, svc.Host),
+			}, nil
+		}
 		container := src.Container
 		if container == "" {
 			container = svc.Name
 		}
-		format := `{{ index .Config.Labels "org.opencontainers.image.revision" }}`
 		return &Read{
-			Method:    src.RevisionFrom,
-			RemoteCmd: []string{"sh", "-c", fmt.Sprintf("docker inspect --format %s %s", shellquote.Quote(format), shellquote.Quote(container))},
-			Note:      fmt.Sprintf("docker image revision label of %s on %s", container, svc.Host),
+			Method:    method,
+			RemoteCmd: []string{"sh", "-c", inspect + " " + shellquote.Quote(container)},
+			Note:      fmt.Sprintf("image revision of %s on %s", container, svc.Host),
 		}, nil
 
 	case registry.RevisionFromRenderAPI:
@@ -129,8 +148,50 @@ func PlanRead(svc *registry.Service) (*Read, error) {
 		}, nil
 
 	default:
-		return nil, fmt.Errorf("service %q: unknown revision_from %q", svc.Name, src.RevisionFrom)
+		return nil, fmt.Errorf("service %q: unknown revision_from %q", svc.Name, method)
 	}
+}
+
+// imageFormat prints a container's OCI revision label, then its image ref.
+const imageFormat = `{{ index .Config.Labels "org.opencontainers.image.revision" }} {{ .Config.Image }}`
+
+// composeService is the one compose service a compose deploy targets, or "".
+func composeService(svc *registry.Service) string {
+	if d := svc.Deploy; d != nil && d.Method == "compose" && d.Path != "" {
+		return d.Service
+	}
+	return ""
+}
+
+// Parse extracts the revision from what the planned read printed.
+func (r *Read) Parse(raw string) string {
+	if r.Method == registry.RevisionFromImageLabel {
+		return ParseImageRevision(raw)
+	}
+	return ParseRevision(raw)
+}
+
+var shaRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
+// ParseImageRevision takes what imageFormat printed. The revision label wins;
+// without one, an image tag that is a commit (abc1234 or sha-abc1234) is used.
+// Anything else, such as a :latest tag, is no revision at all.
+func ParseImageRevision(raw string) string {
+	fields := strings.Fields(strings.ToLower(raw))
+	if len(fields) == 0 {
+		return ""
+	}
+	if len(fields) > 1 && shaRe.MatchString(fields[0]) {
+		return fields[0]
+	}
+	ref := fields[len(fields)-1]
+	if i := strings.LastIndex(ref, ":"); i >= 0 && !strings.Contains(ref[i:], "/") {
+		tag := strings.TrimPrefix(ref[i+1:], "sha-")
+		if shaRe.MatchString(tag) {
+			return tag
+		}
+	}
+	return ""
 }
 
 // Classify compares a deployed revision to a repo tip. Either being empty means

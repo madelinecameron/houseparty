@@ -412,7 +412,11 @@ namespaced accordingly. See [the development contract](#the-development-contract
 Each deploy that reaches a box is appended to `~/.houseparty/deploys.jsonl`.
 After a successful deploy, houseparty reads back the commit the service runs
 (the same read as `provenance`, so the service needs a `source` with
-`revision_from`) and stores it in the record. When `poppy` is on `PATH` the
+`revision_from`) and stores it in the record. A compose service with a
+`source.repo` and a `deploy.service` needs no `revision_from`: houseparty
+inspects that service's container and takes its image's
+`org.opencontainers.image.revision` label, or the image tag when the tag is a
+commit (`abc1234` or `sha-abc1234`). When `poppy` is on `PATH` the
 record is also handed to `poppy deploy-record`, which publishes it to the poppy
 hub. That is how operations sees deploys run from every machine. houseparty
 also posts `houseparty_deploy_timestamp_seconds` (when the deploy started) and

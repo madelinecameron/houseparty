@@ -351,3 +351,28 @@ func TestHistoryLocalSkipsPoppy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeployRecordsAComposeImageRevision(t *testing.T) {
+	home := isolatedHome(t)
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *'compose ps -q'*) echo ' ghcr.io/example/proj:sha-abc1234';; *) cat >/dev/null;; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	manifest := strings.Replace(sourcedManifest, "      revision_from: file\n      revision_path: /srv/proj/REVISION\n", "", 1)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "prod.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	ctx := &Context{Cfg: &config.Config{RegistryPath: root}, Out: &out, Err: &out, Resolver: secrets.Default()}
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	got, _, _ := history.Read(history.Path(home))
+	if len(got) != 1 || got[0].Revision != "abc1234" {
+		t.Fatalf("records = %+v\n%s", got, out.String())
+	}
+}
