@@ -230,6 +230,11 @@ type Deploy struct {
 	// unpacks, so files removed from the repository do not linger there.
 	Prune []string `yaml:"prune,omitempty" json:"prune,omitempty"`
 
+	// Retire lists absolute paths on the host that a compose or files deploy
+	// deletes once it has succeeded: what an earlier way of running the
+	// service left outside Path, such as old env files and units.
+	Retire []string `yaml:"retire,omitempty" json:"retire,omitempty"`
+
 	// Rollback, for compose and files deploys, probes the service's health
 	// after the deploy and, when it stays unhealthy, redeploys what ran
 	// before: the previous image of one compose service, or of every service

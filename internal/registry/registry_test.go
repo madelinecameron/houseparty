@@ -503,6 +503,46 @@ func TestValidateFilesDeploy(t *testing.T) {
 	}
 }
 
+func TestValidateRetire(t *testing.T) {
+	ok := []string{"/etc/example-ops/core.env", "/etc/systemd/system/render-env.service", "/opt/render-env", "/root/.vault-token"}
+	if err := composeService(&Deploy{Retire: ok}).Validate(); err != nil {
+		t.Fatalf("valid retire rejected on compose: %v", err)
+	}
+	if err := filesEnv(&Deploy{Checkout: "/src", Path: "/home/bot/scripts", Retire: ok}).Validate(); err != nil {
+		t.Fatalf("valid retire rejected on files: %v", err)
+	}
+	cases := map[string]string{
+		"relative":        "etc/example-ops/core.env",
+		"dot dot":         "/etc/example-ops/../shadow",
+		"trailing slash":  "/etc/example-ops/",
+		"root":            "/",
+		"top level":       "/etc",
+		"too broad":       "/etc/systemd",
+		"a home":          "/home/bot",
+		"under proc":      "/proc/1/mem",
+		"glob":            "/etc/example-ops/*.env",
+		"ssh":             "/root/.ssh/authorized_keys",
+		"the deploy path": "/srv/p",
+		"above the path":  "/srv",
+	}
+	for name, p := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := composeService(&Deploy{Retire: []string{"/opt/fine", p}}).Validate()
+			if err == nil || !strings.Contains(err.Error(), "deploy.retire[1]") {
+				t.Fatalf("%q: err = %v", p, err)
+			}
+		})
+	}
+
+	script := &Env{Project: "p", Env: "prod", Services: []*Service{{
+		Name: "web", Role: RoleApp, Deploy: &Deploy{Method: "script", Command: "true", Retire: ok},
+	}}}
+	err := script.Validate()
+	if err == nil || !strings.Contains(err.Error(), "only to methods compose and files") || !strings.Contains(err.Error(), "needs a host") {
+		t.Fatalf("script deploy with retire: err = %v", err)
+	}
+}
+
 func TestFilesFieldsAreFilesOnly(t *testing.T) {
 	for _, d := range []Deploy{{RunAs: "bot"}, {Prune: []string{"src"}}} {
 		e := composeService(&d)

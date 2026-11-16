@@ -270,6 +270,35 @@ later on the deploying machine.
 With `source.revision_from: file`, provenance reads `<path>/REVISION`, through
 `sudo -n -u <run_as>` when `run_as` is set.
 
+#### Retiring old paths
+
+When a service moves to a new way of running, the old one leaves files outside
+`path`: env files, systemd units, a token. List them in `retire`, on a
+`compose` or `files` deploy, and the deploy deletes them:
+
+```yaml
+    deploy:
+      method: compose
+      path: /srv/core
+      retire:
+        - /etc/acme/core.env
+        - /etc/systemd/system/render-env.service
+        - /opt/render-env
+```
+
+The paths are deleted after the deploy has succeeded and, with `rollback`,
+after the health check has passed. A failed or rolled-back deploy deletes
+nothing. The delete runs as the ssh user and goes through `sudo -n` only for
+what that user cannot remove. A path that is already gone is skipped, so the
+list can stay until you clean it up. `--dry-run` prints the paths.
+
+Each entry is one exact absolute path; globs are not expanded and a directory
+is deleted with its contents. `houseparty` refuses entries that are too broad:
+a top-level directory, a direct child of `/etc`, `/usr`, `/var`, `/home` and
+the like, anything under `/proc`, `/sys`, `/dev` or `/boot`, anything in a
+`.ssh` directory, and `path` itself or a directory above it. Use `prune` for
+files inside `path` of a files deploy.
+
 #### Rollback
 
 Rollback is opt-in per service with `deploy.rollback: true`. It works for

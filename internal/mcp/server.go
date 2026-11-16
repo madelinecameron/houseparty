@@ -551,6 +551,9 @@ func (s *Server) toolDeployPlan(raw json.RawMessage) (string, error) {
 		if len(p.AppEnv) > 0 {
 			plan["app_env"] = map[string]any{"path": p.AppEnvPath(), "keys": p.AppEnvKeys()}
 		}
+		if len(sv.Deploy.Retire) > 0 {
+			plan["retire"] = sv.Deploy.Retire
+		}
 		if names := p.EnvFileNames(); len(names) > 0 {
 			var envFiles []map[string]any
 			for _, name := range names {

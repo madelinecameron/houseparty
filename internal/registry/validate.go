@@ -221,6 +221,55 @@ func validateDeploy(add func(string, ...any), s *Service, where, manifestDir str
 	validateEnvFiles(add, s, where, dests)
 	validateFilesDeploy(add, s, where)
 	validateRollback(add, s, where)
+	validateRetire(add, s, where)
+}
+
+var (
+	// retireNever are trees nothing is retired from.
+	retireNever = []string{"proc", "sys", "dev", "boot"}
+	// retireShallow are directories whose direct children are too broad to
+	// retire, such as /etc/systemd or /home/bot.
+	retireShallow = []string{"etc", "usr", "var", "bin", "sbin", "lib", "lib64", "home", "run"}
+)
+
+// validateRetire checks deploy.retire: a method that runs on a box, and
+// exact absolute paths that are narrow enough to delete as root without
+// taking the service or the system with them.
+func validateRetire(add func(string, ...any), s *Service, where string) {
+	d := s.Deploy
+	if len(d.Retire) == 0 {
+		return
+	}
+	if d.Method != "compose" && d.Method != "files" {
+		add("%s: deploy.retire applies only to methods compose and files, not %q", where, d.Method)
+	}
+	if s.Host == "" || (s.Connect != ConnectSSH && s.Connect != ConnectTailscaleSSH) {
+		add("%s: deploy.retire needs a host reached by ssh or tailscale-ssh", where)
+	}
+	for i, p := range d.Retire {
+		bad := func(why string) {
+			add("%s: deploy.retire[%d] %q: %s", where, i, p, why)
+		}
+		if !path.IsAbs(p) || path.Clean(p) != p {
+			bad("must be an absolute path with no '..', '//' or trailing slash")
+			continue
+		}
+		seg := strings.Split(p, "/")[1:]
+		switch {
+		case strings.ContainsAny(p, "*?["):
+			bad("globs are not expanded; list each path")
+		case len(seg) < 2:
+			bad("is a top-level directory")
+		case slices.Contains(retireNever, seg[0]):
+			bad("nothing under /" + seg[0] + " can be retired")
+		case len(seg) == 2 && slices.Contains(retireShallow, seg[0]):
+			bad("is too broad; name a path at least three levels deep under /" + seg[0])
+		case slices.Contains(seg, ".ssh"):
+			bad("ssh keys and settings are not retired by a deploy")
+		case d.Path != "" && (p == path.Clean(d.Path) || strings.HasPrefix(path.Clean(d.Path), p+"/")):
+			bad("contains deploy.path")
+		}
+	}
 }
 
 var envFileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)

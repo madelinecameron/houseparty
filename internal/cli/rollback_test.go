@@ -179,6 +179,58 @@ func TestDryRunSaysItWillCheckHealth(t *testing.T) {
 	}
 }
 
+func (f *rollbackFixture) retiring(t *testing.T) (old string) {
+	t.Helper()
+	old = filepath.Join(t.TempDir(), "old.env")
+	if err := os.WriteFile(old, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.setAfter(t, "cat state.txt > after.log\n      retire:\n        - "+old)
+	return old
+}
+
+func TestDeployDeletesRetiredPathsOnceHealthy(t *testing.T) {
+	f := newRollbackFixture(t)
+	old := f.retiring(t)
+
+	f.ctx.DryRun = true
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "then deletes on box: "+old) {
+		t.Errorf("dry run should list the retired paths:\n%s", f.out)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("a dry run must not delete: %v", err)
+	}
+
+	f.ctx.DryRun = false
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job"}); err != nil {
+		t.Fatalf("%v\n%s", err, f.out)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("the retired path must be gone after a healthy deploy: %v", err)
+	}
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job"}); err != nil {
+		t.Fatalf("a path that is already gone must not fail the next deploy: %v\n%s", err, f.out)
+	}
+}
+
+func TestRolledBackDeployKeepsRetiredPaths(t *testing.T) {
+	f := newRollbackFixture(t)
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job"}); err != nil {
+		t.Fatalf("first deploy: %v\n%s", err, f.out)
+	}
+	old := f.retiring(t)
+	f.commit(t, "bad")
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job"}); err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("err = %v\n%s", err, f.out)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Errorf("a rolled-back deploy must keep what the old revision reads: %v", err)
+	}
+}
+
 // A deploy whose own command fails after changing the box (here `after`
 // refuses the bad state, as a failed one-shot gate stops compose up) still
 // checks health and rolls back.

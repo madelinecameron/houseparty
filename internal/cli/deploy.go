@@ -96,8 +96,29 @@ func runDeploy(ctx *Context, args []string) error {
 		if err != nil {
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
 		}
+		if err := ctx.retire(svc); err != nil {
+			return fmt.Errorf("deploy %s: deployed, but could not delete its retired paths: %w", svc.Name, err)
+		}
 	}
 	return nil
+}
+
+// retire deletes the service's deploy.retire paths on its box. It runs only
+// after a deploy that succeeded and, with rollback, passed its health check,
+// so a rolled-back service still finds what the old revision reads.
+func (ctx *Context) retire(svc *registry.Service) error {
+	cmd := deploy.RetireCommand(svc)
+	if cmd == nil {
+		return nil
+	}
+	paths := strings.Join(svc.Deploy.Retire, " ")
+	if ctx.DryRun {
+		fmt.Fprintf(ctx.Out, "%s then deletes on %s: %s\n", ui.Dim("#"), svc.Host, paths)
+		return nil
+	}
+	fmt.Fprintln(ctx.Err, ui.Info(fmt.Sprintf("deleting retired paths on %s: %s", svc.Host, paths)))
+	_, err := ctx.onBox(svc, cmd)
+	return err
 }
 
 // recordDeploy appends the outcome to the local deploy log, hands it to the
