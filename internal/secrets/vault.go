@@ -1,6 +1,8 @@
 package secrets
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -88,7 +90,10 @@ func vaultGet(addr, token, p string) (vaultResponse, int, error) {
 		req.Header.Set("X-Vault-Namespace", ns)
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client, err := vaultHTTPClient()
+	if err != nil {
+		return out, 0, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return out, 0, err
@@ -103,6 +108,30 @@ func vaultGet(addr, token, p string) (vaultResponse, int, error) {
 		return out, resp.StatusCode, fmt.Errorf("vault: decoding %s: %w", u, err)
 	}
 	return out, resp.StatusCode, nil
+}
+
+// vaultHTTPClient trusts the CA bundle in VAULT_CACERT when it is set, as the
+// vault CLI does. Go on macOS verifies against the keychain and has no
+// environment override of its own, so a private Vault CA needs this.
+func vaultHTTPClient() (*http.Client, error) {
+	c := &http.Client{Timeout: 15 * time.Second}
+	path := os.Getenv("VAULT_CACERT")
+	if path == "" {
+		return c, nil
+	}
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("VAULT_CACERT: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("VAULT_CACERT: no PEM certificate in %s", path)
+	}
+	c.Transport = &http.Transport{
+		Proxy:           http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+	}
+	return c, nil
 }
 
 // vaultToken prefers VAULT_TOKEN, then the file `vault login` writes.

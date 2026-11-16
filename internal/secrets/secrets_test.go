@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -176,5 +177,34 @@ func TestMask(t *testing.T) {
 	}
 	if !strings.HasPrefix(long, "po") {
 		t.Fatalf("mask should keep a hint: %q", long)
+	}
+}
+
+func TestVaultResolverTrustsVaultCACert(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": map[string]any{"key": "v"}}})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("VAULT_ADDR", srv.URL)
+	t.Setenv("VAULT_TOKEN", "t")
+
+	if _, err := vaultSecret("secret", "app", "key"); err == nil {
+		t.Fatal("an untrusted server certificate must be rejected")
+	}
+
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(ca, block, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VAULT_CACERT", ca)
+	v, err := vaultSecret("secret", "app", "key")
+	if err != nil || v != "v" {
+		t.Fatalf("got %q, %v", v, err)
+	}
+
+	t.Setenv("VAULT_CACERT", filepath.Join(t.TempDir(), "missing.crt"))
+	if _, err := vaultSecret("secret", "app", "key"); err == nil || !strings.Contains(err.Error(), "VAULT_CACERT") {
+		t.Fatalf("a missing bundle must name VAULT_CACERT, got %v", err)
 	}
 }
