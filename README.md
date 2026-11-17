@@ -595,6 +595,14 @@ the template should be a plain server image. A `cicustom` vendor snippet on the
 template is dropped on the clone — otherwise a template that provisions developer
 workstations would build a second dev box wearing a service's name.
 
+Without `--ts-authkey`, provisioning mints the key itself: a single-use,
+pre-authorized key for the box's tags that expires in an hour, from the
+Tailscale OAuth client at `$HOUSEPARTY_TS_OAUTH` (default
+`vault://secret/infra/tailscale`, fields `client_id` and
+`client_secret`). The key goes only into the bootstrap sent to the box; the
+script written to disk keeps `${TS_AUTHKEY:-}`. The client may only mint tags
+that the tailnet policy lets it own, and a `devbox` joins with `tag:dev-vm` only.
+
 Set `PVE_URL`, `PVE_TOKEN_ID`, `PVE_NODE` and `PVE_FINGERPRINT`.
 Read the token from `PVE_TOKEN_SECRET` or the `houseparty-proxmox` keychain
 item on macOS.

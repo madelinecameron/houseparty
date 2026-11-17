@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/madelinecameron/houseparty/internal/providers"
 	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/secrets"
 	"github.com/madelinecameron/houseparty/internal/stack"
+	"github.com/madelinecameron/houseparty/internal/tskey"
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
@@ -44,7 +47,9 @@ Flags:
   --server-type T     size (hetzner: cx22, vultr: vc2-1c-2gb, proxmox: 2c-4g or 2c-4g-40)
   --location L        provider location (hetzner: nbg1, vultr: ewr, proxmox: the node)
   --image IMG         base image (default: ubuntu-24.04; vultr also takes an os_id)
-  --ts-authkey KEY    Tailscale auth key (or env TS_AUTHKEY); required to provision
+  --ts-authkey KEY    Tailscale auth key (or env TS_AUTHKEY). Without one, provisioning
+                      mints a single-use key for the box's tags from the OAuth
+                      client at $HOUSEPARTY_TS_OAUTH (default vault://secret/infra/tailscale)
   --ssh-key ID        SSH key to inject: a provider key id, or on proxmox a .pub path
   --out DIR           where the bootstrap + compose files are written (default: ./.houseparty/init)
   --force             overwrite an existing manifest
@@ -105,17 +110,19 @@ func runInit(ctx *Context, args []string) error {
 	}
 
 	tags := collectTags(st, project, env)
-	authKeyForRender := *tsAuthKey
-	if authKeyForRender == "" {
-		authKeyForRender = "${TS_AUTHKEY}" // leave a placeholder in the written script
-	}
-	rendered, err := st.Render(stack.Vars{
+	vars := stack.Vars{
 		Project:   project,
 		Env:       env,
 		Hostname:  *host,
-		TSAuthKey: authKeyForRender,
+		TSAuthKey: *tsAuthKey,
 		TSTags:    strings.Join(tags, ","),
-	})
+	}
+	if vars.TSAuthKey == "" {
+		// A placeholder in the written script. The default keeps `set -u` from
+		// stopping the script before it can say that no key was given.
+		vars.TSAuthKey = "${TS_AUTHKEY:-}"
+	}
+	rendered, err := st.Render(vars)
 	if err != nil {
 		return err
 	}
@@ -174,8 +181,17 @@ func runInit(ctx *Context, args []string) error {
 	return doProvision(ctx, *provision, provisionArgs{
 		project: project, env: env, host: *host,
 		serverType: *serverType, location: *location, image: *image,
-		authKey: *tsAuthKey, sshKeys: splitCSV(*sshKeyCSV),
+		authKey: *tsAuthKey, tags: tags, sshKeys: splitCSV(*sshKeyCSV),
 		bootstrap: rendered.Bootstrap, manifestPath: manifestPath,
+		renderWithKey: func(key string) (string, error) {
+			v := vars
+			v.TSAuthKey = key
+			r, err := st.Render(v)
+			if err != nil {
+				return "", err
+			}
+			return r.Bootstrap, nil
+		},
 		proxmox: providers.ProxmoxProvisionOpts{
 			Template:      *template,
 			SSHUser:       *sshUser,
@@ -190,10 +206,54 @@ type provisionArgs struct {
 	project, env, host          string
 	serverType, location, image string
 	authKey                     string
+	tags                        []string
 	sshKeys                     []string
 	bootstrap                   string
 	manifestPath                string
 	proxmox                     providers.ProxmoxProvisionOpts
+	// renderWithKey renders the bootstrap again with a minted key, so the key
+	// reaches the box but never the script written to disk.
+	renderWithKey func(key string) (string, error)
+}
+
+// mintAuthKey is a var so tests can stand in for the tailnet.
+var mintAuthKey = func(tags []string, host string) (string, error) {
+	ptr := os.Getenv("HOUSEPARTY_TS_OAUTH")
+	if ptr == "" {
+		ptr = "vault://secret/infra/tailscale"
+	}
+	var vault secrets.VaultResolver
+	id, err := vault.Resolve(ptr + "#client_id")
+	if err != nil {
+		return "", err
+	}
+	secret, err := vault.Resolve(ptr + "#client_secret")
+	if err != nil {
+		return "", err
+	}
+	m := tskey.Minter{ClientID: id, ClientSecret: secret}
+	return m.AuthKey(context.Background(), tags, "houseparty "+host)
+}
+
+// ensureAuthKey mints a key when none was given and puts it into the
+// bootstrap that goes to the box.
+func ensureAuthKey(a *provisionArgs) error {
+	if a.authKey != "" {
+		return nil
+	}
+	if a.renderWithKey == nil {
+		return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY")
+	}
+	key, err := mintAuthKey(a.tags, a.host)
+	if err != nil {
+		return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY (minting one failed: %w)", err)
+	}
+	bootstrap, err := a.renderWithKey(key)
+	if err != nil {
+		return err
+	}
+	a.authKey, a.bootstrap = key, bootstrap
+	return nil
 }
 
 func doProvision(ctx *Context, provName string, a provisionArgs) error {
@@ -216,13 +276,6 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 		return nil
 	}
 
-	// Checked after the dry run, for the same reason the provider token is: a
-	// key is only needed to build a box, and requiring one to describe one would
-	// make --dry-run useless exactly when it is most wanted.
-	if a.authKey == "" {
-		return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY")
-	}
-
 	active, _ := providers.Detected()
 	var prov providers.Provisioner
 	for _, p := range active {
@@ -234,6 +287,12 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	}
 	if prov == nil {
 		return fmt.Errorf("provider %q has no credentials in the environment (set %s)", provName, tokenEnvFor(provName))
+	}
+	// Checked after the dry run and the provider, for the same reason the
+	// provider token is: a key is only needed to build a box, and a minted key
+	// is wasted on a run that cannot build one.
+	if err := ensureAuthKey(&a); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("creating %s box %q…", provName, a.host)))
