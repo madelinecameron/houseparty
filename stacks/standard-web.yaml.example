@@ -58,7 +58,7 @@ compose: |
       ports: ["80:80", "443:443"]
       volumes:
         - caddy_data:/data
-        - ./Caddyfile:/etc/caddy/Caddyfile
+        - ./Caddyfile:/etc/caddy/Caddyfile:ro
     app:
       # Your app container. APP_IMAGE is set in .env on the box; until then the
       # "app" profile keeps this service out of the model entirely, so a fresh

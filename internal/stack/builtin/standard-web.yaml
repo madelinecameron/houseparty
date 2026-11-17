@@ -66,7 +66,7 @@ compose: |
         SITE_ADDRESS: ${SITE_ADDRESS:-:80}
       volumes:
         - caddy_data:/data
-        - ./Caddyfile:/etc/caddy/Caddyfile
+        - ./Caddyfile:/etc/caddy/Caddyfile:ro
     app:
       # Your app container. APP_IMAGE is set in .env on the box; until then the
       # "app" profile keeps this service out of the model entirely, so a fresh
@@ -215,6 +215,10 @@ bootstrap: |
   # line on the box, not a re-render of the stack.
   cat > /srv/${project}/Caddyfile <<'CADDY'
   {$SITE_ADDRESS} {
+    header {
+      X-Content-Type-Options nosniff
+      Referrer-Policy strict-origin-when-cross-origin
+    }
     reverse_proxy app:3000
     handle_errors {
       respond "${project}/${env}: box is up, no app deployed yet" 503
