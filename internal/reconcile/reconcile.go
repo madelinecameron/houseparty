@@ -190,11 +190,15 @@ func Run(scope []*registry.Env, claims *registry.Ownership, in Inputs) *Report {
 
 	// Untracked reality: things that exist but no manifest references.
 	if in.Status != nil {
+		guestAddrs := claimedGuestAddrs(claims, in.Guests)
 		for _, n := range in.Status.Nodes {
 			if n.Host == "" {
 				continue
 			}
-			if _, claimed := claims.Host(n.Host); claimed {
+			if _, claimed := claims.Node(n.Host, n.Addrs); claimed {
+				continue
+			}
+			if anyIn(n.Addrs, guestAddrs) {
 				continue
 			}
 			// Only flag nodes that look like project infra (carry a tag), to
@@ -235,6 +239,31 @@ func Run(scope []*registry.Env, claims *registry.Ownership, in Inputs) *Report {
 		return rep.Findings[i].Ref < rep.Findings[j].Ref
 	})
 	return rep
+}
+
+// claimedGuestAddrs is the tailnet address of every guest whose provider
+// resource a manifest claims. A manifest that names a guest by its LAN address
+// still owns the tailnet node that guest runs.
+func claimedGuestAddrs(claims *registry.Ownership, guests []Guest) map[string]bool {
+	addrs := map[string]bool{}
+	for _, g := range guests {
+		if g.TailnetAddr == "" || g.ID == "" {
+			continue
+		}
+		if _, ok := claims.Resource(g.Provider, g.ID); ok {
+			addrs[g.TailnetAddr] = true
+		}
+	}
+	return addrs
+}
+
+func anyIn(list []string, set map[string]bool) bool {
+	for _, v := range list {
+		if set[v] {
+			return true
+		}
+	}
+	return false
 }
 
 func reconcileService(rep *Report, env *registry.Env, svc *registry.Service, ref string, in Inputs) {

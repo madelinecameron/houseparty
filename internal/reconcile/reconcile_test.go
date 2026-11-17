@@ -359,3 +359,41 @@ func TestGuestWithNoReadingsNotFlagged(t *testing.T) {
 		t.Fatalf("guests with nothing read from them must produce no findings, got %+v", rep.Findings)
 	}
 }
+
+// example-ops/prod names its VMs by address: core by its tailnet IP, web by its
+// LAN IP. Neither may be reported as untracked, and the per-service nodes the
+// health checks call belong to those services too.
+func TestNodesClaimedByAddressGuestAndHealthHost(t *testing.T) {
+	wp := &registry.Env{
+		Project: "example-ops", Env: "prod",
+		Services: []*registry.Service{
+			{Name: "notifications", Host: "198.51.100.12", Health: &registry.Health{HTTP: "https://notifications.tailnet.example.net/healthz"}},
+			{Name: "web-machine", Provider: "proxmox", ProviderID: "9131", Host: "192.0.2.43"},
+		},
+	}
+	in := Inputs{
+		Status: &tailnet.Status{Nodes: []*tailnet.Node{
+			{Host: "example-ops-prod-main", Online: true, Addrs: []string{"198.51.100.12"}, Tags: []string{"tag:internal"}},
+			{Host: "example-ops-prod-web", Online: true, Addrs: []string{"198.51.100.15"}, Tags: []string{"tag:internal"}},
+			{Host: "notifications", Online: true, Addrs: []string{"198.51.100.16"}, Tags: []string{"tag:internal-svc"}},
+			{Host: "stray", Online: true, Addrs: []string{"198.51.100.17"}, Tags: []string{"tag:internal"}},
+		}},
+		Guests: []Guest{{Provider: "proxmox", ID: "9131", TailnetAddr: "198.51.100.15"}},
+	}
+	scope := []*registry.Env{wp}
+	rep := Run(scope, registry.Own(scope), in)
+	untracked := map[string]bool{}
+	for _, f := range rep.Findings {
+		if strings.Contains(f.Message, "not in any manifest") {
+			untracked[f.Ref] = true
+		}
+	}
+	for _, h := range []string{"example-ops-prod-main", "example-ops-prod-web", "notifications"} {
+		if untracked[h] {
+			t.Errorf("%s reported untracked; findings=%+v", h, rep.Findings)
+		}
+	}
+	if !untracked["stray"] {
+		t.Errorf("stray node not reported; findings=%+v", rep.Findings)
+	}
+}

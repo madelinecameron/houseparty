@@ -1,6 +1,10 @@
 package registry
 
-import "strings"
+import (
+	"net"
+	"net/url"
+	"strings"
+)
 
 // Ownership answers one question about a scope of manifests: does anything in
 // the registry claim this live thing?
@@ -13,15 +17,19 @@ import "strings"
 type Ownership struct {
 	byResource map[string]Ref
 	byHost     map[string]Ref
+	byAddr     map[string]Ref
 }
 
 // Own indexes what the given envs claim. A service contributes its provider
-// resource (when it declares a provider_id) and its host (when it declares
-// one); either may be absent.
+// resource (when it declares a provider_id), its host (when it declares one)
+// and the host its health check calls; any may be absent. A host given as an
+// IP address is matched against node addresses, not names: its first label
+// is just the first octet.
 func Own(envs []*Env) *Ownership {
 	o := &Ownership{
 		byResource: map[string]Ref{},
 		byHost:     map[string]Ref{},
+		byAddr:     map[string]Ref{},
 	}
 	for _, env := range envs {
 		for _, svc := range env.Services {
@@ -30,11 +38,43 @@ func Own(envs []*Env) *Ownership {
 				o.byResource[resourceKey(svc.Provider, svc.ProviderID)] = ref
 			}
 			if svc.Host != "" {
-				o.byHost[ShortHost(svc.Host)] = ref
+				o.claimHost(svc.Host, ref)
+			}
+		}
+	}
+	for _, env := range envs {
+		for _, svc := range env.Services {
+			if h := healthHost(svc.Health); h != "" {
+				o.claimHost(h, Ref{Project: env.Project, Env: env.Env, Service: svc.Name})
 			}
 		}
 	}
 	return o
+}
+
+// claimHost records a host for ref unless it is already claimed. Declared
+// hosts are claimed before health-check hosts, so the service that runs on a
+// node wins over one that only probes it.
+func (o *Ownership) claimHost(host string, ref Ref) {
+	index, key := o.byHost, ShortHost(host)
+	if ip := net.ParseIP(host); ip != nil {
+		index, key = o.byAddr, ip.String()
+	}
+	if _, taken := index[key]; !taken {
+		index[key] = ref
+	}
+}
+
+// healthHost is the host an HTTP health check calls, or "" when there is none.
+func healthHost(h *Health) string {
+	if h == nil || h.HTTP == "" {
+		return ""
+	}
+	u, err := url.Parse(h.HTTP)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // Resource returns the service that claims a provider resource, if any.
@@ -48,6 +88,24 @@ func (o *Ownership) Resource(provider, id string) (Ref, bool) {
 func (o *Ownership) Host(host string) (Ref, bool) {
 	ref, ok := o.byHost[ShortHost(host)]
 	return ref, ok
+}
+
+// Node returns the service that claims a tailnet node, by its short name or
+// by any of its addresses.
+func (o *Ownership) Node(host string, addrs []string) (Ref, bool) {
+	if ref, ok := o.Host(host); ok {
+		return ref, true
+	}
+	for _, a := range addrs {
+		ip := net.ParseIP(a)
+		if ip == nil {
+			continue
+		}
+		if ref, ok := o.byAddr[ip.String()]; ok {
+			return ref, true
+		}
+	}
+	return Ref{}, false
 }
 
 func resourceKey(provider, id string) string { return provider + "/" + id }
