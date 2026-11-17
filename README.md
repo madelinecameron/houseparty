@@ -577,7 +577,11 @@ over SSH puts the key on the one machine that needs it and leaves no copy behind
 
 So `--provision proxmox` clones a template, hands cloud-init only the things it
 is good at (a user, an SSH key, a DHCP lease), boots the guest, waits for the
-QEMU guest agent to report an address, and runs the bootstrap over SSH.
+QEMU guest agent to report an address, waits for cloud-init to finish its first
+boot (up to 20 minutes), and runs the bootstrap over SSH. If that SSH session is
+lost partway, as it is when the guest changes its SSH configuration, the
+bootstrap runs again over the tailnet name. Bootstraps are written to be run
+more than once.
 
 | Flag | Default | Notes |
 |---|---|---|

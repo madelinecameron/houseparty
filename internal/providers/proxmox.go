@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
 
 // DefaultKeychainService names the macOS keychain item holding the Proxmox API
@@ -581,8 +584,23 @@ func (p *Proxmox) ProvisionOn(o ProvisionOpts, px ProxmoxProvisionOpts) (*Provis
 		return fail(err)
 	}
 
+	say("waiting for cloud-init to finish its first boot")
+	if err := waitForCloudInit(sshUser, ip, cloudInitTimeout); err != nil {
+		return fail(err)
+	}
+
 	say("running the bootstrap over SSH (this installs Docker, Tailscale and the stack)")
-	if err := runBootstrapOverSSH(sshUser, ip, o.UserData, say); err != nil {
+	err = runBootstrapOverSSH(sshUser, ip, o.UserData, say)
+	if isSSHConnectionLost(err) {
+		// A bootstrap can close LAN SSH behind itself: host configuration
+		// can restrict port 22 to loopback and Tailscale. By then the box is on the tailnet, so carry on
+		// there. Bootstraps are written to be run again.
+		say("lost the SSH session on " + ip + "; running the bootstrap again over the tailnet as " + o.Name)
+		if err = waitForSSH(sshUser, o.Name, 3*time.Minute); err == nil {
+			err = runBootstrapOverSSH(sshUser, o.Name, o.UserData, say)
+		}
+	}
+	if err != nil {
 		return fail(err)
 	}
 	say("bootstrap finished")
@@ -730,22 +748,71 @@ func expandHome(path string) string {
 // accept-new rather than off: the guest was created seconds ago and has no entry
 // yet, but a *changed* key on a later call still fails, which is the part that
 // matters.
+//
+// The keepalive turns a session whose packets are silently dropped into an exit
+// within a minute, instead of a hang.
 func sshArgs(user, host string, extra ...string) []string {
 	args := []string{
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ConnectTimeout=10",
+		"-o", "ServerAliveInterval=15",
+		"-o", "ServerAliveCountMax=4",
 		"-o", "UserKnownHostsFile=" + filepath.Join(os.TempDir(), "houseparty-known-hosts"),
 		user + "@" + host,
 	}
 	return append(args, extra...)
 }
 
+// sshCommand is a var so tests can stand in for ssh.
+var sshCommand = func(args ...string) *exec.Cmd { return exec.Command("ssh", args...) }
+
+// isSSHConnectionLost reports whether ssh itself failed (exit 255), as opposed
+// to the remote command exiting non-zero.
+func isSSHConnectionLost(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == 255
+}
+
+const cloudInitTimeout = 20 * time.Minute
+
+// cloudInitWait exits 0 when cloud-init is done or absent. `cloud-init status
+// --wait` exits 2 for "done with recoverable errors", such as a deprecated key
+// in the Proxmox-generated user-data, and that is a finished first boot too.
+const cloudInitWait = `command -v cloud-init >/dev/null 2>&1 || exit 0
+cloud-init status --wait >/dev/null
+rc=$?
+[ "$rc" -eq 2 ] && exit 0
+exit "$rc"`
+
+// waitForCloudInit blocks until the guest's first boot is finished. With
+// ciupgrade on, cloud-init runs apt upgrade on first boot, and a bootstrap that
+// starts during it fails on the dpkg lock.
+func waitForCloudInit(user, host string, timeout time.Duration) error {
+	cmd := sshCommand(sshArgs(user, host, "sh -c "+shellquote.Quote(cloudInitWait))...)
+	done := make(chan error, 1)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("waiting for cloud-init on %s@%s: %w", user, host, err)
+	}
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("cloud-init on %s did not finish cleanly (%v); see `cloud-init status --long` on the box", host, err)
+		}
+		return nil
+	case <-time.After(timeout):
+		_ = cmd.Process.Kill()
+		<-done
+		return fmt.Errorf("cloud-init on %s was still running after %s; see `cloud-init status --long` on the box", host, timeout)
+	}
+}
+
 func waitForSSH(user, host string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var last error
 	for time.Now().Before(deadline) {
-		if err := exec.Command("ssh", sshArgs(user, host, "true")...).Run(); err == nil {
+		if err := sshCommand(sshArgs(user, host, "true")...).Run(); err == nil {
 			return nil
 		} else {
 			last = err
@@ -765,7 +832,7 @@ func runBootstrapOverSSH(user, host, script string, say func(string)) error {
 	if user != "root" {
 		shell = "sudo -n bash -s"
 	}
-	cmd := exec.Command("ssh", sshArgs(user, host, shell)...)
+	cmd := sshCommand(sshArgs(user, host, shell)...)
 	cmd.Stdin = strings.NewReader(script)
 
 	var out bytes.Buffer
