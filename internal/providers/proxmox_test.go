@@ -61,7 +61,7 @@ func newProxmoxStub(t *testing.T) (*Proxmox, *proxmoxStub) {
 	}))
 	t.Cleanup(stub.Close)
 
-	p := &Proxmox{BaseURL: stub.URL, TokenID: "operator@pve!fixture", Token: "uuid", Node: "pve-fixture"}
+	p := &Proxmox{BaseURL: stub.URL, TokenID: "operator@pve!inventory", Token: "uuid", Node: "pve-fixture"}
 	if err := p.dial(); err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -156,7 +156,36 @@ func TestProxmoxProvisionClonesConfiguresAndBoots(t *testing.T) {
 		t.Errorf("sshkeys = %q, want it URL-encoded with %%20 for spaces", got)
 	}
 
-	stub.write(t, "/nodes/pve-fixture/qemu/9122/status/start")
+	// The clone gets its own inbound DROP firewall before it boots, with the
+	// rules opened before the policy closes.
+	opts := stub.write(t, "/nodes/pve-fixture/qemu/9122/firewall/options")
+	if opts.Method != http.MethodPut || opts.Form.Get("enable") != "1" || opts.Form.Get("policy_in") != "DROP" {
+		t.Errorf("firewall options = %s %v, want PUT enable=1 policy_in=DROP", opts.Method, opts.Form)
+	}
+	var rules []url.Values
+	optsAt, startAt := -1, -1
+	for i, w := range stub.writes {
+		switch w.Path {
+		case "/nodes/pve-fixture/qemu/9122/firewall/rules":
+			if optsAt >= 0 {
+				t.Error("a rule was added after the DROP policy was set")
+			}
+			rules = append(rules, w.Form)
+		case "/nodes/pve-fixture/qemu/9122/firewall/options":
+			optsAt = i
+		case "/nodes/pve-fixture/qemu/9122/status/start":
+			startAt = i
+		}
+	}
+	if len(rules) != 3 {
+		t.Fatalf("got %d firewall rules, want 3: %v", len(rules), rules)
+	}
+	if rules[0].Get("dport") != "41641" || rules[1].Get("source") != "+dc/management" || rules[2].Get("proto") != "icmp" {
+		t.Errorf("firewall rules = %v", rules)
+	}
+	if startAt < optsAt {
+		t.Error("the guest was started before its firewall was closed")
+	}
 }
 
 func TestProxmoxProvisionRefusesWithoutAKey(t *testing.T) {
@@ -288,7 +317,7 @@ func mustErr(t *testing.T, fn func() error) error {
 func TestTaskNodeComesFromTheUPID(t *testing.T) {
 	// A clone runs on whichever node holds the template, so polling the
 	// configured node would 404 on a multi-node cluster.
-	upid := "UPID:pve-fixture:0000ABCD:0012:68B1:qmclone:9112:root@pam:"
+	upid := "UPID:pve2:0000ABCD:0012:68B1:qmclone:9112:root@pam:"
 	if got := taskNode(upid, "proxmox"); got != "pve2" {
 		t.Errorf("taskNode(%q) = %q, want pve2", upid, got)
 	}

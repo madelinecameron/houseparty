@@ -540,6 +540,11 @@ func (p *Proxmox) ProvisionOn(o ProvisionOpts, px ProxmoxProvisionOpts) (*Provis
 		return fail(fmt.Errorf("configuring vmid %d: %w", newID, err))
 	}
 
+	say("closing the guest firewall (management, ICMP and Tailscale only)")
+	if err := p.closeGuestFirewall(guestPath); err != nil {
+		return fail(fmt.Errorf("guest firewall for vmid %d: %w", newID, err))
+	}
+
 	if size.DiskGB > 0 {
 		say(fmt.Sprintf("growing disk to %dG", size.DiskGB))
 		resize := url.Values{}
@@ -582,6 +587,40 @@ func (p *Proxmox) ProvisionOn(o ProvisionOpts, px ProxmoxProvisionOpts) (*Provis
 	}
 	say("bootstrap finished")
 	return provisioned, nil
+}
+
+// guestFirewallRules are the inbound rules every new guest gets. Proxmox does
+// not copy a template's firewall file on clone, and the cluster's own inbound
+// policy is ACCEPT, so without these a clone answers every port to every other
+// guest on the flat LAN. The management ipset (the operator's Mac) keeps SSH
+// for the bootstrap; Tailscale's direct path and ICMP keep the guest
+// reachable. Everything else arrives over tailscale0, which this firewall
+// does not see.
+var guestFirewallRules = []url.Values{
+	{"type": {"in"}, "action": {"ACCEPT"}, "proto": {"udp"}, "dport": {"41641"}, "comment": {"tailscale direct path"}, "enable": {"1"}},
+	{"type": {"in"}, "action": {"ACCEPT"}, "source": {"+dc/management"}, "enable": {"1"}},
+	{"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "enable": {"1"}},
+}
+
+// closeGuestFirewall gives a new guest its own firewall with an inbound DROP
+// policy, before it first boots.
+func (p *Proxmox) closeGuestFirewall(guestPath string) error {
+	for _, rule := range guestFirewallRules {
+		if _, err := p.call(http.MethodPost, guestPath+"/firewall/rules", rule); err != nil {
+			return fmt.Errorf("adding rule %v: %w", rule, err)
+		}
+	}
+	opts := url.Values{}
+	opts.Set("enable", "1")
+	opts.Set("policy_in", "DROP")
+	opts.Set("policy_out", "ACCEPT")
+	opts.Set("dhcp", "1")
+	opts.Set("ndp", "1")
+	opts.Set("log_level_in", "info")
+	if _, err := p.call(http.MethodPut, guestPath+"/firewall/options", opts); err != nil {
+		return fmt.Errorf("setting options: %w", err)
+	}
+	return nil
 }
 
 // waitForAddress polls the QEMU guest agent until the VM reports a routable
