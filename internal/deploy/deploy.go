@@ -24,8 +24,11 @@ type Plan struct {
 	// command first replaces app.env with their resolved values, read from its
 	// stdin (see RenderAppEnv) so no value is ever part of an argv.
 	AppEnv map[string]string
+	// AppEnvPlain maps env var names to plain values, written to app.env as
+	// they are, in one sorted list with the resolved AppEnv values.
+	AppEnvPlain map[string]string
 	// EnvFiles are written after app.env, in name order, each holding only
-	// its listed keys of AppEnv.
+	// its listed keys of AppEnv and AppEnvPlain.
 	EnvFiles map[string][]string
 	// Files are copied into Dir before compose runs, after app.env.
 	Files []File
@@ -64,7 +67,7 @@ func Build(svc *registry.Service) (*Plan, error) {
 		// and the files first, so the pre-flight reads them; the login before
 		// the pre-flight, which already resolves private images.
 		var cmd strings.Builder
-		if len(svc.Secrets) > 0 {
+		if hasAppEnv(svc) {
 			cmd.WriteString(writeAppEnvCommand(d.Path))
 		}
 		for _, name := range slices.Sorted(maps.Keys(d.EnvFiles)) {
@@ -84,14 +87,15 @@ func Build(svc *registry.Service) (*Plan, error) {
 		}
 		cmd.WriteString(composeCommand(target, d.Path))
 		return &Plan{
-			Argv:     []string{"sh", "-c", cmd.String()},
-			Dir:      d.Path,
-			Remote:   svc,
-			Note:     fmt.Sprintf("docker compose up -d (%s) on %s", note, svc.Host),
-			AppEnv:   svc.Secrets,
-			EnvFiles: d.EnvFiles,
-			Files:    files,
-			Login:    d.Registry,
+			Argv:        []string{"sh", "-c", cmd.String()},
+			Dir:         d.Path,
+			Remote:      svc,
+			Note:        fmt.Sprintf("docker compose up -d (%s) on %s", note, svc.Host),
+			AppEnv:      svc.Secrets,
+			AppEnvPlain: svc.Env,
+			EnvFiles:    d.EnvFiles,
+			Files:       files,
+			Login:       d.Registry,
 		}, nil
 	case "render":
 		id := d.Service

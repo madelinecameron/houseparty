@@ -80,17 +80,18 @@ func buildFiles(svc *registry.Service) (*Plan, error) {
 	if len(d.Prune) > 0 {
 		note = fmt.Sprintf("delete %s in %s, then %s", strings.Join(d.Prune, " "), d.Path, note)
 	}
-	if len(svc.Secrets) > 0 {
+	if hasAppEnv(svc) {
 		note += ", write " + AppEnvFile
 	}
 	if d.After != "" {
 		note += ", then run: " + d.After
 	}
 	return &Plan{
-		Argv:   []string{"sh", "-c", filesCommand(d.Path, d.RunAs, d.After, d.Prune, len(svc.Secrets) > 0)},
-		Remote: svc,
-		Note:   note,
-		AppEnv: svc.Secrets,
+		Argv:        []string{"sh", "-c", filesCommand(d.Path, d.RunAs, d.After, d.Prune, hasAppEnv(svc))},
+		Remote:      svc,
+		Note:        note,
+		AppEnv:      svc.Secrets,
+		AppEnvPlain: svc.Env,
 		Archive: &Archive{
 			Checkout: d.Checkout,
 			Branch:   branch,

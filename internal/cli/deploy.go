@@ -250,7 +250,7 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 		if plan.Dir != "" && plan.Remote == nil {
 			fmt.Fprintf(ctx.Out, "%s cd %s\n", ui.Dim("#"), plan.Dir)
 		}
-		if len(plan.AppEnv) > 0 {
+		if plan.HasAppEnv() {
 			fmt.Fprintf(ctx.Out, "%s writes %s (0600) via stdin: %s (values redacted)\n",
 				ui.Dim("#"), plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))
 		}
@@ -290,7 +290,7 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 	if a := plan.Archive; a != nil {
 		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("shipping %s (%s, %d bytes)", a.Ref(), a.Rev[:min(12, len(a.Rev))], len(a.Tar))))
 	}
-	if len(plan.AppEnv) > 0 {
+	if plan.HasAppEnv() {
 		fmt.Fprintf(ctx.Err, "%s\n", ui.Info(fmt.Sprintf("writing %s: %s", plan.AppEnvPath(), strings.Join(plan.AppEnvKeys(), ", "))))
 	}
 	for _, name := range plan.EnvFileNames() {

@@ -111,6 +111,16 @@ func printService(ctx *Context, e *registry.Env, s *registry.Service, brief bool
 			kv("secret:"+n, secretLine(ctx, s.Secrets[n]))
 		}
 	}
+	if len(s.Env) > 0 {
+		names := make([]string, 0, len(s.Env))
+		for k := range s.Env {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			kv("env:"+n, s.Env[n])
+		}
+	}
 	if len(s.Meta) > 0 {
 		keys := make([]string, 0, len(s.Meta))
 		for k := range s.Meta {

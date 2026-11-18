@@ -53,7 +53,7 @@ func loginCommand(host, username string) string {
 
 // HasStdin reports whether the remote command reads frames from stdin.
 func (p *Plan) HasStdin() bool {
-	return len(p.AppEnv) > 0 || len(p.EnvFiles) > 0 || len(p.Files) > 0 || p.Login != nil || p.Archive != nil
+	return p.HasAppEnv() || len(p.EnvFiles) > 0 || len(p.Files) > 0 || p.Login != nil || p.Archive != nil
 }
 
 // RenderStdin builds everything the remote command reads, in the order it
@@ -66,7 +66,7 @@ func (p *Plan) RenderStdin(res secrets.Resolver, readFile func(string) ([]byte, 
 	if a := p.Archive; a != nil && a.Rev == "" {
 		return nil, fmt.Errorf("the archive from %s was not fetched", a.Checkout)
 	}
-	if len(p.AppEnv) > 0 {
+	if p.HasAppEnv() {
 		res = &memoResolver{Resolver: res, seen: map[string]string{}}
 		env, err := p.RenderAppEnv(res)
 		if err != nil {

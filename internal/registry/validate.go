@@ -100,6 +100,23 @@ func (e *Env) Validate() error {
 				add("%s: secret name %q must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)", where, k)
 			}
 		}
+		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
+			v := s.Env[k]
+			if !envKeyRe.MatchString(k) {
+				add("%s: env name %q must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)", where, k)
+			}
+			if _, both := s.Secrets[k]; both {
+				add("%s: %q is in both env and secrets — keep it in one", where, k)
+			}
+			switch {
+			case strings.ContainsAny(v, "\n\r"):
+				add("%s: env %q must be a single line", where, k)
+			case resolvers.CanResolve(v):
+				add("%s: env %q is a secret pointer — literal config goes in env, credentials go in secrets as pointers", where, k)
+			case looksLikeRawSecret(v):
+				add("%s: env %q looks like a raw secret — literal config goes in env, credentials go in secrets as pointers (%s)", where, k, knownSchemes)
+			}
+		}
 		pointers := append([]string{s.ConnectionSecret}, mapValues(s.Secrets)...)
 		if s.Deploy != nil && s.Deploy.Registry != nil {
 			pointers = append(pointers, s.Deploy.Registry.Password)
@@ -276,7 +293,7 @@ var envFileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // validateEnvFiles checks deploy.env_files: compose only, plain file names
 // that collide with nothing else written into deploy.path, and keys that the
-// service's secrets define.
+// service's env or secrets define.
 func validateEnvFiles(add func(string, ...any), s *Service, where string, dests map[string]bool) {
 	d := s.Deploy
 	if len(d.EnvFiles) == 0 {
@@ -292,7 +309,7 @@ func validateEnvFiles(add func(string, ...any), s *Service, where string, dests 
 		case !envFileNameRe.MatchString(name):
 			add("%s: must be a plain file name (letters, digits, '.', '_', '-'; no '/')", at)
 		case name == "app.env":
-			add("%s: app.env is written from all of the service's secrets", at)
+			add("%s: app.env is written from all of the service's env and secrets", at)
 		case dests[name]:
 			add("%s: deploy.files also writes this file", at)
 		}
@@ -302,8 +319,10 @@ func validateEnvFiles(add func(string, ...any), s *Service, where string, dests 
 		}
 		seen := map[string]bool{}
 		for _, k := range keys {
-			if _, ok := s.Secrets[k]; !ok {
-				add("%s: key %q is not in the service's secrets", at, k)
+			_, plain := s.Env[k]
+			_, secret := s.Secrets[k]
+			if !plain && !secret {
+				add("%s: key %q is not in the service's env or secrets", at, k)
 			}
 			if seen[k] {
 				add("%s: key %q is listed twice", at, k)

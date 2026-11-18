@@ -468,3 +468,88 @@ func TestWriteFileCommandRejectsAShortFrame(t *testing.T) {
 		t.Errorf("temp file left behind: %v", entries)
 	}
 }
+
+func TestRenderAppEnvSortsEnvAndSecretsTogether(t *testing.T) {
+	svc := composeWithSecrets()
+	svc.Env = map[string]string{"LISTEN": ":8080", "ZONE": "", "APP_URL": "http://app:8080"}
+	p, err := Build(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.AppEnvKeys(), ","); got != "APP_URL,DATABASE_URL,LISTEN,STRIPE_KEY,ZONE" {
+		t.Errorf("keys = %s", got)
+	}
+	got, err := p.RenderAppEnv(fakeResolver{
+		"vault://secret/proj/prod#stripe": "sk",
+		"env://PROJ_DB_URL":               "db",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := appEnvHeader +
+		"APP_URL=\"http://app:8080\"\n" +
+		"DATABASE_URL=\"db\"\n" +
+		"LISTEN=\":8080\"\n" +
+		"STRIPE_KEY=\"sk\"\n" +
+		"ZONE=\"\"\n"
+	if string(got) != want {
+		t.Errorf("app.env =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestRenderAppEnvSameBytesWhenKeyMovesToEnv(t *testing.T) {
+	values := map[string]string{
+		"plain":   "http://records.example:8080",
+		"special": `a "b" $c \d #e `,
+		"empty":   "",
+	}
+	for name, v := range values {
+		t.Run(name, func(t *testing.T) {
+			res := fakeResolver{"vault://secret/proj/prod#stripe": "sk", "env://PROJ_DB_URL": "db", "vault://secret/proj/prod#moved": v}
+			before := composeWithSecrets()
+			before.Secrets["MOVED"] = "vault://secret/proj/prod#moved"
+			after := composeWithSecrets()
+			after.Env = map[string]string{"MOVED": v}
+
+			var out [2][]byte
+			for i, svc := range []*registry.Service{before, after} {
+				svc.Deploy.EnvFiles = map[string][]string{"moved.env": {"MOVED", "STRIPE_KEY"}}
+				p, err := Build(svc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if out[i], err = p.RenderStdin(res, os.ReadFile); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !bytes.Equal(out[0], out[1]) {
+				t.Errorf("stdin differs:\nsecrets:\n%s\nenv:\n%s", out[0], out[1])
+			}
+		})
+	}
+}
+
+func TestEnvOnlyServiceGetsAppEnv(t *testing.T) {
+	compose := composeWithSecrets()
+	compose.Secrets, compose.Env = nil, map[string]string{"LISTEN": ":8080"}
+	files := filesService("/home/bot/scripts", "bot", "true")
+	files.Env = map[string]string{"LISTEN": ":8080"}
+	for name, svc := range map[string]*registry.Service{"compose": compose, "files": files} {
+		t.Run(name, func(t *testing.T) {
+			p, err := Build(svc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !p.HasAppEnv() || !p.HasStdin() || !strings.Contains(p.Argv[len(p.Argv)-1], AppEnvFile) {
+				t.Fatalf("an env-only service must write app.env: %v", p.Argv)
+			}
+			got, err := p.RenderAppEnv(fakeResolver{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := appEnvHeader + "LISTEN=\":8080\"\n"; string(got) != want {
+				t.Errorf("app.env = %q, want %q", got, want)
+			}
+		})
+	}
+}

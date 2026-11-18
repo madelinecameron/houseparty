@@ -621,3 +621,82 @@ func TestValidateEnvFiles(t *testing.T) {
 		t.Errorf("files method: err = %v", err)
 	}
 }
+
+func TestValidateServiceEnv(t *testing.T) {
+	withEnv := func(env, secrets map[string]string) *Env {
+		e := composeService(&Deploy{Service: "app"})
+		e.Services[0].Env, e.Services[0].Secrets = env, secrets
+		return e
+	}
+	ok := withEnv(
+		map[string]string{"LISTEN": ":8080", "BACKEND_URL": "http://records.example:8080", "FLAG": "", "MODEL": "gpt-4o@2026"},
+		map[string]string{"DATABASE_URL": "vault://secret/p/prod#database_url"},
+	)
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid env rejected: %v", err)
+	}
+	cases := map[string]struct {
+		env, secrets map[string]string
+		want         string
+	}{
+		"overlap": {
+			map[string]string{"TOKEN": "x"}, map[string]string{"TOKEN": "env://T"},
+			`"TOKEN" is in both env and secrets`,
+		},
+		"pointer":      {map[string]string{"TOKEN": "vault://secret/p/prod#token"}, nil, `env "TOKEN" is a secret pointer`},
+		"env pointer":  {map[string]string{"TOKEN": "env://T"}, nil, "literal config goes in env, credentials go in secrets as pointers"},
+		"raw secret":   {map[string]string{"DB": "postgres://u:hunter2@db:5432/app"}, nil, `env "DB" looks like a raw secret`},
+		"bad key":      {map[string]string{"backend-url": "http://records.example"}, nil, `env name "backend-url" must be an environment variable name`},
+		"empty key":    {map[string]string{"": "x"}, nil, `env name "" must be an environment variable name`},
+		"newline":      {map[string]string{"MOTD": "a\nb"}, nil, `env "MOTD" must be a single line`},
+		"carriage ret": {map[string]string{"MOTD": "a\rb"}, nil, `env "MOTD" must be a single line`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := withEnv(c.env, c.secrets).Validate()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+			if strings.Contains(err.Error(), "hunter2") {
+				t.Fatalf("error carries the value: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateEnvFilesTakeEnvKeys(t *testing.T) {
+	e := composeService(&Deploy{Service: "app", EnvFiles: map[string][]string{"mcp.env": {"LISTEN", "TOKEN"}}})
+	e.Services[0].Env = map[string]string{"LISTEN": ":8080"}
+	e.Services[0].Secrets = map[string]string{"TOKEN": "env://T"}
+	if err := e.Validate(); err != nil {
+		t.Fatalf("env_files with keys from env and secrets rejected: %v", err)
+	}
+}
+
+func TestLoadReadsServiceEnv(t *testing.T) {
+	root := t.TempDir()
+	manifest := `project: p
+env: prod
+services:
+  - name: notifications
+    role: app
+    connect: ssh
+    host: box
+    env:
+      NOTIFICATIONS_LISTEN: ":8080"
+      NOTIFICATIONS_BACKEND_URL: "http://records.example:8080"
+    secrets:
+      NOTIFICATIONS_DATABASE_URL: vault://secret/example-ops/notifications#database_url
+`
+	if err := os.WriteFile(filepath.Join(root, "p.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reg.Envs[0].Services[0].Env
+	if len(got) != 2 || got["NOTIFICATIONS_LISTEN"] != ":8080" || got["NOTIFICATIONS_BACKEND_URL"] != "http://records.example:8080" {
+		t.Errorf("Env = %v", got)
+	}
+}

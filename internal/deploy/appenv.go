@@ -6,11 +6,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
-// AppEnvFile is the env file a compose deploy writes a service's secrets to,
-// next to the compose file. It sits beside the bootstrap-owned .env rather than
+// AppEnvFile is the env file a compose deploy writes a service's env and
+// secrets to, next to the compose file. It sits beside the bootstrap-owned .env rather than
 // in it: houseparty owns every line of app.env and replaces it whole, so it
 // never has to merge into a file an operator edits.
 const AppEnvFile = "app.env"
@@ -27,7 +28,18 @@ func appEnvPath(dir string) string { return joinDir(dir, AppEnvFile) }
 // AppEnvKeys returns the env var names a plan writes, sorted. It is the only
 // view of app.env that is safe to show: dry-run, MCP and logs print these.
 func (p *Plan) AppEnvKeys() []string {
-	return slices.Sorted(maps.Keys(p.AppEnv))
+	keys := slices.AppendSeq(slices.Collect(maps.Keys(p.AppEnv)), maps.Keys(p.AppEnvPlain))
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// HasAppEnv reports whether the plan writes app.env.
+func (p *Plan) HasAppEnv() bool {
+	return len(p.AppEnv) > 0 || len(p.AppEnvPlain) > 0
+}
+
+func hasAppEnv(svc *registry.Service) bool {
+	return len(svc.Secrets) > 0 || len(svc.Env) > 0
 }
 
 // AppEnvPath is where the plan writes app.env on the box.
@@ -38,8 +50,8 @@ func (p *Plan) AppEnvPath() string {
 	return appEnvPath(p.Dir)
 }
 
-// RenderAppEnv resolves every pointer in the plan and returns the app.env
-// contents to send on the remote command's stdin. It resolves all of them
+// RenderAppEnv resolves every pointer in the plan, adds the plain values, and
+// returns the app.env contents to send on the remote command's stdin. It resolves all of them
 // before returning anything, so one bad pointer stops the deploy before the box
 // is touched. Errors name the key and the pointer's scheme, never a value.
 func (p *Plan) RenderAppEnv(res secrets.Resolver) ([]byte, error) {
@@ -60,8 +72,10 @@ func (p *Plan) RenderEnvFile(res secrets.Resolver, name string) ([]byte, error) 
 	keys := slices.Clone(p.EnvFiles[name])
 	slices.Sort(keys)
 	for _, k := range keys {
-		if _, ok := p.AppEnv[k]; !ok {
-			return nil, fmt.Errorf("env file %s: key %s is not in the service's secrets", name, k)
+		_, plain := p.AppEnvPlain[k]
+		_, secret := p.AppEnv[k]
+		if !plain && !secret {
+			return nil, fmt.Errorf("env file %s: key %s is not in the service's env or secrets", name, k)
 		}
 	}
 	return p.renderEnv(res, keys)
@@ -89,7 +103,15 @@ func (p *Plan) renderEnv(res secrets.Resolver, keys []string) ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(appEnvHeader)
 	for _, k := range keys {
-		ptr := p.AppEnv[k]
+		ptr, secret := p.AppEnv[k]
+		if !secret {
+			enc, err := encodeEnvValue(p.AppEnvPlain[k])
+			if err != nil {
+				return nil, fmt.Errorf("env %s: %w", k, err)
+			}
+			fmt.Fprintf(&b, "%s=%s\n", k, enc)
+			continue
+		}
 		v, err := res.Resolve(ptr)
 		if err != nil {
 			return nil, fmt.Errorf("secret %s (%s): %w", k, pointerScheme(ptr), err)

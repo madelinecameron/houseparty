@@ -156,6 +156,9 @@ type Service struct {
 	// Secrets maps a logical name to a pointer, resolved lazily at call time. A
 	// compose deploy delivers each one to the box as an env var of that name.
 	Secrets map[string]string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	// Env maps an env var name to a plain value that is not a secret: a URL, a
+	// bucket name, a flag. A deploy writes it to app.env beside the secrets.
+	Env map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
 
 	// Tags are the Tailscale ACL tags this service's node should carry. The
 	// registry is authoritative; tags are derived and pushed from here.

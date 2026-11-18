@@ -142,7 +142,32 @@ verbatim. The compose file has to load `app.env` into the container — the
 Docker Compose 2.24+). A key the compose file also sets under `environment:`
 is shadowed by it, because compose gives `environment:` precedence.
 
-A compose service can also give a container only some of its secrets.
+Configuration that is not a secret goes in `env:`. Use it for URLs, bucket
+names, model names, flags and ids, so they do not have to live in Vault:
+
+```yaml
+  - name: queue
+    deploy: { method: compose, path: /srv/queue, service: queue }
+    env:
+      QUEUE_LISTEN: ":8080"
+      QUEUE_API_URL: "http://api:8080"
+    secrets:
+      QUEUE_DATABASE_URL: vault://secret/acme/prod/queue#database_url
+```
+
+Each key is an environment variable name and each value is written as it is.
+A deploy puts `env:` and `secrets:` in the same `app.env`, sorted by key and
+encoded the same way. If you move a key from `secrets:` to `env:` with the
+same value, `app.env` does not change by one byte. A service with only `env:`
+still gets an `app.env`.
+
+Validation rejects an `env:` value that is a secret pointer, that looks like a
+raw secret (a URL with a password in it), or that has a line break. A key
+cannot be in both maps. An empty value is allowed. Values are strings, so quote
+ones that YAML could read as another type, such as `"true"` or `"8080"`.
+`houseparty find` shows `env:` values, because they are not secret.
+
+A compose service can also give a container only some of its keys.
 `deploy.env_files` names more env files, each holding only the keys listed:
 
 ```yaml
@@ -161,7 +186,7 @@ Each file is written next to `app.env` the same way: in `deploy.path`, 0600,
 temp file then rename, values only on stdin, keys only in `--dry-run` and MCP.
 Each pointer resolves once even when several files use it. The compose file
 loads the subset with `env_file: mcp.env` on that service. Validation checks
-that every key is in `secrets:`, that each name is a plain file name, and that
+that every key is in `env:` or `secrets:`, that each name is a plain file name, and that
 none is `app.env` or a `deploy.files` destination.
 
 #### Private registries and extra files
@@ -247,8 +272,9 @@ service. houseparty resolves them on your machine and the box writes them to
 `<path>/app.env` (mode 0600, owned by `run_as`), after the unpack and before
 `after`. The same rules apply: values travel only on stdin, `--dry-run` lists
 the keys, a failed pointer stops the deploy before the box is touched, and
-`app.env` is replaced whole on every deploy. `after` is where the service
-reads it, or moves it to wherever the service expects its env file.
+`app.env` is replaced whole on every deploy. Plain `env:` values are written
+to the same file. `after` is where the service reads it, or moves it to
+wherever the service expects its env file.
 
 Files removed from the repository are not removed from the box unless you
 list their directories in `prune`:

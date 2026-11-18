@@ -548,7 +548,7 @@ func (s *Server) toolDeployPlan(raw json.RawMessage) (string, error) {
 			continue
 		}
 		plan := map[string]any{"service": sv.Name, "command": p.Argv, "dir": p.Dir, "note": p.Note}
-		if len(p.AppEnv) > 0 {
+		if p.HasAppEnv() {
 			plan["app_env"] = map[string]any{"path": p.AppEnvPath(), "keys": p.AppEnvKeys()}
 		}
 		if len(sv.Deploy.Retire) > 0 {
