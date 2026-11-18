@@ -86,6 +86,11 @@ func Load(root string) (*Registry, error) {
 	for _, path := range slices.Sorted(maps.Keys(failed)) {
 		problems = append(problems, failed[path])
 	}
+	for _, e := range reg.Envs {
+		for _, s := range e.Services {
+			s.readComposeName()
+		}
+	}
 
 	sort.Slice(reg.Envs, func(i, j int) bool {
 		return reg.Envs[i].Key() < reg.Envs[j].Key()
@@ -94,6 +99,7 @@ func Load(root string) (*Registry, error) {
 	if dup := reg.duplicateKeys(); dup != "" {
 		problems = append(problems, dup)
 	}
+	problems = append(problems, reg.link()...)
 	if len(problems) > 0 {
 		return reg, fmt.Errorf("registry loaded with %d problem(s):\n%s", len(problems), strings.Join(problems, "\n"))
 	}

@@ -55,7 +55,8 @@ type Env struct {
 	Owner    string            `yaml:"owner,omitempty" json:"owner,omitempty"`
 	Region   string            `yaml:"region,omitempty" json:"region,omitempty"`
 	Stack    string            `yaml:"stack,omitempty" json:"stack,omitempty"` // idealized-stack template name
-	Services []*Service        `yaml:"services" json:"services"`
+	Machines []*Machine        `yaml:"machines,omitempty" json:"machines"`
+	Services []*Service        `yaml:"services,omitempty" json:"services"`
 	Meta     map[string]string `yaml:"meta,omitempty" json:"meta,omitempty"`
 
 	// Lifecycle is present only for disposable environments. Preview expiry is
@@ -169,6 +170,31 @@ type Service struct {
 	Health  *Health           `yaml:"health,omitempty" json:"health,omitempty"`
 	Source  *Source           `yaml:"source,omitempty" json:"source,omitempty"`
 	Meta    map[string]string `yaml:"meta,omitempty" json:"meta,omitempty"`
+
+	// Machine names the declared machine the service runs on. The service
+	// then takes its provider and provider_id from that machine and must not
+	// repeat them.
+	Machine string `yaml:"machine,omitempty" json:"machine"`
+	// Status is active (the default), suspended or retired.
+	Status       Status `yaml:"status,omitempty" json:"status"`
+	StatusReason string `yaml:"status_reason,omitempty" json:"status_reason"`
+	// DependsOn lists the services this one needs, as project/env/service.
+	DependsOn []string `yaml:"depends_on,omitempty" json:"depends_on"`
+	// Logs names where the service's log lines come from when that cannot be
+	// derived from the deploy.
+	Logs *Logs `yaml:"logs,omitempty" json:"logs"`
+
+	// composeName is the name: of the compose file the deploy ships, when the
+	// registry holds that file. The loader fills it in.
+	composeName string
+}
+
+// Logs selects a service's log lines. Unit is declared; the compose fields
+// are derived from a compose deploy and never read from YAML.
+type Logs struct {
+	Unit           string `yaml:"unit,omitempty" json:"unit"`
+	ComposeProject string `yaml:"-" json:"compose_project"`
+	ComposeService string `yaml:"-" json:"compose_service"`
 }
 
 // Source ties a service to the git repository it ships from, so `provenance`

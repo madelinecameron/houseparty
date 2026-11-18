@@ -42,6 +42,19 @@ func Own(envs []*Env) *Ownership {
 			}
 		}
 	}
+	// A declared machine is claimed by its env even when no service runs on
+	// it, so an LXC or a dev VM is not reported as untracked.
+	for _, env := range envs {
+		ref := Ref{Project: env.Project, Env: env.Env}
+		for _, m := range env.Machines {
+			if key := resourceKey(m.Provider, m.ProviderID); m.ProviderID != "" {
+				if _, taken := o.byResource[key]; !taken {
+					o.byResource[key] = ref
+				}
+			}
+			o.claimHost(m.Name, ref)
+		}
+	}
 	for _, env := range envs {
 		for _, svc := range env.Services {
 			if h := healthHost(svc.Health); h != "" {

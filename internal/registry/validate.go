@@ -55,10 +55,11 @@ func (e *Env) Validate() error {
 	} else if !nameRe.MatchString(e.Env) {
 		add("env %q: must be lowercase alphanumeric/hyphen", e.Env)
 	}
-	if len(e.Services) == 0 {
-		add("services: at least one required")
+	if len(e.Services) == 0 && len(e.Machines) == 0 {
+		add("services or machines: at least one required")
 	}
 	validateLifecycle(add, e)
+	validateMachines(add, e)
 
 	seen := map[string]bool{}
 	for i, s := range e.Services {
@@ -138,6 +139,7 @@ func (e *Env) Validate() error {
 		}
 		validateSource(add, s, where)
 		validateDeploy(add, s, where, filepath.Dir(e.SourceFile))
+		validateServiceMeta(add, e, s, where)
 	}
 
 	if len(errs) > 0 {

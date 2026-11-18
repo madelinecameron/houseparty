@@ -42,9 +42,9 @@ func runLs(ctx *Context, args []string) error {
 		return nil
 	}
 
-	t := ui.NewTable("PROJECT", "ENV", "SERVICES", "PROVIDERS")
+	t := ui.NewTable("PROJECT", "ENV", "MACHINES", "SERVICES", "PROVIDERS")
 	for _, e := range envs {
-		t.Row(e.Project, e.Env, servicesSummary(e), providersSummary(e))
+		t.Row(e.Project, e.Env, machinesSummary(e), servicesSummary(e), providersSummary(e))
 	}
 	t.Render(ctx.Out)
 	fmt.Fprintln(ctx.Out)
@@ -77,6 +77,17 @@ func pickProject(reg *registry.Registry, q string) (string, error) {
 	}
 }
 
+func machinesSummary(e *registry.Env) string {
+	if len(e.Machines) == 0 {
+		return ui.Dim("-")
+	}
+	names := make([]string, len(e.Machines))
+	for i, m := range e.Machines {
+		names[i] = m.Name
+	}
+	return join(names, ", ")
+}
+
 func servicesSummary(e *registry.Env) string {
 	if len(e.Services) == 0 {
 		return ui.Dim("-")
@@ -91,15 +102,17 @@ func servicesSummary(e *registry.Env) string {
 func providersSummary(e *registry.Env) string {
 	seen := map[string]bool{}
 	var ps []string
-	for _, s := range e.Services {
-		p := s.Provider
-		if p == "" {
-			continue
-		}
-		if !seen[p] {
+	add := func(p string) {
+		if p != "" && !seen[p] {
 			seen[p] = true
 			ps = append(ps, p)
 		}
+	}
+	for _, m := range e.Machines {
+		add(m.Provider)
+	}
+	for _, s := range e.Services {
+		add(s.Provider)
 	}
 	if len(ps) == 0 {
 		return ui.Dim("-")

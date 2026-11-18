@@ -383,6 +383,45 @@ Rollback is off by default because redeploying the old revision runs its
 `after` again, and that is not safe for every service (an old migration, for
 instance).
 
+### Machines, status and dependencies
+
+A manifest can declare the machines it owns. A machine's name is its host
+name and its tailnet name, and it is unique across the whole registry. A
+manifest may hold machines and no services: an LXC, a dev VM, the Proxmox host.
+
+```yaml
+machines:
+  - name: acme-core
+    class: internal          # production | internal | infra | ci | dev | home
+    provider: proxmox        # proxmox | vultr | hetzner | physical
+    provider_id: "900"       # not needed for physical
+services:
+  - name: operations
+    machine: acme-core   # provider and provider_id come from here
+    host: 192.0.2.11             # still the address houseparty connects to
+    depends_on: [acme/prod/queue]
+  - name: doctor
+    machine: reports-dev-machine
+    logs: {unit: doctor.service}   # files deploys only; compose logs are derived
+  - name: api
+    provider: render               # no machine: keep provider and provider_id
+    provider_id: srv-...
+    status: suspended              # active (default) | suspended | retired
+    status_reason: free tier ended
+```
+
+- A service with `machine:` must not set `provider` or `provider_id`; the loader
+  fills them from the machine, so reconcile and cost see them as before. A
+  declared machine with no service on it still counts as tracked.
+- `depends_on` entries are `project/env/service` and must name real services.
+- `status: suspended` or `retired` needs a `status_reason`.
+- `ls --json` adds `machines` per env and, per service, `machine`, `helper`
+  (a files deploy whose every path starts with `fleet-`), `status` (default
+  `active`), `status_reason`, `depends_on` and `logs`. `logs.compose_project`
+  is the compose file's `name:` when the registry ships that file in
+  `deploy.files`, otherwise the base name of `deploy.path`; `logs.compose_service`
+  is `deploy.service`.
+
 ### Preview lifecycle
 
 Disposable environments declare their expiry and exact cleanup command in the

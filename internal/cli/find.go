@@ -18,7 +18,7 @@ services, hosts, how to reach each, deploy method, and secret *pointers*
 (never the secret values). Names may be unambiguous prefixes:
 
   houseparty find acme prod
-  houseparty find ac prod db
+  houseparty find dd prod db
   houseparty find acme prod --json`,
 	Run: runFind,
 }
@@ -80,6 +80,10 @@ func printService(ctx *Context, e *registry.Env, s *registry.Service, brief bool
 		}
 	}
 	kv("role", string(s.Role))
+	if st := s.StatusOrDefault(); st != registry.StatusActive {
+		kv("status", fmt.Sprintf("%s (%s)", st, s.StatusReason))
+	}
+	kv("machine", s.Machine)
 	kv("provider", s.Provider)
 	kv("connect", string(s.Connect))
 	kv("host", address(s))
@@ -91,6 +95,9 @@ func printService(ctx *Context, e *registry.Env, s *registry.Service, brief bool
 	}
 	if len(s.Tags) > 0 {
 		kv("tags", strings.Join(s.Tags, " "))
+	}
+	if len(s.DependsOn) > 0 {
+		kv("depends_on", strings.Join(s.DependsOn, " "))
 	}
 	if s.Deploy != nil {
 		kv("deploy", deployDesc(s.Deploy))
