@@ -240,9 +240,6 @@ func TestPlanRead_NoDefaultWithoutRepoOrTarget(t *testing.T) {
 		"whole stack": {Name: "web", Connect: registry.ConnectSSH, Host: "box",
 			Deploy: &registry.Deploy{Method: "compose", Path: "/srv/app"},
 			Source: &registry.Source{Repo: "r"}},
-		"files": {Name: "web", Connect: registry.ConnectSSH, Host: "box",
-			Deploy: &registry.Deploy{Method: "files", Path: "/srv/app", Service: "app"},
-			Source: &registry.Source{Repo: "r"}},
 		"no shell": {Name: "web", Connect: registry.ConnectProviderAPI,
 			Deploy: &registry.Deploy{Method: "compose", Path: "/srv/app", Service: "app"},
 			Source: &registry.Source{Repo: "r"}},
@@ -297,5 +294,25 @@ func TestReadParseByMethod(t *testing.T) {
 	file := &Read{Method: registry.RevisionFromFile}
 	if got := file.Parse("abcdef1\n"); got != "abcdef1" {
 		t.Errorf("file parse = %q", got)
+	}
+}
+
+func TestPlanRead_FilesDeployDefaultsToREVISION(t *testing.T) {
+	svc := &registry.Service{
+		Name:    "mirror",
+		Connect: registry.ConnectSSH,
+		Host:    "box",
+		Deploy:  &registry.Deploy{Method: "files", Path: "/srv/mirror", Checkout: "/src"},
+		Source:  &registry.Source{Repo: "r"},
+	}
+	read, err := PlanRead(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read == nil || read.Method != registry.RevisionFromFile {
+		t.Fatalf("read = %+v, want a file read", read)
+	}
+	if want := []string{"cat", "/srv/mirror/REVISION"}; !reflect.DeepEqual(read.RemoteCmd, want) {
+		t.Errorf("RemoteCmd = %v, want %v", read.RemoteCmd, want)
 	}
 }

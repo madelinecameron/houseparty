@@ -215,6 +215,10 @@ type Source struct {
 	// Container names the running container inspected for revision_from:
 	// image-label; defaults to the service name.
 	Container string `yaml:"container,omitempty" json:"container,omitempty"`
+	// Paths are the repository paths the service is built from. A merge that
+	// touches none of them does not wait on this service's deploy. Empty
+	// means the whole repository, or deploy.paths for a files deploy.
+	Paths []string `yaml:"paths,omitempty" json:"paths,omitempty"`
 }
 
 // RevisionFrom enumerates how `provenance` reads a service's running revision.

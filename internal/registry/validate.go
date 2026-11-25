@@ -394,6 +394,12 @@ func validateSource(add func(string, ...any), s *Service, where string) {
 	if src == nil {
 		return
 	}
+	for i, p := range src.Paths {
+		clean := path.Clean(p)
+		if p == "" || path.IsAbs(p) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+			add("%s: source.paths[%d] %q: must be a path inside the repository (relative, no '..', not '.')", where, i, p)
+		}
+	}
 	if src.RevisionFrom == "" {
 		return // repo/branch documented, but no drift-reading configured — allowed
 	}

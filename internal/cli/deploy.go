@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -91,7 +92,7 @@ func runDeploy(ctx *Context, args []string) error {
 			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous, err)
 		}
 		if !ctx.DryRun {
-			recordDeploy(ctx, m.Env, svc, start, err, rolledBackTo, rolledBack)
+			recordDeploy(ctx, m.Env, svc, plans[i], start, err, rolledBackTo, rolledBack)
 		}
 		if err != nil {
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
@@ -124,7 +125,7 @@ func (ctx *Context) retire(svc *registry.Service) error {
 // recordDeploy appends the outcome to the local deploy log, hands it to the
 // fleet, pushes it to the metrics store and, for prod, sends SHIPPED. None of
 // these failing fails the command: the deploy already happened.
-func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start time.Time, deployErr error, rolledBackTo string, rolledBack bool) {
+func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *deploy.Plan, start time.Time, deployErr error, rolledBackTo string, rolledBack bool) {
 	r := history.Record{
 		RolledBackTo: rolledBackTo,
 		RolledBack:   rolledBack,
@@ -151,6 +152,9 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, start 
 		rev, err := ctx.deployedRevision(svc)
 		if err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn("could not read the deployed revision: "+err.Error()))
+		}
+		if rev == "" {
+			rev = shippedRevision(svc, plan, runGit)
 		}
 		r.Revision = rev
 	}
@@ -224,6 +228,39 @@ func (ctx *Context) deployedRevision(svc *registry.Service) (string, error) {
 		return "", err
 	}
 	return ctx.readDeployed(svc, read)
+}
+
+// shippedRevision is the commit a deploy shipped, for when the box cannot be
+// asked: the archive a files deploy sent, or, for a service with no source
+// repository, the commit of the registry holding its deploy files when those
+// files are committed as they are.
+func shippedRevision(svc *registry.Service, plan *deploy.Plan, git deploy.Git) string {
+	if plan == nil {
+		return ""
+	}
+	if a := plan.Archive; a != nil {
+		return a.Rev
+	}
+	if (svc.Source != nil && svc.Source.Repo != "") || len(plan.Files) == 0 {
+		return ""
+	}
+	args := []string{"status", "--porcelain", "--"}
+	for _, f := range plan.Files {
+		abs, err := filepath.Abs(f.Local)
+		if err != nil {
+			return ""
+		}
+		args = append(args, abs)
+	}
+	dir := filepath.Dir(args[3])
+	if out, err := git(dir, args...); err != nil || len(bytes.TrimSpace(out)) > 0 {
+		return ""
+	}
+	out, err := git(dir, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // deployOne runs a plan. stdin, when the plan reads one, carries app.env, the

@@ -79,7 +79,8 @@ func Branch(src *registry.Source) string {
 // PlanRead returns how to read the deployed revision for a service, or nil when
 // the service declares no source to read from (the caller reports no-source).
 // A compose service with a source repo and one target service needs no
-// revision_from: its container's image is read as for image-label.
+// revision_from: its container's image is read as for image-label. Nor does
+// a files deploy, which always writes REVISION into deploy.path.
 func PlanRead(svc *registry.Service) (*Read, error) {
 	src := svc.Source
 	if src == nil {
@@ -87,10 +88,16 @@ func PlanRead(svc *registry.Service) (*Read, error) {
 	}
 	method := src.RevisionFrom
 	if method == "" {
-		if src.Repo == "" || composeService(svc) == "" || !svc.Shellable() {
+		switch {
+		case src.Repo == "" || !svc.Shellable():
+			return nil, nil
+		case composeService(svc) != "":
+			method = registry.RevisionFromImageLabel
+		case svc.Deploy != nil && svc.Deploy.Method == "files" && svc.Deploy.Path != "":
+			method = registry.RevisionFromFile
+		default:
 			return nil, nil
 		}
-		method = registry.RevisionFromImageLabel
 	}
 	switch method {
 	case registry.RevisionFromFile:

@@ -700,3 +700,24 @@ services:
 		t.Errorf("Env = %v", got)
 	}
 }
+
+func TestValidateSourcePaths(t *testing.T) {
+	for _, c := range []struct {
+		paths []string
+		ok    bool
+	}{
+		{[]string{"runner", "mirror/compose.yml"}, true},
+		{[]string{"../other"}, false},
+		{[]string{"/abs"}, false},
+		{[]string{"."}, false},
+		{[]string{""}, false},
+	} {
+		e := &Env{Project: "p", Env: "e", Services: []*Service{{
+			Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "h",
+			Source: &Source{Repo: "r", Paths: c.paths},
+		}}}
+		if err := e.Validate(); (err == nil) != c.ok {
+			t.Errorf("paths %q: err = %v, want ok=%v", c.paths, err, c.ok)
+		}
+	}
+}
