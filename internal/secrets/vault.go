@@ -1,10 +1,12 @@
 package secrets
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -106,6 +108,60 @@ func vaultGet(addr, token, p string) (vaultResponse, int, error) {
 	dec.UseNumber() // a numeric secret must round-trip exactly, not through float64
 	if err := dec.Decode(&out); err != nil {
 		return out, resp.StatusCode, fmt.Errorf("vault: decoding %s: %w", u, err)
+	}
+	return out, resp.StatusCode, nil
+}
+
+// VaultAPI sends one request to the Vault HTTP API as the operator, for the
+// calls a KV read does not cover: policies and token creation. apiPath is
+// relative to /v1/. It returns the decoded body, nil when Vault sent none, and
+// the status; a non-2xx status is not an error here, so callers can tell a
+// missing object from a refused one.
+func VaultAPI(method, apiPath string, body any) (map[string]any, int, error) {
+	addr := strings.TrimRight(os.Getenv("VAULT_ADDR"), "/")
+	if addr == "" {
+		return nil, 0, fmt.Errorf("VAULT_ADDR not set; needed for vault %s %s", method, apiPath)
+	}
+	token, err := vaultToken()
+	if err != nil {
+		return nil, 0, err
+	}
+	var reqBody io.Reader = http.NoBody
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, 0, err
+		}
+		reqBody = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, addr+"/v1/"+strings.TrimLeft(apiPath, "/"), reqBody)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("X-Vault-Token", token)
+	req.Header.Set("Content-Type", "application/json")
+	if ns := os.Getenv("VAULT_NAMESPACE"); ns != "" {
+		req.Header.Set("X-Vault-Namespace", ns)
+	}
+	client, err := vaultHTTPClient()
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, resp.StatusCode, nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("vault: decoding %s %s: %w", method, apiPath, err)
 	}
 	return out, resp.StatusCode, nil
 }

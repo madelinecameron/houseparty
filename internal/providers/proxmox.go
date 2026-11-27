@@ -440,6 +440,22 @@ type ProxmoxProvisionOpts struct {
 	// and involves a clone, a boot, an agent handshake and an SSH run; silence
 	// for that long reads as a hang.
 	Progress func(string)
+	// Setup, when set, runs on the guest as SSHUser after cloud-init and before
+	// the bootstrap. It is skipped with SkipBootstrap.
+	Setup *GuestSetup
+}
+
+// GuestSetup is a script run on a new guest with its input piped in on stdin.
+// It is how per-box credentials reach a box: the script is fixed text that
+// carries no secret, and the secrets travel only in the SSH session's stdin,
+// so they are never in a command line or a file on either end.
+//
+// Input is called once the guest answers on SSH, so a credential it mints is
+// not spent on a clone that never came up.
+type GuestSetup struct {
+	Describe string // one progress line
+	Script   string
+	Input    func() (string, error)
 }
 
 // Provision clones a template into a new guest, boots it, and runs the bootstrap
@@ -587,6 +603,13 @@ func (p *Proxmox) ProvisionOn(o ProvisionOpts, px ProxmoxProvisionOpts) (*Provis
 	say("waiting for cloud-init to finish its first boot")
 	if err := waitForCloudInit(sshUser, ip, cloudInitTimeout); err != nil {
 		return fail(err)
+	}
+
+	if px.Setup != nil {
+		say(px.Setup.Describe)
+		if err := runGuestSetup(sshUser, ip, px.Setup); err != nil {
+			return fail(err)
+		}
 	}
 
 	say("running the bootstrap over SSH (this installs Docker, Tailscale and the stack)")
@@ -846,6 +869,20 @@ func runBootstrapOverSSH(user, host, script string, say func(string)) error {
 	}
 	if err != nil {
 		return fmt.Errorf("bootstrap failed on %s@%s: %w", user, host, err)
+	}
+	return nil
+}
+
+func runGuestSetup(user, host string, s *GuestSetup) error {
+	input, err := s.Input()
+	if err != nil {
+		return err
+	}
+	cmd := sshCommand(sshArgs(user, host, "bash -c "+shellquote.Quote(s.Script))...)
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s failed on %s@%s: %w\n%s", s.Describe, user, host, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

@@ -630,6 +630,10 @@ houseparty init workers dev --stack devbox --provision proxmox \
     --template ubuntu-dev --host build-dev
 ```
 
+For the devbox stack, start with an Ubuntu template that has Tailscale
+installed and a non-root cloud-init user. Supply your own stack override
+for additional trust roots, dotfiles or development tools.
+
 init refuses a host that any manifest already declares, before it builds
 anything. `--dry-run` prints the manifest it would write and writes nothing.
 

@@ -94,3 +94,42 @@ func TestLostSessionIsTellableFromAFailedBootstrap(t *testing.T) {
 		t.Fatalf("exit 1 is a failed bootstrap, not a lost session: %v", err)
 	}
 }
+
+func TestGuestSetupSendsItsInputOnStdin(t *testing.T) {
+	dir := t.TempDir()
+	var args []string
+	old := sshCommand
+	sshCommand = func(a ...string) *exec.Cmd {
+		args = a
+		return exec.Command("sh", "-c", a[len(a)-1])
+	}
+	t.Cleanup(func() { sshCommand = old })
+
+	s := &GuestSetup{
+		Describe: "test setup",
+		Script:   "cat >" + filepath.Join(dir, "got"),
+		Input:    func() (string, error) { return "s3cret\n", nil },
+	}
+	if err := runGuestSetup("operator", "192.0.2.5", s); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "got"))
+	if string(got) != "s3cret\n" {
+		t.Fatalf("guest got %q on stdin", got)
+	}
+	if strings.Contains(strings.Join(args, " "), "s3cret") {
+		t.Fatalf("the input reached the ssh command line: %v", args)
+	}
+	if !strings.HasPrefix(args[len(args)-1], "bash -c ") {
+		t.Fatalf("remote command = %q", args[len(args)-1])
+	}
+}
+
+func TestGuestSetupReportsAFailure(t *testing.T) {
+	fakeSSH(t, "echo nope >&2; exit 1")
+	s := &GuestSetup{Describe: "test setup", Script: "true", Input: func() (string, error) { return "", nil }}
+	err := runGuestSetup("operator", "192.0.2.5", s)
+	if err == nil || !strings.Contains(err.Error(), "test setup failed") || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("err = %v", err)
+	}
+}
