@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -53,6 +54,17 @@ Flags:
   --ssh-key ID        SSH key to inject: a provider key id, or on proxmox a .pub path
   --out DIR           where the bootstrap + compose files are written (default: ./.houseparty/init)
   --force             overwrite an existing manifest
+  --class CLASS       with --provision, declare the new box in the manifest's machines:
+                      list with this class (production|internal|infra|ci|dev|home).
+                      Default: dev for a stack whose only service is a machine (devbox)
+
+With --provision and a class, init declares the box once it exists: a machines:
+entry with the provider id, and the stack's services pointed at it with machine:.
+A manifest that exists is not overwritten. The machine, and for a machine stack a
+role: machine service named after the host, are appended to it, so several
+identical boxes can share one manifest:
+
+  houseparty init acme dev --stack devbox --provision proxmox --host acme-dev
 
 Proxmox only:
   --template REF      template name or vmid to clone (or env HOUSEPARTY_PVE_TEMPLATE)
@@ -77,6 +89,7 @@ func runInit(ctx *Context, args []string) error {
 		sshKeyCSV  = fs.String("ssh-key", "", "")
 		outDir     = fs.String("out", "", "")
 		force      = fs.Bool("force", false, "")
+		class      = fs.String("class", "", "")
 
 		template    = fs.String("template", "", "")
 		sshUser     = fs.String("ssh-user", "", "")
@@ -157,9 +170,29 @@ func runInit(ctx *Context, args []string) error {
 		fmt.Fprintln(ctx.Out, ui.OK("wrote backup installer "+backupPath))
 	}
 
-	// Write the manifest.
 	manifestPath := filepath.Join(ctx.Cfg.RegistryPath, project, env+".yaml")
-	if _, err := os.Stat(manifestPath); err == nil && !*force {
+	if *provision != "" && *class == "" && hostSuffix(st) == "machine" {
+		*class = "dev"
+	}
+
+	// A box that will be declared as a machine is written to the manifest
+	// after it exists, with its id. Before anything is built, make sure that
+	// write will succeed and that the name is not taken.
+	var declare func(id string) ([]byte, error)
+	if *provision != "" && *class != "" {
+		if where, err := machineDeclared(ctx.Cfg.RegistryPath, *host); err != nil {
+			return err
+		} else if where != "" {
+			return fmt.Errorf("machine %q is already declared in %s; pick another --host", *host, where)
+		}
+		declare = func(id string) ([]byte, error) {
+			m := registry.Machine{Name: *host, Class: *class, Provider: *provision, ProviderID: id}
+			return declareMachine(manifestPath, rendered.Env, m, *force)
+		}
+		if _, err := declare("<" + *provision + " id>"); err != nil {
+			return err
+		}
+	} else if _, err := os.Stat(manifestPath); err == nil && !*force {
 		fmt.Fprintln(ctx.Out, ui.Warn("manifest exists, not overwriting: "+manifestPath+" (use --force)"))
 	} else {
 		for _, s := range rendered.Env.Services {
@@ -183,6 +216,7 @@ func runInit(ctx *Context, args []string) error {
 		serverType: *serverType, location: *location, image: *image,
 		authKey: *tsAuthKey, tags: tags, sshKeys: splitCSV(*sshKeyCSV),
 		bootstrap: rendered.Bootstrap, manifestPath: manifestPath,
+		declare: declare, registryPath: ctx.Cfg.RegistryPath,
 		renderWithKey: func(key string) (string, error) {
 			v := vars
 			v.TSAuthKey = key
@@ -210,7 +244,12 @@ type provisionArgs struct {
 	sshKeys                     []string
 	bootstrap                   string
 	manifestPath                string
-	proxmox                     providers.ProxmoxProvisionOpts
+	registryPath                string
+	// declare returns the manifest with the new box declared as a machine
+	// with this provider id. Nil means the box is recorded on the primary
+	// service instead.
+	declare func(id string) ([]byte, error)
+	proxmox providers.ProxmoxProvisionOpts
 	// renderWithKey renders the bootstrap again with a minted key, so the key
 	// reaches the box but never the script written to disk.
 	renderWithKey func(key string) (string, error)
@@ -269,10 +308,17 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 				orVal(orVal(a.proxmox.Template, os.Getenv("HOUSEPARTY_PVE_TEMPLATE")), "<--template>"),
 				a.host, orVal(a.serverType, def.ServerType),
 				orVal(a.location, os.Getenv("PVE_NODE")), orVal(a.proxmox.SSHUser, "root"))
-			return nil
+		} else {
+			fmt.Fprintf(ctx.Out, "would create %s box %q (type=%s location=%s image=%s) with cloud-init bootstrap\n",
+				provName, a.host, orVal(a.serverType, def.ServerType), orVal(a.location, def.Location), orVal(a.image, def.Image))
 		}
-		fmt.Fprintf(ctx.Out, "would create %s box %q (type=%s location=%s image=%s) with cloud-init bootstrap\n",
-			provName, a.host, orVal(a.serverType, def.ServerType), orVal(a.location, def.Location), orVal(a.image, def.Image))
+		if a.declare != nil {
+			data, err := a.declare("<" + provName + " id>")
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(ctx.Out, "would write %s:\n%s", relPath(a.registryPath, a.manifestPath), data)
+		}
 		return nil
 	}
 
@@ -317,23 +363,52 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	} else {
 		res, err = prov.Provision(opts)
 	}
+	if a.declare != nil && res != nil {
+		// Declared even when a later stage failed: the guest exists and is
+		// left in place, so the registry must say so.
+		if derr := recordMachine(ctx, a, provName, res.ID); derr != nil {
+			return errors.Join(err, derr)
+		}
+	}
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(ctx.Out, ui.OK(fmt.Sprintf("created %s server id=%s ip=%s", res.Provider, res.ID, orDash(res.IPv4))))
 
-	// Record the provider id back into the manifest so reconcile can track it.
-	if e, _, err := loadOrNewEnv(a.manifestPath, a.project, a.env); err == nil {
-		if s := e.Primary(); s != nil {
-			s.ProviderID = res.ID
-			s.Provider = provName
-			_ = writeEnv(a.manifestPath, e)
+	// Without a machine to declare, record the provider id on the primary
+	// service so reconcile can track it.
+	if a.declare == nil {
+		if e, _, err := loadOrNewEnv(a.manifestPath, a.project, a.env); err == nil {
+			if s := e.Primary(); s != nil {
+				s.ProviderID = res.ID
+				s.Provider = provName
+				_ = writeEnv(a.manifestPath, e)
+			}
 		}
 	}
 	fmt.Fprintln(ctx.Out)
 	fmt.Fprintln(ctx.Out, ui.Dim("the box is booting and joining your tailnet; give it a minute, then:"))
 	fmt.Fprintf(ctx.Out, "  houseparty status %s %s\n", a.project, a.env)
 	fmt.Fprintf(ctx.Out, "  houseparty join %s %s\n", a.project, a.env)
+	return nil
+}
+
+// recordMachine writes the manifest with the new box declared under its id,
+// then checks the whole registry, which is where a provider id declared twice
+// shows up.
+func recordMachine(ctx *Context, a provisionArgs, provName, id string) error {
+	data, err := a.declare(id)
+	if err != nil {
+		return fmt.Errorf("box %s was created but not declared: %w", id, err)
+	}
+	if err := writeManifest(a.manifestPath, data); err != nil {
+		return fmt.Errorf("box %s was created but not declared: %w", id, err)
+	}
+	fmt.Fprintln(ctx.Out, ui.OK(fmt.Sprintf("declared machine %s (%s %s) in %s",
+		a.host, provName, id, relPath(a.registryPath, a.manifestPath))))
+	if _, err := registry.Load(a.registryPath); err != nil {
+		fmt.Fprintln(ctx.Err, ui.Warn("the registry does not validate after the write: "+err.Error()))
+	}
 	return nil
 }
 

@@ -618,6 +618,21 @@ houseparty init acme prod --provision proxmox \     # …or on the local hypervi
     --template ubuntu-service --server-type 2c-4g --ts-authkey $TS_AUTHKEY
 ```
 
+With `--provision` and a `--class` (dev by default for the `devbox` stack),
+init declares the new box in the manifest's `machines:` list with the id the
+provider returned, and points the stack's services at it with `machine:`. An
+existing manifest is not overwritten: the machine, and a `role: machine` service
+named after the host, are appended as text, so comments and layout stay. That
+is how several identical boxes share one manifest:
+
+```sh
+houseparty init workers dev --stack devbox --provision proxmox \
+    --template ubuntu-dev --host build-dev
+```
+
+init refuses a host that any manifest already declares, before it builds
+anything. `--dry-run` prints the manifest it would write and writes nothing.
+
 Secrets stay off the box's compose file: anything the template leaves as
 `${VAR}` is interpolated by compose from `/srv/<project>/.env`, which the
 bootstrap generates on first boot (the Postgres password is never in the

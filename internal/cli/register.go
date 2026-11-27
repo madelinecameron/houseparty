@@ -153,19 +153,31 @@ func upsertService(e *registry.Env, svc *registry.Service) {
 }
 
 func writeEnv(path string, e *registry.Env) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	data, err := marshalEnv(e)
+	if err != nil {
 		return err
 	}
+	return writeManifest(path, data)
+}
+
+func marshalEnv(e *registry.Env) ([]byte, error) {
 	// Do not serialize the loader-populated SourceFile.
 	src := e.SourceFile
 	e.SourceFile = ""
 	data, err := yaml.Marshal(e)
 	e.SourceFile = src
 	if err != nil {
-		return err
+		return nil, err
 	}
 	header := "# Managed by houseparty. Secrets are pointers, never values.\n"
-	return os.WriteFile(path, append([]byte(header), data...), 0o644)
+	return append([]byte(header), data...), nil
+}
+
+func writeManifest(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }
 
 func relPath(root, path string) string {
