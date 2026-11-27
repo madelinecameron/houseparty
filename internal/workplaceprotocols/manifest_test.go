@@ -9,11 +9,11 @@ import (
 
 const sample = `
 tailnet: tailnet.example.net
-closet:
-  host: devbox
-  tag: tag:distribution
-registry:
-  path: ~/registry
+services:
+  - name: registry
+    url: ssh://operator@registry-box.tailnet.example.net/srv/registry.git
+    parameters:
+      checkout: ~/registry
 toolchain:
   tools:
     - name: poppy
@@ -21,9 +21,9 @@ toolchain:
       role: agent
     - name: houseparty
       version: v0.9.0
-    - name: operations
+    - name: dashboard
       version: v0.5.0
-      where: [tag:distribution]
+      where: [tag:infra]
 `
 
 func writeTemp(t *testing.T, name, body string) string {
@@ -44,8 +44,8 @@ func TestLoad(t *testing.T) {
 	if manifest.Discovery.Tailnet != "tailnet.example.net" {
 		t.Errorf("tailnet = %q", manifest.Discovery.Tailnet)
 	}
-	if manifest.Discovery.Closet.Host != "devbox" || manifest.Discovery.Closet.Tag != "tag:distribution" {
-		t.Errorf("closet = %+v", manifest.Discovery.Closet)
+	if registry, ok := manifest.Discovery.Service("registry"); !ok || registry.Parameters["checkout"] != "~/registry" {
+		t.Errorf("registry = %+v, %v", registry, ok)
 	}
 	if manifest.Toolchain.Channel != "stable" {
 		t.Errorf("channel default = %q, want stable", manifest.Toolchain.Channel)
@@ -54,8 +54,8 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("tools = %d, want 3", len(manifest.Toolchain.Tools))
 	}
 	ops := manifest.Toolchain.Tools[2]
-	if ops.Name != "operations" || len(ops.Where) != 1 || ops.Where[0] != "tag:distribution" {
-		t.Errorf("operations tool = %+v", ops)
+	if ops.Name != "dashboard" || len(ops.Where) != 1 || ops.Where[0] != "tag:infra" {
+		t.Errorf("dashboard tool = %+v", ops)
 	}
 }
 
@@ -112,7 +112,7 @@ func TestDefaultPathFindsSharedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	vendored := filepath.Join(shared, "workplace-protocols.yaml")
-	if err := os.WriteFile(vendored, []byte("tailnet: example.ts.net\n"), 0o644); err != nil {
+	if err := os.WriteFile(vendored, []byte("tailnet: tailnet.example.net\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -124,7 +124,7 @@ func TestDefaultPathFindsSharedConfig(t *testing.T) {
 	// is working against that copy deliberately.
 	reg := t.TempDir()
 	inReg := filepath.Join(reg, "workplace-protocols.yaml")
-	if err := os.WriteFile(inReg, []byte("tailnet: example.ts.net\n"), 0o644); err != nil {
+	if err := os.WriteFile(inReg, []byte("tailnet: tailnet.example.net\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := DefaultPath(reg, "/cfg"); got != inReg {

@@ -12,11 +12,11 @@ import (
 
 const workplaceProtocolsFixture = `
 tailnet: tailnet.example.net
-closet:
-  host: distribution
-  tag: tag:distribution
-registry:
-  path: ~/registry
+services:
+  - name: registry
+    url: ssh://operator@registry-box.tailnet.example.net/srv/registry.git
+    parameters:
+      checkout: ~/registry
 toolchain:
   tools:
     - name: houseparty
@@ -34,7 +34,7 @@ func TestWorkplaceProtocolsCommandReadsLocalManifest(t *testing.T) {
 	if err := runWorkplaceProtocols(ctx, []string{"--file", path}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"workplace protocols", "tailnet.example.net", "closet", "~/registry"} {
+	for _, want := range []string{"workplace protocols", "tailnet.example.net", "registry", "ssh://operator@registry-box.tailnet.example.net/srv/registry.git"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output missing %q:\n%s", want, out.String())
 		}

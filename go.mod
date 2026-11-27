@@ -4,7 +4,7 @@ go 1.26.3
 
 require (
 	example.invalid/legacy/mailbox v0.8.3
-	github.com/madelinecameron/workplace-protocols v0.7.0
+	github.com/madelinecameron/workplace-protocols v0.8.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 

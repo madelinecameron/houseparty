@@ -16,13 +16,14 @@ var cmdWorkplaceProtocols = &Command{
 	Name:  "workplace-protocols",
 	Args:  "[--file PATH] [--write]",
 	Short: "Discover the workplace protocols and self-configure",
-	Long: `Read the shared workplace-protocols.yaml — the tailnet-level facts describing where the
-registry, poppy hub, and discovery host live — and show what it would configure.
+	Long: `Read the shared workplace-protocols.yaml — the tailnet and the services the fleet
+shares, such as the registry and poppy hub — and show what it would configure.
 
-By default it discovers the manifest: find the tailnet node carrying the distribution
-tag and read workplace-protocols.yaml from it over SSH. Pass --file to read a local manifest
-instead (useful before a tailnet exists). Pass --write to persist the registry
-path and tailnet into ~/.houseparty/config.yaml.
+By default it discovers the manifest: find the tailnet node tagged tag:workplace
+and read workplace-protocols.yaml from it over SSH. Pass --file to read a local
+manifest instead (useful before a tailnet exists). Pass --write to persist the
+registry checkout path and tailnet into ~/.houseparty/config.yaml. The checkout
+path is the "checkout" parameter of the "registry" service.
 
   houseparty workplace-protocols
   houseparty workplace-protocols --file ./workplace-protocols.yaml
@@ -64,18 +65,7 @@ func runWorkplaceProtocols(ctx *Context, args []string) error {
 // tailnet when no file is given.
 func discoverWorkplaceProtocols(file string) (*discovery.Manifest, error) {
 	if file != "" {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			return nil, err
-		}
-		m, err := discovery.Parse(data)
-		if err != nil {
-			return nil, err
-		}
-		if err := m.Validate(); err != nil {
-			return nil, err
-		}
-		return m, nil
+		return discovery.Load(file)
 	}
 	if !tailnet.Available() {
 		return nil, fmt.Errorf("tailscale CLI not installed; pass --file to read a local manifest")
@@ -89,30 +79,22 @@ func discoverWorkplaceProtocols(file string) (*discovery.Manifest, error) {
 
 func printWorkplaceProtocols(ctx *Context, m *discovery.Manifest) {
 	w := ctx.Out
-	fmt.Fprintln(w, ui.Bold("workplace protocols")+ui.Dim(" — "+m.Tailnet))
+	fmt.Fprintln(w, ui.Bold("workplace protocols")+ui.Dim(" — "+m.Tailnet+" from "+m.Source))
 	t := ui.NewTable("", "")
-	t.Row("closet", m.Closet.Host+ui.Dim("  ("+m.ClosetTag()+")"))
-	if m.Registry.Path != "" || m.Registry.Remote != "" {
-		t.Row("registry", strings.TrimSpace(m.Registry.Path+"  "+ui.Dim(m.Registry.Remote)))
-	}
-	if m.Hub.Remote != "" {
-		t.Row("hub", m.Hub.Remote)
-	}
-	if m.Mirror.Dir != "" {
-		t.Row("mirror", m.Mirror.Host+":"+m.Mirror.Dir)
+	for _, s := range m.Services {
+		t.Row(s.Name, s.URL)
 	}
 	t.Render(w)
-	for _, s := range m.Services {
-		fmt.Fprintf(w, "%s %s %s\n", ui.Dim("service"), ui.Bold(s.Name), ui.Dim(s.Kind+" @ "+s.Host))
-	}
 }
 
-// applyWorkplaceProtocols persists the registry path and tailnet suffix.
+// applyWorkplaceProtocols persists the registry checkout path and tailnet suffix.
 func applyWorkplaceProtocols(ctx *Context, m *discovery.Manifest) error {
-	if m.Registry.Path == "" {
-		return fmt.Errorf("manifest has no registry.path to configure; nothing written")
+	registry, _ := m.Service("registry")
+	checkout := registry.Parameters["checkout"]
+	if checkout == "" {
+		return fmt.Errorf("manifest has no registry service with a checkout parameter; nothing written")
 	}
-	ctx.Cfg.RegistryPath = expandHome(m.Registry.Path)
+	ctx.Cfg.RegistryPath = expandHome(checkout)
 	if m.Tailnet != "" {
 		ctx.Cfg.Tailnet = m.Tailnet
 	}
