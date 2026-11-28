@@ -3,6 +3,7 @@ module github.com/madelinecameron/houseparty
 go 1.26.3
 
 require (
+	github.com/jackc/pgx/v5 v5.10.0
 	example.invalid/legacy/mailbox v0.8.3
 	github.com/madelinecameron/workplace-protocols v0.9.1
 	gopkg.in/yaml.v3 v3.0.1
@@ -12,7 +13,6 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/pgx/v5 v5.10.0 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/modelcontextprotocol/registry v1.8.1 // indirect

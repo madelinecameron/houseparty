@@ -117,6 +117,10 @@ type Dev struct {
 	// and makes explicit that signing up through the front door is the intended
 	// path rather than seeding a database.
 	Signup string `yaml:"signup,omitempty" json:"signup,omitempty"`
+
+	// Ports names the env vars, besides PORT, that `houseparty verify` sets to
+	// a free port for each run, for example [WS_PORT].
+	Ports []string `yaml:"ports,omitempty" json:"ports,omitempty"`
 }
 
 // RunnerOrDefault is the command family used to drive the contract.

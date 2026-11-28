@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -90,7 +91,7 @@ type Command struct {
 var commands = []*Command{
 	cmdFind, cmdJoin, cmdLs, cmdRun, cmdStatus, cmdRegister,
 	cmdDeploy, cmdHistory, cmdInit, cmdTags, cmdValidate, cmdWorkplaceProtocols, cmdCost, cmdProvenance, cmdFleet, cmdBrief, cmdMCP, cmdConfig, cmdImport,
-	cmdDev,
+	cmdDev, cmdVerify,
 	cmdPreviews, cmdReap,
 }
 
@@ -220,9 +221,34 @@ func Main(args []string) int {
 		if err.Error() != "" {
 			ui.Errorf("%v", err)
 		}
-		return 1
+		return exitCode(err)
 	}
 	return 0
+}
+
+// ExitError carries a specific process exit code out of a command. A nil Err
+// means the command already printed everything it had to say.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+func (e *ExitError) Error() string {
+	if e.Err == nil {
+		return ""
+	}
+	return e.Err.Error()
+}
+
+func (e *ExitError) Unwrap() error { return e.Err }
+
+// exitCode is the process exit code for an error a command returned.
+func exitCode(err error) int {
+	var ee *ExitError
+	if errors.As(err, &ee) {
+		return ee.Code
+	}
+	return 1
 }
 
 // globalBoolFlags are the value-less global flags, recognized in either

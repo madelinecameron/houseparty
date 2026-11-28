@@ -502,6 +502,12 @@ namespaced accordingly. See [the development contract](#the-development-contract
 | `dev list` / `dev check` / `dev contract` | what has a working copy, does it conform, what the verbs mean |
 | `dev init [dir]` | scaffold the contract and the stack hint into a repository (`--dry-run`, `--register`) |
 | `dev auth <action>` | the login cache for local dev apps: `get`, `add`, `worked`, `list`, `forget` |
+| `verify [--full] [--status <owner/repo>@<sha>] [p [svc]]` | run a checkout's `make verify` against its own empty database, free ports and the dev manifest's secrets; `--status` records the result as a GitHub commit status (`houseparty help verify`) |
+| `verify --sweep` | drop leftover verify databases older than 6 hours |
+
+`dev.ports` in a dev manifest lists env vars besides `PORT` that `verify` gives
+a free port. Older binaries reject a manifest with that field, so release and
+pin the new houseparty everywhere before a manifest in the registry uses it.
 
 Each deploy that reaches a box is appended to `~/.houseparty/deploys.jsonl`.
 After a successful deploy, houseparty reads back the commit the service runs
