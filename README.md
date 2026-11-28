@@ -383,6 +383,35 @@ Rollback is off by default because redeploying the old revision runs its
 `after` again, and that is not safe for every service (an old migration, for
 instance).
 
+#### Watching a deploy
+
+`houseparty deploy <project> <env> [service] --watch` keeps probing the
+health check after the deploy, every 15 seconds for 15 minutes
+(`--watch=5m` sets the window). It runs in the foreground; the CI deploy
+job runs it after a merge.
+
+- 3 unhealthy answers in a row fail the watch. A probe that fails while the
+  box is also unreachable over ssh does not count; if that lasts to the end,
+  the result is inconclusive.
+- A failed service with `deploy.rollback: true` is rolled back. Any other
+  service, and render or script deploys, is reported and left as it is.
+- Before it reverts, the watch checks the box still runs the revision it
+  shipped. Each deploy writes a marker on the box
+  (`~/.houseparty/deploys/<project>.<env>.<service>.marker`); a newer deploy
+  ends the older watch. Deploys and rollbacks take a per-service `flock`
+  next to it, and a rollback re-reads the marker while holding it.
+- `deploy.retire` and SHIPPED wait until the watch passes.
+- `--notify <address>` (repeatable) sends one `DEPLOY_RESULT` Mailbox
+  message per service when the watch ends: `result`, `reason`, `service`,
+  `revision`, `rolled_back_to`, `health_excerpt`, `history_id`, `pr_url`
+  and `work_ref` (from `--work-ref`). A failed send is only a warning.
+- The result is a second history record (`kind: watch`, `deploy_id`), and
+  one sample of `houseparty_deploy_watch_total{project,env,service,result}`.
+
+Exit codes: 0 passed, 1 deploy failed, 3 rolled back and healthy, 4 rollback
+failed or the old revision is unhealthy too, 5 inconclusive, 6 failed with
+no revert.
+
 ### Machines, status and dependencies
 
 A manifest can declare the machines it owns. A machine's name is its host

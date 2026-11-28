@@ -27,6 +27,7 @@ func localSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", t.TempDir())
 }
 
 func gitT(t *testing.T, dir string, args ...string) string {

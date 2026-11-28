@@ -64,7 +64,7 @@ func TestMeasureFindsPullRequestsShippedForTheFirstTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Report{Ahead: 2, MergeToDeploy: []time.Duration{time.Hour, 3 * time.Hour}}
+	want := &Report{Ahead: 2, MergeToDeploy: []time.Duration{time.Hour, 3 * time.Hour}, PRs: []int{3, 2}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("report = %+v, want %+v", got, want)
 	}

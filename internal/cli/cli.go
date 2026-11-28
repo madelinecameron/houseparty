@@ -53,6 +53,19 @@ type Context struct {
 	// FleetDeploys lists deploys newer than since from every machine. Nil,
 	// or an error, means history reads only this machine's log.
 	FleetDeploys func(since time.Duration) ([]history.Record, error)
+	// SendDeployResult sends one DEPLOY_RESULT message to address when a
+	// watch ends. Nil sends nothing.
+	SendDeployResult func(address string, m DeployResult) error
+	// PushWatch sends a watch record to the metrics store. Nil sends nothing.
+	PushWatch func(history.Record) error
+	// WatchEvery is the pause between probes of deploy --watch. Zero means
+	// DefaultWatchEvery.
+	WatchEvery time.Duration
+	// WatchProbe probes a watched service once. Nil runs its health check.
+	WatchProbe func(*registry.Service) error
+	// BoxReachable reports whether a service's box answers over ssh. Nil
+	// runs `true` there.
+	BoxReachable func(*registry.Service) bool
 	// HealthWithin and HealthEvery bound the health check after a deploy
 	// with rollback. Zero means DefaultHealthWithin and DefaultHealthEvery.
 	HealthWithin time.Duration
@@ -213,7 +226,11 @@ func Main(args []string) int {
 	ctx.PushMetrics = func(r history.Record, lt *leadtime.Report) error {
 		return metrics.Push(context.Background(), nil, metricsURL, r, lt)
 	}
+	ctx.PushWatch = func(r history.Record) error {
+		return metrics.PushWatch(context.Background(), nil, metricsURL, r)
+	}
 	ctx.LeadTime = githubLeadTime
+	ctx.SendDeployResult = sendDeployResult
 
 	if err := cmd.Run(ctx, subArgs); err != nil {
 		// An empty message means the command already printed everything useful

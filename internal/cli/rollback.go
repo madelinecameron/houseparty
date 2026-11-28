@@ -97,7 +97,7 @@ func (ctx *Context) waitHealthy(svc *registry.Service) error {
 // its health check, the deploy's own result stands. Otherwise it redeploys
 // previous and returns the failure, what it rolled back to, and whether the
 // rollback deploy worked.
-func (ctx *Context) checkOrRollBack(svc *registry.Service, previous string, deployErr error) (rolledBackTo string, rolledBack bool, err error) {
+func (ctx *Context) checkOrRollBack(svc *registry.Service, previous string, deployErr error, lock *boxLock) (rolledBackTo string, rolledBack bool, err error) {
 	fmt.Fprintln(ctx.Err, ui.Info(fmt.Sprintf("checking %s health for up to %s", svc.Name, ctx.healthWithin())))
 	herr := ctx.waitHealthy(svc)
 	if herr == nil {
@@ -113,7 +113,7 @@ func (ctx *Context) checkOrRollBack(svc *registry.Service, previous string, depl
 		return "", false, fmt.Errorf("%w; nothing to roll back to", failed)
 	}
 	short := deploy.DescribePrevious(previous)
-	if err := ctx.rollBack(svc, previous); err != nil {
+	if err := ctx.rollBack(svc, previous, lock.forRollback()); err != nil {
 		return previous, false, fmt.Errorf("%w; rollback to %s failed: %v", failed, short, err)
 	}
 	if err := ctx.waitHealthy(svc); err != nil {
@@ -123,7 +123,9 @@ func (ctx *Context) checkOrRollBack(svc *registry.Service, previous string, depl
 	return previous, true, fmt.Errorf("%w; rolled back to %s", failed, short)
 }
 
-func (ctx *Context) rollBack(svc *registry.Service, previous string) error {
+// rollBack redeploys previous. lock, when set, guards it: the rollback runs
+// only if the box marker still names the deploy being rolled back.
+func (ctx *Context) rollBack(svc *registry.Service, previous string, lock *boxLock) error {
 	plan, err := deploy.BuildRollback(svc, previous)
 	if err != nil {
 		return err
@@ -139,5 +141,5 @@ func (ctx *Context) rollBack(svc *registry.Service, previous string) error {
 			return err
 		}
 	}
-	return deployOne(ctx, svc, plan, stdin)
+	return deployOne(ctx, svc, plan, stdin, lock)
 }

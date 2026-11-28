@@ -96,6 +96,7 @@ func runHistory(ctx *Context, args []string) error {
 		}
 	}
 
+	all = history.Join(all, now(ctx))
 	var picked []history.Record
 	for i := len(all) - 1; i >= 0; i-- {
 		if f.Match(all[i]) {
@@ -123,18 +124,44 @@ func runHistory(ctx *Context, args []string) error {
 
 	t := ui.NewTable("WHEN", "PROJECT", "ENV", "SERVICE", "METHOD", "RESULT", "REVISION", "TOOK", "BY")
 	for _, r := range picked {
-		result := ui.Green("ok")
-		switch r.Outcome() {
-		case "rolled_back":
-			result = ui.Yellow("rolled back")
-		case "failed":
-			result = ui.Red("failed")
-		}
+		result := deployResult(r)
 		t.Row(r.Time.Local().Format("2006-01-02 15:04"), r.Project, r.Env, r.Service,
 			r.Method, result, revision(r), r.Duration.Round(time.Second).String(), by(r))
 	}
 	t.Render(ctx.Out)
 	return nil
+}
+
+// deployResult is the RESULT column: the deploy's outcome and, for a deploy
+// run with --watch, how its watch went.
+func deployResult(r history.Record) string {
+	switch r.Outcome() {
+	case "rolled_back":
+		return ui.Yellow("rolled back")
+	case "failed":
+		return ui.Red("failed")
+	}
+	w := r.Watch
+	if w == nil {
+		return ui.Green("ok")
+	}
+	switch w.State {
+	case history.WatchWatching:
+		return ui.Dim("watching")
+	case history.WatchUnfinished:
+		return ui.Yellow("watch did not finish")
+	}
+	switch w.Result {
+	case history.ResultPassed:
+		return ui.Green("watch passed")
+	case history.ResultRolledBack:
+		return ui.Yellow("watch rolled back")
+	case history.ResultRollbackFailed:
+		return ui.Red("watch: rollback failed")
+	case history.ResultFailed:
+		return ui.Red("watch failed")
+	}
+	return ui.Yellow("watch inconclusive")
 }
 
 // splitRefArgs lets a filter arrive as one project/env/service ref, or as one

@@ -69,3 +69,57 @@ func TestFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinAttachesWatchResults(t *testing.T) {
+	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	watching := func(id string, until time.Time) Record {
+		return Record{ID: id, OK: true, Watch: &Watch{State: WatchWatching, Until: until}}
+	}
+	recs := []Record{
+		{ID: "plain", OK: true},
+		watching("passed", at.Add(-time.Hour)),
+		{ID: "w1", Kind: KindWatch, DeployID: "passed", Result: ResultPassed},
+		watching("rolled", at.Add(-time.Hour)),
+		{ID: "w2", Kind: KindWatch, DeployID: "rolled", Result: ResultRolledBack, Reason: "3 failed probes"},
+		watching("lost", at.Add(-time.Minute)),
+		watching("running", at.Add(time.Minute)),
+	}
+	got := Join(recs, at)
+	if len(got) != 5 {
+		t.Fatalf("joined = %+v; watch records must be folded into their deploys", got)
+	}
+	byID := map[string]Record{}
+	for _, r := range got {
+		byID[r.ID] = r
+	}
+	checks := []struct {
+		id, state, result string
+		failed            bool
+	}{
+		{"passed", WatchDone, ResultPassed, false},
+		{"rolled", WatchDone, ResultRolledBack, true},
+		{"lost", WatchUnfinished, "", true},
+		{"running", WatchWatching, "", false},
+	}
+	for _, c := range checks {
+		r := byID[c.id]
+		if r.Watch.State != c.state || r.Watch.Result != c.result || r.Failed() != c.failed {
+			t.Errorf("%s: watch %+v failed=%v", c.id, r.Watch, r.Failed())
+		}
+	}
+	if byID["plain"].Watch != nil || byID["plain"].Failed() {
+		t.Errorf("plain = %+v", byID["plain"])
+	}
+	if recs[1].Watch.State != WatchWatching {
+		t.Errorf("Join must not change its input")
+	}
+}
+
+func TestWatchRecordIDDiffersFromItsDeploy(t *testing.T) {
+	r := Record{Time: time.Unix(1, 0), Project: "p", Env: "e", Service: "s"}
+	w := r
+	w.Kind = KindWatch
+	if NewID(r) == NewID(w) {
+		t.Errorf("a watch record must not share its deploy's id")
+	}
+}

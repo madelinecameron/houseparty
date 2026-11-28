@@ -44,6 +44,8 @@ type Report struct {
 	// MergeToDeploy holds one wait per pull request whose merge commit this
 	// deploy ships and the previous one did not.
 	MergeToDeploy []time.Duration
+	// PRs are the numbers of those pull requests, in the same order.
+	PRs []int
 }
 
 // GitHubRepo returns "owner/name" for a GitHub remote URL in https, ssh or
@@ -89,8 +91,7 @@ func Measure(ctx context.Context, get Getter, repo, branch, previous, deployed s
 	if err != nil || len(shipped) == 0 {
 		return report, err
 	}
-	waits, err := mergedInto(ctx, get, repo, branch, shipped, oldest, deployedAt)
-	report.MergeToDeploy = waits
+	report.MergeToDeploy, report.PRs, err = mergedInto(ctx, get, repo, branch, shipped, oldest, deployedAt)
 	return report, err
 }
 
@@ -145,11 +146,12 @@ func commitsBetween(ctx context.Context, get Getter, repo, previous, deployed st
 }
 
 // mergedInto pages through pull requests closed into branch, most recently
-// updated first, and returns the merge-to-deploy wait of each whose merge
-// commit is in shipped. A pull request merged no earlier than its merge
+// updated first, and returns the merge-to-deploy wait and number of each
+// whose merge commit is in shipped. A pull request merged no earlier than its merge
 // commit was made, so paging stops once updates are older than that.
-func mergedInto(ctx context.Context, get Getter, repo, branch string, shipped map[string]bool, oldest, deployedAt time.Time) ([]time.Duration, error) {
+func mergedInto(ctx context.Context, get Getter, repo, branch string, shipped map[string]bool, oldest, deployedAt time.Time) ([]time.Duration, []int, error) {
 	var waits []time.Duration
+	var numbers []int
 	seen := map[int]bool{}
 	cutoff := oldest.Add(-time.Hour)
 	for page := 1; page <= maxPullPages; page++ {
@@ -157,7 +159,7 @@ func mergedInto(ctx context.Context, get Getter, repo, branch string, shipped ma
 		path := fmt.Sprintf("repos/%s/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=%d&page=%d",
 			repo, url.QueryEscape(branch), perPage, page)
 		if err := getJSON(ctx, get, path, &pulls); err != nil {
-			return waits, err
+			return waits, numbers, err
 		}
 		for _, p := range pulls {
 			if p.MergedAt == nil || seen[p.Number] || !shipped[strings.ToLower(p.MergeCommitSHA)] {
@@ -169,12 +171,13 @@ func mergedInto(ctx context.Context, get Getter, repo, branch string, shipped ma
 				wait = 0
 			}
 			waits = append(waits, wait)
+			numbers = append(numbers, p.Number)
 		}
 		if len(pulls) < perPage || pulls[len(pulls)-1].UpdatedAt.Before(cutoff) {
 			break
 		}
 	}
-	return waits, nil
+	return waits, numbers, nil
 }
 
 func comparePath(repo, base, head string) string {

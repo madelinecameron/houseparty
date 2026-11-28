@@ -23,7 +23,7 @@ import (
 
 var cmdDeploy = &Command{
 	Name:  "deploy",
-	Args:  "<project> <env> [service]",
+	Args:  "<project> <env> [service] [--watch[=<dur>]] [--notify <address>]...",
 	Short: "Deploy a service (or every deployable service in an env)",
 	Long: `Run the deploy method declared on a service: docker compose (over ssh on the
 target box), a Render deploy, a custom script, or files (a git archive of
@@ -33,11 +33,40 @@ service in the env that declares a deploy config.
 Always preview first:
 
   houseparty deploy acme prod --dry-run
-  houseparty deploy acme prod web`,
+  houseparty deploy acme prod web
+
+Deploy and rollback take a per-service lock on the box (flock), and each
+deploy leaves a marker there naming its deploy id.
+
+--watch keeps probing the health check after the deploy, every 15s for 15
+minutes (--watch=5m sets the window; a bare word after --watch stays a
+positional argument). 3 unhealthy answers in a row fail the watch. A service
+with deploy.rollback: true is then rolled back, unless the box no longer runs
+what this deploy shipped; any other service is reported, not reverted. A
+probe that fails while the box is unreachable over ssh does not count. With
+--watch, deploy.retire and SHIPPED wait until the watch passes.
+
+  houseparty deploy acme prod web --watch --notify agent:<session>
+
+--notify <address> (repeatable) sends one DEPLOY_RESULT Mailbox message per
+service to each address when the watch ends, whatever the result; a failed
+send is only a warning. --work-ref <ref> is copied into that message.
+
+Exit codes with --watch:
+  0  watch passed
+  1  deploy failed
+  3  watch failed and the service was rolled back; the old revision is healthy
+  4  rollback failed, or the old revision is unhealthy too
+  5  inconclusive: unreachable, superseded by a newer deploy, or stopped
+  6  watch failed, no revert (deploy.rollback is off, or render/script)`,
 	Run: runDeploy,
 }
 
 func runDeploy(ctx *Context, args []string) error {
+	wo, err := parseWatchFlags(&args)
+	if err != nil {
+		return err
+	}
 	m, err := ctx.resolve(args, "optional")
 	if err != nil {
 		return err
@@ -53,6 +82,13 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 		if len(targets) == 0 {
 			return fmt.Errorf("%s has no services with a deploy config", m.Env.Key())
+		}
+	}
+	if wo.enabled {
+		for _, svc := range targets {
+			if !hasHealth(svc) {
+				return fmt.Errorf("--watch needs a health check, and %s declares none", svc.Name)
+			}
 		}
 	}
 
@@ -79,29 +115,87 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 	}
 
+	var runs []*watched
 	for i, svc := range targets {
 		start := now(ctx)
+		lock := newBoxLock(m.Env, svc, deployID(m.Env, svc, start))
+		if a := plans[i].Archive; a != nil {
+			lock.revision = a.Rev
+		}
 		rollback := svc.Deploy.Rollback && !ctx.DryRun
 		previous := ""
 		if rollback {
 			previous = ctx.readPrevious(svc)
 		}
-		err := deployOne(ctx, svc, plans[i], stdins[i])
+		err := deployOne(ctx, svc, plans[i], stdins[i], lock)
 		rolledBackTo, rolledBack := "", false
 		if rollback {
-			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous, err)
+			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous, err, lock)
 		}
-		if !ctx.DryRun {
-			recordDeploy(ctx, m.Env, svc, plans[i], start, err, rolledBackTo, rolledBack)
+		if ctx.DryRun {
+			if err != nil {
+				return fmt.Errorf("deploy %s: %w", svc.Name, err)
+			}
+			if wo.enabled {
+				ctx.printWatchPlan(svc, wo)
+			}
+			if err := ctx.retire(svc); err != nil {
+				return err
+			}
+			continue
 		}
+		opts := recordOpts{ID: lock.deployID, HoldShipped: wo.enabled}
+		if wo.enabled && err == nil {
+			opts.Watch = &history.Watch{State: history.WatchWatching, Until: now(ctx).Add(wo.window + watchGrace).UTC()}
+		}
+		rec, lt := recordDeploy(ctx, m.Env, svc, plans[i], start, err, rolledBackTo, rolledBack, opts)
 		if err != nil {
+			if wo.enabled {
+				ctx.relayDeployFailure(wo, rec, lt, err, rolledBackTo, rolledBack, runs)
+			}
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
+		}
+		if wo.enabled {
+			runs = append(runs, &watched{svc: svc, rec: rec, lt: lt, lock: lock, previous: previous})
+			continue
 		}
 		if err := ctx.retire(svc); err != nil {
 			return fmt.Errorf("deploy %s: deployed, but could not delete its retired paths: %w", svc.Name, err)
 		}
 	}
-	return nil
+	if ctx.DryRun && wo.enabled && len(wo.notify) > 0 {
+		fmt.Fprintf(ctx.Out, "%s then sends %s to %s\n", ui.Dim("#"), DeployResultType, strings.Join(wo.notify, ", "))
+	}
+	if !wo.enabled || ctx.DryRun {
+		return nil
+	}
+	return ctx.watchAll(runs, wo)
+}
+
+// deployID is the id recordDeploy gives the deploy of svc that starts at
+// start. It is known before the deploy, so the box marker can carry it.
+func deployID(env *registry.Env, svc *registry.Service, start time.Time) string {
+	return history.NewID(history.Record{Time: start.UTC(), Machine: poppybridge.MachineName(),
+		Project: env.Project, Env: env.Env, Service: svc.Name})
+}
+
+// relayDeployFailure tells the --notify addresses that a deploy run with
+// --watch failed before its watch began. Services of the env deployed before
+// it are recorded and reported as not watched.
+func (ctx *Context) relayDeployFailure(o watchOpts, rec history.Record, lt *leadtime.Report, deployErr error, rolledBackTo string, rolledBack bool, earlier []*watched) {
+	result := history.ResultFailed
+	switch {
+	case rolledBack:
+		result = history.ResultRolledBack
+	case rolledBackTo != "":
+		result = history.ResultRollbackFailed
+	}
+	ctx.notify(o.notify, newDeployResult(rec, result, "deploy failed: "+deployErr.Error(), rolledBackTo, nil, lt, o.workRef))
+	for _, w := range earlier {
+		reason := "not watched: the deploy of " + rec.Service + " failed"
+		ctx.recordWatch(w.rec, history.ResultInconclusive, reason, "", 0)
+		ctx.notify(o.notify, newDeployResult(w.rec, history.ResultInconclusive, reason, "", nil, w.lt, o.workRef))
+	}
 }
 
 // retire deletes the service's deploy.retire paths on its box. It runs only
@@ -122,11 +216,20 @@ func (ctx *Context) retire(svc *registry.Service) error {
 	return err
 }
 
+// recordOpts are what a deploy run with --watch adds to its record.
+type recordOpts struct {
+	ID          string         // the deploy id; "" derives it
+	Watch       *history.Watch // set when the deploy is watched
+	HoldShipped bool           // SHIPPED waits for the watch to pass
+}
+
 // recordDeploy appends the outcome to the local deploy log, hands it to the
 // fleet, pushes it to the metrics store and, for prod, sends SHIPPED. None of
-// these failing fails the command: the deploy already happened.
-func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *deploy.Plan, start time.Time, deployErr error, rolledBackTo string, rolledBack bool) {
+// these failing fails the command: the deploy already happened. It returns
+// the record and what LeadTime measured for it.
+func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *deploy.Plan, start time.Time, deployErr error, rolledBackTo string, rolledBack bool, opts recordOpts) (history.Record, *leadtime.Report) {
 	r := history.Record{
+		Watch:        opts.Watch,
 		RolledBackTo: rolledBackTo,
 		RolledBack:   rolledBack,
 		Time:         start.UTC(),
@@ -158,7 +261,10 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *
 		}
 		r.Revision = rev
 	}
-	r.ID = history.NewID(r)
+	r.ID = opts.ID
+	if r.ID == "" {
+		r.ID = history.NewID(r)
+	}
 	if err := history.Append(history.Path(config.ConfigDir()), r); err != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn("could not record deploy in history: "+err.Error()))
 	}
@@ -167,13 +273,17 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *
 			fmt.Fprintln(ctx.Err, ui.Warn("could not hand the deploy to poppy: "+err.Error()))
 		}
 	}
+	var lt *leadtime.Report
 	if ctx.PushMetrics != nil {
-		lt := ctx.measureLeadTime(r)
+		lt = ctx.measureLeadTime(r)
 		if err := ctx.PushMetrics(r, lt); err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn("could not push deploy metrics: "+err.Error()))
 		}
 	}
-	announceShipped(ctx, svc, r)
+	if !opts.HoldShipped {
+		announceShipped(ctx, svc, r)
+	}
+	return r, lt
 }
 
 // measureLeadTime runs LeadTime for a successful deploy whose revision and
@@ -202,7 +312,7 @@ func (ctx *Context) previousRevision(r history.Record) string {
 	}
 	prev := history.Record{}
 	for _, p := range all {
-		if p.OK && p.Revision != "" && p.ID != r.ID && p.Time.Before(r.Time) &&
+		if p.OK && !p.IsWatch() && p.Revision != "" && p.ID != r.ID && p.Time.Before(r.Time) &&
 			p.Project == r.Project && p.Env == r.Env && p.Service == r.Service && p.Time.After(prev.Time) {
 			prev = p
 		}
@@ -265,15 +375,19 @@ func shippedRevision(svc *registry.Service, plan *deploy.Plan, git deploy.Git) s
 
 // deployOne runs a plan. stdin, when the plan reads one, carries app.env, the
 // deploy files and the registry password, and is the only way they reach the
-// box.
-func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []byte) error {
+// box. A plan that runs on a box runs holding lock there.
+func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []byte, lock *boxLock) error {
 	// A compose deploy runs on the target box: wrap the command in ssh.
 	var argv []string
 	if plan.Remote != nil {
+		command := remoteShell(plan)
+		if lock != nil && !ctx.DryRun {
+			command = lockedShell(command, lock)
+		}
 		cp, err := connect.Build(plan.Remote, connect.Options{
 			DefaultUser: ctx.Cfg.DefaultSSHUser,
 			Tailnet:     ctx.Cfg.Tailnet,
-			Command:     remoteShell(plan),
+			Command:     command,
 		})
 		if err != nil {
 			return err

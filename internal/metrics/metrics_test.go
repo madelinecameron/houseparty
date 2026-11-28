@@ -142,3 +142,14 @@ func TestPushSendsLeadTime(t *testing.T) {
 		t.Errorf("body = %s", got)
 	}
 }
+
+func TestWatchLines(t *testing.T) {
+	w := history.Record{Kind: history.KindWatch, Time: time.UnixMilli(1793535300000), Project: "example-ops", Env: "prod", Service: "notifications", Result: history.ResultRolledBack}
+	want := `houseparty_deploy_watch_total{project="example-ops",env="prod",service="notifications",result="rolled_back"} 1 1793535300000` + "\n"
+	if got := WatchLines(w); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if strings.Contains(Lines(rec), "watch") {
+		t.Errorf("the deploy series must not change: %s", Lines(rec))
+	}
+}

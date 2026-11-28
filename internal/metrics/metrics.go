@@ -34,6 +34,16 @@
 //
 //	histogram_quantile(0.5, sum by (le) (sum_over_time(houseparty_pr_merge_to_deploy_seconds_bucket[30d])))
 //	sum(sum_over_time(houseparty_pr_merge_to_deploy_seconds_count[7d]))
+//
+// A deploy run with --watch writes one more sample when its watch ends,
+// stamped with that time:
+//
+//	houseparty_deploy_watch_total{project,env,service,result}  1
+//
+// result is passed, failed, rolled_back, rollback_failed or inconclusive.
+// Like the others it is one sample per watch, not a running counter:
+//
+//	sum by (result) (count_over_time(houseparty_deploy_watch_total[7d]))
 package metrics
 
 import (
@@ -113,13 +123,28 @@ func LeadTimeLines(r history.Record, lt *leadtime.Report) string {
 	return b.String()
 }
 
+// WatchLines renders the result of a watch record.
+func WatchLines(r history.Record) string {
+	return fmt.Sprintf("houseparty_deploy_watch_total{project=\"%s\",env=\"%s\",service=\"%s\",result=\"%s\"} 1 %d\n",
+		escape(r.Project), escape(r.Env), escape(r.Service), escape(r.Result), r.Time.UnixMilli())
+}
+
 // Push sends a deploy's samples, and what leadtime measured for it when lt is
 // not nil, to base's /api/v1/import/prometheus.
 func Push(ctx context.Context, client *http.Client, base string, r history.Record, lt *leadtime.Report) error {
+	return post(ctx, client, base, Lines(r)+LeadTimeLines(r, lt))
+}
+
+// PushWatch sends a watch record's sample to base.
+func PushWatch(ctx context.Context, client *http.Client, base string, r history.Record) error {
+	return post(ctx, client, base, WatchLines(r))
+}
+
+func post(ctx context.Context, client *http.Client, base, body string) error {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	url := strings.TrimRight(base, "/") + "/api/v1/import/prometheus"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(Lines(r)+LeadTimeLines(r, lt)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
 	if err != nil {
 		return err
 	}
