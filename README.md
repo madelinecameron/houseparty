@@ -886,6 +886,10 @@ here because it is a failure that has actually happened:
 - **`down` preserves data.** Wiping the database is a separate, explicitly named
   target, so tidying up can never destroy state.
 - **`url` exists** because agents otherwise guess port 3000 and are wrong.
+- **`verify` says whether a change is shippable**, with exit 0 meaning yes. It
+  runs with no TTY, reads `DATABASE_URL` and `PORT` from the environment, and
+  writes `.verify/summary.md` (one row per step) with the logs beside it.
+  `verify-full` adds the slow suites and e2e, and is what CI runs.
 
 `houseparty dev check` reads the Makefile for exactly these mistakes — a target
 that exists but misbehaves is worse than a missing one, because it looks

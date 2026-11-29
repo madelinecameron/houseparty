@@ -21,13 +21,16 @@ status:
 	docker compose ps
 url:
 	@echo http://localhost:8080
+verify:
+	@echo ok
+verify-full:
+	@echo ok
 help:
 	@echo hi
 `
 
 func TestFileExistenceTestIsNotALogFollow(t *testing.T) {
-	// mailbox's logs target is `test -f $(LOG) && tail -n 200 $(LOG)`. The -f is
-	// a file test; the tail is bounded. Flagging it said the opposite.
+	// A file existence check can precede a bounded tail command.
 	body := strings.Replace(bounded,
 		"docker compose logs --tail 200",
 		"@test -f .dev/app.log && tail -n 200 .dev/app.log || echo \"no log yet\"", 1)

@@ -12,7 +12,7 @@
 COMPOSE ?= docker compose
 LOG_LINES ?= 200
 
-DEV_PORT ?= {{PORT}}
+DEV_PORT ?= $(or $(PORT),{{PORT}})
 DEV_HEALTH ?= http://localhost:$(DEV_PORT){{HEALTH_PATH}}
 DEV_PIDFILE ?= .dev/server.pid
 DEV_LOG ?= .dev/server.log

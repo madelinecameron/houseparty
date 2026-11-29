@@ -15,7 +15,7 @@ var templates embed.FS
 // Shape is how a project starts. This — not the language — is the axis that
 // decides what the contract's implementation looks like.
 //
-// That is an empirical claim, not a preference. Retrofitting the fleet
+// That is an empirical claim, not a preference. Retrofitting this fleet
 // produced one compose template shared unchanged by five repositories across
 // TypeScript, Go and Python: the Makefile for a Go API in compose and a
 // TypeScript API in compose differ only in the port. Keying templates on
@@ -190,6 +190,11 @@ func Render(s Scaffold) (Plan, error) {
 	if err != nil {
 		return plan, err
 	}
+	verifyMk, err := templates.ReadFile("templates/verify.mk")
+	if err != nil {
+		return plan, err
+	}
+	raw = append(raw, verifyMk...)
 	body := strings.NewReplacer(
 		"{{PORT}}", fmt.Sprint(s.Port),
 		"{{HEALTH_PATH}}", s.Health,
@@ -240,7 +245,7 @@ func Render(s Scaffold) (Plan, error) {
 	// exits zero; this file is how a repository opts in and names that command.
 	//
 	// It points at `make test` rather than repeating s.Test, deliberately. The
-	// Makefile is already the single place the fleet declares how a repository
+	// Makefile is already the single place this fleet declares how a repository
 	// is tested — duplicating the command here would create a second one to
 	// drift, and the drift would be silent because both sides "work".
 	//
@@ -270,6 +275,8 @@ func Render(s Scaffold) (Plan, error) {
 				"set the Makefile's test target, then flip enabled to true")
 	}
 
+	plan.Notes = append(plan.Notes,
+		"`make verify` writes its summary and logs to `.verify/` — gitignore it")
 	if s.Shape != ShapeCompose {
 		plan.Notes = append(plan.Notes,
 			"this shape backgrounds a process, so `.dev/` holds the pidfile and log — gitignore it")
@@ -277,7 +284,7 @@ func Render(s Scaffold) (Plan, error) {
 	if s.Shape != ShapeProcess {
 		plan.Notes = append(plan.Notes,
 			"add a healthcheck to the service that runs your code, or `compose up --wait` will "+
-				"return before it is serving. Every repository in the fleet had one on Postgres "+
+				"return before it is serving. Every repository in this fleet had one on Postgres "+
 				"and none on the app, which is exactly the bug the contract exists to prevent.")
 	}
 	return plan, nil

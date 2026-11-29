@@ -79,7 +79,7 @@ run: build
 DEV_LOG ?= .dev/houseparty.log
 EXAMPLE_REGISTRY := examples/registry
 
-.PHONY: up down nuke logs status url help
+.PHONY: up down nuke logs status url help verify verify-full
 
 ## up: build, and prove the CLI reads and validates a registry end to end
 up: build
@@ -128,6 +128,64 @@ url:
 	else \
 		echo "no registry configured — run: $(BIN) config init"; \
 	fi
+
+# --- verify --------------------------------------------------------------------
+#
+# `make verify` is the one answer to "is this change shippable": exit 0 means
+# yes. It runs with no TTY and writes .verify/summary.md (one row per step) with
+# each step's log and the test coverage next to it. `make verify-full` adds the
+# race detector, which is the slow suite here.
+#
+# houseparty needs no database and listens on no port, so DATABASE_URL and PORT
+# are not read. The smoke step runs the built binary against the example
+# registry with its own HOUSEPARTY_HOME, so it never reads this machine's config
+# or the real registry. Each checkout writes only its own .verify/ and bin/, so
+# runs in separate worktrees do not collide.
+
+VERIFY_DIR ?= .verify
+VERIFY_SUMMARY := $(VERIFY_DIR)/summary.md
+SMOKE := HOUSEPARTY_NO_COLOR=1 HOUSEPARTY_HOME=$(CURDIR)/$(VERIFY_DIR)/home $(BIN) --registry $(EXAMPLE_REGISTRY)
+
+# $(call verify_step,name,command): run command with its output in
+# .verify/<name>.log, add a summary row, and stop on failure.
+define verify_step
+	@start=$$(date +%s); \
+	if ( $(2) ) >$(VERIFY_DIR)/$(1).log 2>&1 </dev/null; then res=pass; else res=fail; fi; \
+	printf '| %s | %s | %ss |\n' '$(1)' "$$res" "$$(( $$(date +%s) - start ))" >>$(VERIFY_SUMMARY); \
+	echo "$$res  $(1)"; \
+	if [ "$$res" = fail ]; then \
+		tail -n 60 $(VERIFY_DIR)/$(1).log; \
+		echo "verify: step '$(1)' failed; log in $(VERIFY_DIR)/$(1).log, summary in $(VERIFY_SUMMARY)"; \
+		exit 1; \
+	fi
+endef
+
+define verify_reset
+	@rm -rf $(VERIFY_DIR) && mkdir -p $(VERIFY_DIR)/home
+	@printf '| step | result | time |\n| --- | --- | --- |\n' >$(VERIFY_SUMMARY)
+endef
+
+define verify_fast
+	$(call verify_step,deps,go mod download && go mod verify && go mod tidy -diff)
+	$(call verify_step,fmt,out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); test -z "$$out" || { echo "not gofmt-clean:"; echo "$$out"; exit 1; })
+	$(call verify_step,vet,go vet ./...)
+	$(call verify_step,test,go test -coverprofile=$(VERIFY_DIR)/coverage.out ./...)
+	$(call verify_step,build,go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/houseparty)
+	$(call verify_step,smoke,$(SMOKE) validate && $(SMOKE) ls && $(SMOKE) deploy acme dev --dry-run)
+endef
+
+## verify: fast gate (deps, fmt, vet, test, build, smoke); writes .verify/summary.md
+verify:
+	$(verify_reset)
+	$(verify_fast)
+	@echo "verify passed; summary in $(VERIFY_SUMMARY)"
+
+## verify-full: verify plus the race detector
+verify-full:
+	$(verify_reset)
+	$(verify_fast)
+	$(call verify_step,race,go test -race ./...)
+	@echo "verify-full passed; summary in $(VERIFY_SUMMARY)"
 
 ## help: list targets
 help:

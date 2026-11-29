@@ -10,7 +10,7 @@
 # will tell you if you broke something.
 
 LOG_LINES ?= 200
-DEV_PORT ?= {{PORT}}
+DEV_PORT ?= $(or $(PORT),{{PORT}})
 DEV_HEALTH ?= http://localhost:$(DEV_PORT){{HEALTH_PATH}}
 DEV_PIDFILE ?= .dev/app.pid
 DEV_LOG ?= .dev/app.log

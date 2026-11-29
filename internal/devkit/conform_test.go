@@ -17,7 +17,7 @@ func write(t *testing.T, body string) string {
 }
 
 const conforming = `
-.PHONY: up down logs status url test help
+.PHONY: up down logs status url test verify verify-full help
 
 up:
 	docker compose up -d --wait
@@ -36,6 +36,11 @@ url:
 
 test:
 	go test ./...
+
+verify:
+	go test ./...
+
+verify-full: verify
 
 help:
 	@echo targets
@@ -70,7 +75,7 @@ func TestMissingVerbsAreNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(rep.Missing, ",")
-	for _, want := range []string{"down", "logs", "status", "url", "help"} {
+	for _, want := range []string{"down", "logs", "status", "url", "verify", "verify-full", "help"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing verb %q not reported (got %q)", want, got)
 		}

@@ -15,7 +15,7 @@
 // # Why a Makefile
 //
 // Not because make is good. Because it is already installed everywhere, needs
-// no bootstrap, is self-describing via `make help`, and half the fleet already
+// no bootstrap, is self-describing via `make help`, and half this fleet already
 // uses it. Extending a convention that is already half-followed beats
 // introducing a tool that has to reach 87 repositories.
 //
@@ -119,6 +119,36 @@ var Verbs = []Verb{
 		Contract: []string{
 			"May assume `up` has run when the suite needs services; say so in `help` " +
 				"if it does.",
+		},
+	},
+	{
+		Name:     "verify",
+		Summary:  "The fast gate: exit 0 means the change is shippable",
+		Required: true,
+		Contract: []string{
+			"One command that answers 'shippable or not' without a person. It never " +
+				"prompts and runs with no TTY (`make verify </dev/null`).",
+			"Fast, under about three minutes: pinned dependencies (frozen lockfile), " +
+				"format check, lint, typecheck, unit tests, build, then start the app and " +
+				"smoke it once (a health endpoint, one browser path, or one CLI call).",
+			"Reads DATABASE_URL, PORT and every other address from the environment. " +
+				"Nothing is hard-coded to localhost:5432 or a fixed port, so two runs on " +
+				"one machine do not collide.",
+			"Writes .verify/summary.md, one line per step with its name, pass or fail, " +
+				"and time, and puts the evidence (logs, screenshots, coverage) beside it. " +
+				"It writes the summary on a failing run too, naming the step that failed. " +
+				".verify/ is gitignored.",
+		},
+	},
+	{
+		Name:     "verify-full",
+		Summary:  "verify plus the slow suites and e2e; what CI runs",
+		Required: true,
+		Contract: []string{
+			"Runs everything verify runs, then the slow suites and e2e. CI runs exactly " +
+				"this target and no separate test list that can drift from it.",
+			"Same rules as verify: no TTY, addresses from the environment, and " +
+				".verify/summary.md written on every run.",
 		},
 	},
 	{
