@@ -24,7 +24,7 @@ func (r ExecRunner) Run(dir string, argv, env []string, stdout, stderr io.Writer
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	newProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		return Result{}, err
 	}
@@ -39,8 +39,7 @@ func (r ExecRunner) Run(dir string, argv, env []string, stdout, stderr io.Writer
 		if !ok {
 			sig = syscall.SIGTERM
 		}
-		pgid := -cmd.Process.Pid
-		_ = syscall.Kill(pgid, sig)
+		signalGroup(cmd, sig)
 		grace := r.Grace
 		if grace == 0 {
 			grace = 10 * time.Second
@@ -48,7 +47,7 @@ func (r ExecRunner) Run(dir string, argv, env []string, stdout, stderr io.Writer
 		select {
 		case <-done:
 		case <-time.After(grace):
-			_ = syscall.Kill(pgid, syscall.SIGKILL)
+			signalGroup(cmd, syscall.SIGKILL)
 			<-done
 		}
 		return Result{Signal: sig}, nil
@@ -187,9 +186,9 @@ func (s Slots) Acquire(waiting func()) (func(), error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			if tryLock(f) {
 				return func() {
-					_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+					unlock(f)
 					_ = f.Close()
 				}, nil
 			}

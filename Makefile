@@ -142,6 +142,10 @@ url:
 # or the real registry. Each checkout writes only its own .verify/ and bin/, so
 # runs in separate worktrees do not collide.
 
+# The platforms built in CI. A release
+# that fails to build for one of them cannot be pinned.
+FLEET_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64 windows-amd64
+
 VERIFY_DIR ?= .verify
 VERIFY_SUMMARY := $(VERIFY_DIR)/summary.md
 SMOKE := HOUSEPARTY_NO_COLOR=1 HOUSEPARTY_HOME=$(CURDIR)/$(VERIFY_DIR)/home $(BIN) --registry $(EXAMPLE_REGISTRY)
@@ -171,10 +175,11 @@ define verify_fast
 	$(call verify_step,vet,go vet ./...)
 	$(call verify_step,test,go test -coverprofile=$(VERIFY_DIR)/coverage.out ./...)
 	$(call verify_step,build,go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/houseparty)
+	$(call verify_step,cross,for p in $(FLEET_PLATFORMS); do GOOS=$${p%-*} GOARCH=$${p#*-} CGO_ENABLED=0 go build -o /dev/null ./cmd/houseparty || exit 1; done)
 	$(call verify_step,smoke,$(SMOKE) validate && $(SMOKE) ls && $(SMOKE) deploy acme dev --dry-run)
 endef
 
-## verify: fast gate (deps, fmt, vet, test, build, smoke); writes .verify/summary.md
+## verify: fast gate (deps, fmt, vet, test, build, cross, smoke); writes .verify/summary.md
 verify:
 	$(verify_reset)
 	$(verify_fast)
