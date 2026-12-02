@@ -42,7 +42,12 @@ func runFleet(ctx *Context, args []string) error {
 	manifest, err := loadWorkplaceProtocols(ctx.Cfg)
 	if err != nil {
 		if workplaceprotocols.IsNotFound(err) {
-			return fmt.Errorf("%w\n  create a fleet manifest and point HOUSEPARTY_WORKPLACE_PROTOCOLS at it", err)
+			note := err.Error() + "; fleet is not configured (see HOUSEPARTY_WORKPLACE_PROTOCOLS)"
+			if ctx.JSON {
+				return ctx.writeJSON(map[string]any{"configured": false, "note": note})
+			}
+			fmt.Fprintln(ctx.Out, ui.Dim(note))
+			return nil
 		}
 		return err
 	}

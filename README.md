@@ -805,6 +805,22 @@ API for about an hour), EC2 names come from the `Name` tag since EC2 has no name
 field, and RDS is best-effort so an account without RDS permission still reports
 its EC2 fleet.
 
+## Optional integrations
+
+houseparty works without any of these. Each one stays off, with no network
+call and no error, until it is configured.
+
+| Integration | Turned on by | What it adds | Code |
+|---|---|---|---|
+| Clawband | `CLAWBAND_URL` and `CLAWBAND_TOKEN` both set | provider inventory read through the gateway instead of direct tokens (see [above](#provider-credentials-or-none-at-all)) | [internal/providers/clawband.go](internal/providers/clawband.go) |
+| poppy | `poppy` on `PATH` | at-risk source in `provenance`, other machines' deploys in `history`, installed versions in `fleet`, the `brief` digest, and each deploy handed to `poppy deploy-record` | [internal/poppybridge](internal/poppybridge) |
+| workplace-protocols (toolbox) | a `workplace-protocols.yaml` at `HOUSEPARTY_WORKPLACE_PROTOCOLS`, beside the registry, in `~/.dev-config/` or in `~/.houseparty/` | the toolchain contract that `fleet` and `brief` check machines against | [internal/workplaceprotocols](internal/workplaceprotocols) |
+
+Without them, `fleet` and the `houseparty_fleet` MCP tool report that they
+are not configured, and `workplace-protocols` without `--file` needs the
+`tailscale` CLI to discover a manifest. `brief` still composes a digest; it
+says poppy could not be reached.
+
 ## Agents (MCP)
 
 houseparty is also an MCP server, so agents operate infra through typed tools:

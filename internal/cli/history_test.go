@@ -20,6 +20,9 @@ import (
 // TestMain points the config dir at a temp dir so no test, deploy tests
 // included, writes to the real ~/.houseparty.
 func TestMain(m *testing.M) {
+	if args, ok := os.LookupEnv(asCLIEnv); ok {
+		runAsCLI(args)
+	}
 	dir, err := os.MkdirTemp("", "houseparty-home")
 	if err != nil {
 		panic(err)

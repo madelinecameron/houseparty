@@ -39,6 +39,10 @@ func runWorkplaceProtocols(ctx *Context, args []string) error {
 	write := popFlag(&args, "--write")
 	file := popStringFlag(&args, "--file")
 
+	if file == "" && !tailnet.Available() {
+		fmt.Fprintln(ctx.Out, ui.Dim("tailscale CLI not installed, so there is no workplace-protocols.yaml to discover; pass --file to read a local one"))
+		return nil
+	}
 	m, err := discoverWorkplaceProtocols(file)
 	if err != nil {
 		return err
@@ -66,9 +70,6 @@ func runWorkplaceProtocols(ctx *Context, args []string) error {
 func discoverWorkplaceProtocols(file string) (*discovery.Manifest, error) {
 	if file != "" {
 		return discovery.Load(file)
-	}
-	if !tailnet.Available() {
-		return nil, fmt.Errorf("tailscale CLI not installed; pass --file to read a local manifest")
 	}
 	st, err := tailnet.Fetch()
 	if err != nil {

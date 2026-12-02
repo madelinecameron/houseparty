@@ -374,6 +374,9 @@ func (s *Server) toolFleet(_ json.RawMessage) (string, error) {
 		path = workplaceprotocols.DefaultPath(s.Cfg.RegistryPath, config.ConfigDir())
 	}
 	manifest, err := workplaceprotocols.Load(path)
+	if workplaceprotocols.IsNotFound(err) {
+		return jsonString(map[string]any{"configured": false, "note": err.Error() + "; fleet is not configured"})
+	}
 	if err != nil {
 		return "", err
 	}
