@@ -5,16 +5,15 @@ import (
 	"fmt"
 	"strings"
 
-	"example.invalid/legacy/mailbox/apiclient"
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/leadtime"
-	"github.com/madelinecameron/houseparty/internal/mailclient"
+	"github.com/madelinecameron/houseparty/internal/notify"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/ui"
 	"github.com/madelinecameron/workplace-protocols/repoid"
 )
 
-// DeployResultType is the Mailbox message type deploy --notify sends.
+// DeployResultType is the message type deploy --notify sends.
 const DeployResultType = "DEPLOY_RESULT"
 
 // maxExcerpt bounds DeployResult.HealthExcerpt.
@@ -36,15 +35,15 @@ type DeployResult struct {
 	WorkRef       string `json:"work_ref,omitempty"`
 }
 
-// sendDeployResult sends m to address from MAILBOX_TOKEN's identity.
-func sendDeployResult(address string, m DeployResult) error {
-	mc, err := mailclient.FromEnv()
+// sendDeployResult sends m to address through the configured notifier.
+func sendDeployResult(cfg notify.Config, address string, m DeployResult) error {
+	n, err := notify.Open(cfg)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), shipTimeout)
 	defer cancel()
-	_, err = mc.Send(ctx, apiclient.Raw(DeployResultType, m), apiclient.To(address))
+	_, err = n.Send(ctx, notify.Message{Type: DeployResultType, To: []string{address}, Body: m})
 	return err
 }
 

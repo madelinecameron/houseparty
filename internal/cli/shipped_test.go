@@ -11,15 +11,15 @@ import (
 	"strings"
 	"testing"
 
-	"example.invalid/legacy/mailbox/client"
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/notify"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
 	"github.com/madelinecameron/workplace-protocols/repoid"
 )
 
-func sourcedDeployCtx(t *testing.T, ssh string) (*Context, *bytes.Buffer, *[]client.Shipped) {
+func sourcedDeployCtx(t *testing.T, ssh string) (*Context, *bytes.Buffer, *[]Shipped) {
 	t.Helper()
 	isolatedHome(t)
 	dir := t.TempDir()
@@ -32,9 +32,9 @@ func sourcedDeployCtx(t *testing.T, ssh string) (*Context, *bytes.Buffer, *[]cli
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	var shipped []client.Shipped
+	var shipped []Shipped
 	ctx := &Context{Cfg: &config.Config{RegistryPath: root}, Out: &out, Err: &out, Resolver: secrets.Default(),
-		SendShipped: func(m client.Shipped) error { shipped = append(shipped, m); return nil }}
+		SendShipped: func(m Shipped) error { shipped = append(shipped, m); return nil }}
 	return ctx, &out, &shipped
 }
 
@@ -45,17 +45,14 @@ func TestProdDeploySendsShipped(t *testing.T) {
 	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	want := client.Shipped{
+	want := Shipped{
 		RepoID:      repoid.RepoID("https://github.com/example/proj", ""),
-		Environment: client.ShippedEnvironmentProd,
+		Environment: "prod",
 		Service:     "proj/prod/web",
 		HeadSHA:     "0123456789abcdef0123456789abcdef01234567",
 	}
 	if len(*shipped) != 1 || (*shipped)[0] != want {
 		t.Errorf("shipped = %+v, want [%+v]", *shipped, want)
-	}
-	if err := (*shipped)[0].Validate(); err != nil {
-		t.Errorf("SHIPPED body is invalid: %v", err)
 	}
 }
 
@@ -71,7 +68,7 @@ func TestFailedDeploySendsNoShipped(t *testing.T) {
 
 func TestShippedFailureOnlyWarns(t *testing.T) {
 	ctx, out, _ := sourcedDeployCtx(t, revisionSSH)
-	ctx.SendShipped = func(client.Shipped) error {
+	ctx.SendShipped = func(Shipped) error {
 		return errors.New("mailbox: 400 Bad Request: mail: SHIPPED has no routes\nCONTEXT: PL/pgSQL function mail.send")
 	}
 	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
@@ -91,7 +88,7 @@ func TestShippedFailureOnlyWarns(t *testing.T) {
 func TestShippedOnlyForProd(t *testing.T) {
 	var out bytes.Buffer
 	sent := 0
-	ctx := &Context{Out: &out, Err: &out, SendShipped: func(client.Shipped) error { sent++; return nil }}
+	ctx := &Context{Out: &out, Err: &out, SendShipped: func(Shipped) error { sent++; return nil }}
 	svc := &registry.Service{Name: "web"}
 	for _, r := range []history.Record{
 		{Project: "proj", Env: "staging", Service: "web", OK: true, Repo: "https://github.com/example/proj"},
@@ -121,7 +118,7 @@ func TestSendShippedUsesTheTypeRoute(t *testing.T) {
 	t.Setenv("MAILBOX_URL", srv.URL)
 	t.Setenv("MAILBOX_TOKEN", "mbx_example")
 
-	if err := sendShipped(client.Shipped{RepoID: "abc", Environment: client.ShippedEnvironmentProd}); err != nil {
+	if err := sendShipped(notify.Config{}, Shipped{RepoID: "abc", Environment: "prod"}); err != nil {
 		t.Fatal(err)
 	}
 	if got["type"] != "SHIPPED" {

@@ -1,0 +1,159 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type request struct {
+	path, auth, contentType string
+	body                    map[string]any
+}
+
+func recorder(t *testing.T, status int, reply string) (*httptest.Server, *request) {
+	t.Helper()
+	var got request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s", r.Method)
+		}
+		got.path, got.auth, got.contentType = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Content-Type")
+		if err := json.NewDecoder(r.Body).Decode(&got.body); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(status)
+		w.Write([]byte(reply))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &got
+}
+
+func TestOpenPicksTheBackend(t *testing.T) {
+	t.Setenv(TokenEnv, "mbx_example")
+	for _, tc := range []struct {
+		cfg  Config
+		want string
+	}{
+		{Config{}, "*notify.MailboxNotifier"},
+		{Config{Backend: Mailbox}, "*notify.MailboxNotifier"},
+		{Config{Backend: Webhook, WebhookURL: "http://example.invalid"}, "*notify.WebhookNotifier"},
+		{Config{Backend: None}, "notify.Discard"},
+	} {
+		n, err := Open(tc.cfg)
+		if err != nil {
+			t.Fatalf("%+v: %v", tc.cfg, err)
+		}
+		if got := fmt.Sprintf("%T", n); got != tc.want {
+			t.Errorf("%+v: got %s, want %s", tc.cfg, got, tc.want)
+		}
+	}
+	if _, err := Open(Config{Backend: "pigeon"}); err == nil {
+		t.Error("unknown backend opened")
+	}
+	if _, err := Open(Config{Backend: Webhook}); err == nil {
+		t.Error("webhook without a URL opened")
+	}
+}
+
+func TestMailboxNeedsAToken(t *testing.T) {
+	t.Setenv(TokenEnv, "")
+	if _, err := Open(Config{}); !errors.Is(err, ErrNoToken) {
+		t.Fatalf("err = %v, want ErrNoToken", err)
+	}
+}
+
+func TestMailboxPostsTheMessage(t *testing.T) {
+	srv, got := recorder(t, http.StatusOK, `{"message_id":"00000000-0000-4000-8000-000000000007"}`)
+	t.Setenv(URLEnv, srv.URL+"/")
+	t.Setenv(TokenEnv, "mbx_example")
+	n, err := Open(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := n.Send(context.Background(), Message{Type: "DEPLOY_RESULT", To: []string{"agent:rex"}, Body: map[string]string{"result": "ok"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "00000000-0000-4000-8000-000000000007" {
+		t.Errorf("id = %q", id)
+	}
+	if got.path != "/v1/messages" || got.auth != "Bearer mbx_example" || got.contentType != "application/json" {
+		t.Errorf("request = %+v", got)
+	}
+	if got.body["type"] != "DEPLOY_RESULT" {
+		t.Errorf("type = %v", got.body["type"])
+	}
+	if to, _ := got.body["to"].([]any); len(to) != 1 || to[0] != "agent:rex" {
+		t.Errorf("to = %v", got.body["to"])
+	}
+	if body, _ := got.body["body"].(map[string]any); body["result"] != "ok" {
+		t.Errorf("body = %v", got.body["body"])
+	}
+}
+
+func TestMailboxLeavesOutToForTheTypeRoute(t *testing.T) {
+	srv, got := recorder(t, http.StatusOK, `{"message_id":"x"}`)
+	n := &MailboxNotifier{URL: srv.URL, Token: "mbx_example"}
+	if _, err := n.Send(context.Background(), Message{Type: "SHIPPED", Body: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.body["to"]; ok {
+		t.Errorf("to = %v, want none", got.body["to"])
+	}
+}
+
+func TestMailboxReportsTheServersError(t *testing.T) {
+	srv, _ := recorder(t, http.StatusBadRequest, `{"error":"SHIPPED has no routes"}`)
+	n := &MailboxNotifier{URL: srv.URL, Token: "mbx_example"}
+	_, err := n.Send(context.Background(), Message{Type: "SHIPPED", Body: map[string]string{}})
+	if err == nil || err.Error() != "mailbox: 400 Bad Request: SHIPPED has no routes" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestWebhookPostsJSON(t *testing.T) {
+	srv, got := recorder(t, http.StatusNoContent, "")
+	n, err := Open(Config{Backend: Webhook, WebhookURL: srv.URL + "/hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := n.Send(context.Background(), Message{Type: "SHIPPED", Body: map[string]string{"service": "proj/prod/web"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "" {
+		t.Errorf("id = %q, want none", id)
+	}
+	if got.path != "/hook" || got.auth != "" || got.contentType != "application/json" {
+		t.Errorf("request = %+v", got)
+	}
+	if body, _ := got.body["body"].(map[string]any); got.body["type"] != "SHIPPED" || body["service"] != "proj/prod/web" {
+		t.Errorf("payload = %v", got.body)
+	}
+}
+
+func TestWebhookFailsOnANon2xx(t *testing.T) {
+	srv, _ := recorder(t, http.StatusInternalServerError, "boom")
+	n := &WebhookNotifier{URL: srv.URL}
+	_, err := n.Send(context.Background(), Message{Type: "SHIPPED"})
+	if err == nil || !strings.Contains(err.Error(), "500") || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestNoneSendsNothing(t *testing.T) {
+	n, err := Open(Config{Backend: None})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Send(context.Background(), Message{Type: "SHIPPED"}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"example.invalid/legacy/mailbox/client"
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/leadtime"
@@ -49,7 +48,7 @@ type Context struct {
 	LeadTime func(r history.Record, previous string) (*leadtime.Report, error)
 	// SendShipped announces a successful prod deploy as SHIPPED mail. Nil
 	// sends nothing.
-	SendShipped func(client.Shipped) error
+	SendShipped func(Shipped) error
 	// FleetDeploys lists deploys newer than since from every machine. Nil,
 	// or an error, means history reads only this machine's log.
 	FleetDeploys func(since time.Duration) ([]history.Record, error)
@@ -207,7 +206,7 @@ func Main(args []string) int {
 		PublishDeploy: func(r history.Record) error {
 			return poppybridge.RecordDeploy(context.Background(), r)
 		},
-		SendShipped: sendShipped,
+		SendShipped: func(m Shipped) error { return sendShipped(cfg.Notifier, m) },
 	}
 	if poppybridge.Available() {
 		ctx.FleetDeploys = func(since time.Duration) ([]history.Record, error) {
@@ -230,7 +229,9 @@ func Main(args []string) int {
 		return metrics.PushWatch(context.Background(), nil, metricsURL, r)
 	}
 	ctx.LeadTime = githubLeadTime
-	ctx.SendDeployResult = sendDeployResult
+	ctx.SendDeployResult = func(address string, m DeployResult) error {
+		return sendDeployResult(cfg.Notifier, address, m)
+	}
 
 	if err := cmd.Run(ctx, subArgs); err != nil {
 		// An empty message means the command already printed everything useful

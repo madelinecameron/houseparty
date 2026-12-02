@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/madelinecameron/houseparty/internal/notify"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,12 +31,15 @@ type Config struct {
 	// Environments names the segments that mark where a project name ends in a
 	// provider resource name, so `import` can split example-acme-prod-web
 	// into the project "example-acme". Empty falls back to
-	// DefaultEnvironments; set it to adopt an env name the fleet uses that the
+	// DefaultEnvironments; set it to adopt an env name this fleet uses that the
 	// default list does not know about.
 	Environments []string `yaml:"environments,omitempty"`
 	// Providers holds where to read each provider's credentials from. Values are
 	// env-var names (default) so tokens never live in the config file.
 	Providers ProviderCreds `yaml:"providers,omitempty"`
+	// Notifier picks where SHIPPED, DEPLOY_RESULT and DIGEST go: mailbox (the
+	// default), webhook or none.
+	Notifier notify.Config `yaml:"notifier,omitempty"`
 
 	// path is the file this config was loaded from (for messages); "" if none.
 	path string

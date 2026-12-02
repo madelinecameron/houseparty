@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/madelinecameron/houseparty/internal/config"
+	"github.com/madelinecameron/houseparty/internal/notify"
 )
 
 func briefServer(t *testing.T, sent *map[string]any) *httptest.Server {
@@ -23,7 +24,7 @@ func briefServer(t *testing.T, sent *map[string]any) *httptest.Server {
 		if err := json.NewDecoder(r.Body).Decode(sent); err != nil {
 			t.Error(err)
 		}
-		w.Write([]byte(`{"message_id":"00000000-0000-4000-8000-000000000007"}`))
+		w.Write([]byte(`{"message_id":"00000000-0000-4000-8000-000000000011"}`))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -78,5 +79,38 @@ func TestBriefNeedsAToken(t *testing.T) {
 	err := runBrief(ctx, nil)
 	if err == nil || !strings.Contains(err.Error(), "MAILBOX_TOKEN") {
 		t.Errorf("err = %v, want one naming MAILBOX_TOKEN", err)
+	}
+}
+
+func TestBriefPostsToTheConfiguredWebhook(t *testing.T) {
+	isolatedHome(t)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("MAILBOX_TOKEN", "")
+	var sent map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&sent)
+	}))
+	defer srv.Close()
+	var out bytes.Buffer
+	cfg := &config.Config{RegistryPath: t.TempDir(), Notifier: notify.Config{Backend: notify.Webhook, WebhookURL: srv.URL}}
+	if err := runBrief(&Context{Cfg: cfg, Out: &out, Err: &out}, nil); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if sent["type"] != "DIGEST" {
+		t.Errorf("sent = %v", sent)
+	}
+}
+
+func TestBriefWithNoNotifierSendsNothing(t *testing.T) {
+	isolatedHome(t)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("MAILBOX_TOKEN", "")
+	var out bytes.Buffer
+	cfg := &config.Config{RegistryPath: t.TempDir(), Notifier: notify.Config{Backend: notify.None}}
+	if err := runBrief(&Context{Cfg: cfg, Out: &out, Err: &out}, nil); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "not sent") {
+		t.Errorf("out = %q", out.String())
 	}
 }

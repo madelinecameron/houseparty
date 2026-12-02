@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"example.invalid/legacy/mailbox/apiclient"
-	"example.invalid/legacy/mailbox/client"
 	"github.com/madelinecameron/houseparty/internal/brief"
 	"github.com/madelinecameron/houseparty/internal/fleet"
-	"github.com/madelinecameron/houseparty/internal/mailclient"
+	"github.com/madelinecameron/houseparty/internal/notify"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
 )
 
@@ -33,9 +31,10 @@ does push notifications says so little that it trained everyone to ignore it.
   houseparty brief --to human:operator
   houseparty brief --json
 
-Sending needs MAILBOX_TOKEN, a Mailbox API key, which also names the sender.
-MAILBOX_URL defaults to https://mailbox.example.invalid. --dry-run needs
-neither.`,
+It goes through the configured notifier (notifier.backend in config.yaml).
+The default, mailbox, needs MAILBOX_TOKEN, a Mailbox API key, which also names
+the sender; MAILBOX_URL defaults to https://mailbox.example.invalid.
+--dry-run needs neither.`,
 	Run: runBrief,
 }
 
@@ -97,26 +96,23 @@ func runBrief(ctx *Context, args []string) error {
 		return nil
 	}
 
-	mc, err := mailclient.FromEnv()
+	n, err := notify.Open(ctx.Cfg.Notifier)
 	if err != nil {
 		return fmt.Errorf("%w, or use --dry-run", err)
 	}
-	var opts []apiclient.SendOption
+	if _, off := n.(notify.Discard); off {
+		fmt.Fprintln(ctx.Out, "notifier is none; DIGEST not sent")
+		return nil
+	}
+	msg := notify.Message{Type: "DIGEST", Body: digest}
 	if *to != "" {
-		opts = append(opts, apiclient.To(*to))
+		msg.To = []string{*to}
 	}
 
 	cctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	id, err := mc.Send(cctx, client.Digest{
-		Subject:  digest.Subject,
-		Period:   digest.Period,
-		NeedsYou: digest.NeedsYou,
-		Handled:  digest.Handled,
-		HeadsUp:  digest.HeadsUp,
-		Links:    digest.Links,
-	}, opts...)
+	id, err := n.Send(cctx, msg)
 	if err != nil {
 		return err
 	}

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/legacy/mailbox/client"
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/registry"
 )
@@ -18,7 +17,7 @@ type watchFixture struct {
 	*rollbackFixture
 	sent    []DeployResult
 	to      []string
-	shipped []client.Shipped
+	shipped []Shipped
 	probes  int
 }
 
@@ -39,7 +38,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 		f.sent = append(f.sent, m)
 		return nil
 	}
-	f.ctx.SendShipped = func(m client.Shipped) error { f.shipped = append(f.shipped, m); return nil }
+	f.ctx.SendShipped = func(m Shipped) error { f.shipped = append(f.shipped, m); return nil }
 	return f
 }
 

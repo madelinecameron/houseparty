@@ -61,6 +61,20 @@ Config precedence is flags > env > `~/.houseparty/config.yaml` > defaults. Run
 `houseparty config` to see what's resolved, `houseparty config init` to write a
 starter file.
 
+### Notifications
+
+`SHIPPED`, `DEPLOY_RESULT` and `brief`'s `DIGEST` go through the notifier set in
+`config.yaml` (see `internal/notify`):
+
+```yaml
+notifier:
+  backend: mailbox        # default; or webhook, or none
+  webhook_url: https://hooks.example.com/houseparty   # webhook only
+```
+
+`mailbox` posts to Mailbox's REST API with `MAILBOX_TOKEN` and `MAILBOX_URL`. `webhook` POSTs
+`{"type": ..., "to": [...], "body": {...}}` as JSON. `none` sends nothing.
+
 ## The registry
 
 One YAML file per environment, at `<registry>/<project>/<env>.yaml`:
@@ -401,7 +415,7 @@ job runs it after a merge.
   ends the older watch. Deploys and rollbacks take a per-service `flock`
   next to it, and a rollback re-reads the marker while holding it.
 - `deploy.retire` and SHIPPED wait until the watch passes.
-- `--notify <address>` (repeatable) sends one `DEPLOY_RESULT` Mailbox
+- `--notify <address>` (repeatable) sends one `DEPLOY_RESULT`
   message per service when the watch ends: `result`, `reason`, `service`,
   `revision`, `rolled_back_to`, `health_excerpt`, `history_id`, `pr_url`
   and `work_ref` (from `--work-ref`). A failed send is only a warning.
@@ -577,11 +591,10 @@ so it only posts the ahead count.
 
 None of these steps can fail a deploy; each only warns.
 
-After a successful prod deploy, houseparty sends one `SHIPPED` mail through
-Mailbox with the service's repo id, `project/env/service` and the deployed
-revision. The notifier handles routing.
-Set `MAILBOX_TOKEN` and `MAILBOX_URL`. A service without a `source.repo` sends
-nothing. Like the steps above, a failed send prints one warning line and never
+After a successful prod deploy, houseparty sends one `SHIPPED` message through
+the [notifier](#notifications) with the service's repo id, `project/env/service`
+and the deployed revision. The notifier handles routing. A service without a
+`source.repo` sends nothing. Like the steps above, a failed send prints one warning line and never
 fails the deploy.
 
 Finally, `mcp` runs the MCP server for agents — see [Agents (MCP)](#agents-mcp).
