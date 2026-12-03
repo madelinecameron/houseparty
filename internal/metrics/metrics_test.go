@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,14 +65,23 @@ func TestPushReportsAFailure(t *testing.T) {
 	}
 }
 
-func TestURLDefaultsToTheFixtureStore(t *testing.T) {
+func TestURLPrefersTheEnvironmentOverTheLookup(t *testing.T) {
+	lookup := func() (string, error) { return "http://registry.example:8428", nil }
 	t.Setenv(URLEnv, "")
-	if got := URL(); got != DefaultURL {
-		t.Errorf("URL() = %q, want %q", got, DefaultURL)
+	if got, err := URL(lookup); err != nil || got != "http://registry.example:8428" {
+		t.Errorf("URL() = %q, %v", got, err)
 	}
 	t.Setenv(URLEnv, "https://metrics.example.invalid:8428")
-	if got := URL(); got != "https://metrics.example.invalid:8428" {
-		t.Errorf("URL() = %q", got)
+	if got, err := URL(lookup); err != nil || got != "https://metrics.example.invalid:8428" {
+		t.Errorf("URL() = %q, %v", got, err)
+	}
+}
+
+func TestURLSaysWhatToSetWhenNothingIsFound(t *testing.T) {
+	t.Setenv(URLEnv, "")
+	_, err := URL(func() (string, error) { return "", errors.New("no service named metrics") })
+	if err == nil || !strings.Contains(err.Error(), URLEnv+" is unset") || !strings.Contains(err.Error(), "no service named metrics") {
+		t.Errorf("err = %v", err)
 	}
 }
 

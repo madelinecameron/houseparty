@@ -18,6 +18,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/metrics"
+	"github.com/madelinecameron/houseparty/internal/notify"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
@@ -89,6 +90,24 @@ func (c *Context) Registry() (*registry.Registry, error) {
 	}
 	c.reg = reg
 	return reg, nil
+}
+
+// serviceURL returns a lookup for the base URL of the registry service called
+// name.
+func (c *Context) serviceURL(name string) func() (string, error) {
+	return func() (string, error) {
+		reg, err := c.Registry()
+		if err != nil {
+			return "", err
+		}
+		return reg.ServiceURL(name)
+	}
+}
+
+// notifier opens the configured notifier. Mailbox is at MAILBOX_URL or the
+// registry's mailbox service.
+func (c *Context) notifier() (notify.Notifier, error) {
+	return notify.Open(c.Cfg.Notifier, c.serviceURL("mailbox"))
 }
 
 // Command is one subcommand.
@@ -206,7 +225,6 @@ func Main(args []string) int {
 		PublishDeploy: func(r history.Record) error {
 			return poppybridge.RecordDeploy(context.Background(), r)
 		},
-		SendShipped: func(m Shipped) error { return sendShipped(cfg.Notifier, m) },
 	}
 	if poppybridge.Available() {
 		ctx.FleetDeploys = func(since time.Duration) ([]history.Record, error) {
@@ -221,17 +239,23 @@ func Main(args []string) int {
 			return records, nil
 		}
 	}
-	metricsURL := metrics.URL()
 	ctx.PushMetrics = func(r history.Record, lt *leadtime.Report) error {
-		return metrics.Push(context.Background(), nil, metricsURL, r, lt)
+		u, err := metrics.URL(ctx.serviceURL("metrics"))
+		if err != nil {
+			return err
+		}
+		return metrics.Push(context.Background(), nil, u, r, lt)
 	}
 	ctx.PushWatch = func(r history.Record) error {
-		return metrics.PushWatch(context.Background(), nil, metricsURL, r)
+		u, err := metrics.URL(ctx.serviceURL("metrics"))
+		if err != nil {
+			return err
+		}
+		return metrics.PushWatch(context.Background(), nil, u, r)
 	}
 	ctx.LeadTime = githubLeadTime
-	ctx.SendDeployResult = func(address string, m DeployResult) error {
-		return sendDeployResult(cfg.Notifier, address, m)
-	}
+	ctx.SendShipped = ctx.sendShipped
+	ctx.SendDeployResult = ctx.sendDeployResult
 
 	if err := cmd.Run(ctx, subArgs); err != nil {
 		// An empty message means the command already printed everything useful

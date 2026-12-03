@@ -36,8 +36,8 @@ type DeployResult struct {
 }
 
 // sendDeployResult sends m to address through the configured notifier.
-func sendDeployResult(cfg notify.Config, address string, m DeployResult) error {
-	n, err := notify.Open(cfg)
+func (c *Context) sendDeployResult(address string, m DeployResult) error {
+	n, err := c.notifier()
 	if err != nil {
 		return err
 	}

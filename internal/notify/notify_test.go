@@ -34,7 +34,10 @@ func recorder(t *testing.T, status int, reply string) (*httptest.Server, *reques
 	return srv, &got
 }
 
+func noLookup() (string, error) { return "", errors.New("no lookup in this test") }
+
 func TestOpenPicksTheBackend(t *testing.T) {
+	t.Setenv(URLEnv, "https://mailbox.example.net")
 	t.Setenv(TokenEnv, "mbx_example")
 	for _, tc := range []struct {
 		cfg  Config
@@ -45,7 +48,7 @@ func TestOpenPicksTheBackend(t *testing.T) {
 		{Config{Backend: Webhook, WebhookURL: "http://example.invalid"}, "*notify.WebhookNotifier"},
 		{Config{Backend: None}, "notify.Discard"},
 	} {
-		n, err := Open(tc.cfg)
+		n, err := Open(tc.cfg, noLookup)
 		if err != nil {
 			t.Fatalf("%+v: %v", tc.cfg, err)
 		}
@@ -53,18 +56,30 @@ func TestOpenPicksTheBackend(t *testing.T) {
 			t.Errorf("%+v: got %s, want %s", tc.cfg, got, tc.want)
 		}
 	}
-	if _, err := Open(Config{Backend: "pigeon"}); err == nil {
+	if _, err := Open(Config{Backend: "pigeon"}, noLookup); err == nil {
 		t.Error("unknown backend opened")
 	}
-	if _, err := Open(Config{Backend: Webhook}); err == nil {
+	if _, err := Open(Config{Backend: Webhook}, noLookup); err == nil {
 		t.Error("webhook without a URL opened")
 	}
 }
 
 func TestMailboxNeedsAToken(t *testing.T) {
 	t.Setenv(TokenEnv, "")
-	if _, err := Open(Config{}); !errors.Is(err, ErrNoToken) {
+	if _, err := Open(Config{}, noLookup); !errors.Is(err, ErrNoToken) {
 		t.Fatalf("err = %v, want ErrNoToken", err)
+	}
+}
+
+func TestMailboxLooksUpTheURLWhenUnset(t *testing.T) {
+	t.Setenv(URLEnv, "")
+	t.Setenv(TokenEnv, "mbx_example")
+	if _, err := MailboxFromEnv(noLookup); err == nil || !strings.Contains(err.Error(), URLEnv+" is unset") {
+		t.Errorf("failed lookup: err = %v", err)
+	}
+	n, err := MailboxFromEnv(func() (string, error) { return "https://mailbox.example.net", nil })
+	if err != nil || n.URL != "https://mailbox.example.net" {
+		t.Errorf("notifier = %+v, err = %v", n, err)
 	}
 }
 
@@ -72,7 +87,7 @@ func TestMailboxPostsTheMessage(t *testing.T) {
 	srv, got := recorder(t, http.StatusOK, `{"message_id":"00000000-0000-4000-8000-000000000007"}`)
 	t.Setenv(URLEnv, srv.URL+"/")
 	t.Setenv(TokenEnv, "mbx_example")
-	n, err := Open(Config{})
+	n, err := Open(Config{}, noLookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +135,7 @@ func TestMailboxReportsTheServersError(t *testing.T) {
 
 func TestWebhookPostsJSON(t *testing.T) {
 	srv, got := recorder(t, http.StatusNoContent, "")
-	n, err := Open(Config{Backend: Webhook, WebhookURL: srv.URL + "/hook"})
+	n, err := Open(Config{Backend: Webhook, WebhookURL: srv.URL + "/hook"}, noLookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +164,7 @@ func TestWebhookFailsOnANon2xx(t *testing.T) {
 }
 
 func TestNoneSendsNothing(t *testing.T) {
-	n, err := Open(Config{Backend: None})
+	n, err := Open(Config{Backend: None}, noLookup)
 	if err != nil {
 		t.Fatal(err)
 	}

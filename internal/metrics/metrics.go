@@ -59,18 +59,19 @@ import (
 	"github.com/madelinecameron/houseparty/internal/leadtime"
 )
 
-// URLEnv names the base URL of the metrics store. Unset means DefaultURL.
+// URLEnv names the base URL of the metrics store.
 const URLEnv = "HOUSEPARTY_METRICS_URL"
 
-// DefaultURL is a placeholder metrics endpoint.
-const DefaultURL = "https://metrics.example.invalid:8428"
-
-// URL is the store to push to: URLEnv when set, otherwise DefaultURL.
-func URL() string {
+// URL is the store to push to: URLEnv when set, otherwise what lookup returns.
+func URL(lookup func() (string, error)) (string, error) {
 	if u := strings.TrimSpace(os.Getenv(URLEnv)); u != "" {
-		return u
+		return u, nil
 	}
-	return DefaultURL
+	u, err := lookup()
+	if err != nil {
+		return "", fmt.Errorf("%s is unset and the metrics store could not be found: %w", URLEnv, err)
+	}
+	return u, nil
 }
 
 // Timeout bounds one push, so a slow store never slows a deploy.

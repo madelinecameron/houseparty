@@ -72,7 +72,9 @@ notifier:
   webhook_url: https://hooks.example.com/houseparty   # webhook only
 ```
 
-`mailbox` posts to Mailbox's REST API with `MAILBOX_TOKEN` and `MAILBOX_URL`. `webhook` POSTs
+`mailbox` posts to Mailbox's REST API with `MAILBOX_TOKEN`. The URL is
+`MAILBOX_URL`, or when that is unset the scheme and host of the `health.http`
+of the registry service named `mailbox`. `webhook` POSTs
 `{"type": ..., "to": [...], "body": {...}}` as JSON. `none` sends nothing.
 
 ## The registry
@@ -564,8 +566,9 @@ record is also handed to `poppy deploy-record`, which publishes it to the poppy
 hub. That is how operations sees deploys run from every machine. houseparty
 also posts `houseparty_deploy_timestamp_seconds` (when the deploy started) and
 `houseparty_deploy_duration_seconds` to VictoriaMetrics, one sample per deploy
-labeled by project, environment, service and outcome. Set the destination with
-`HOUSEPARTY_METRICS_URL`. Count deployments with
+labeled by project, env, service and outcome, with a 2s timeout. The store is
+`HOUSEPARTY_METRICS_URL`, or when that is unset the scheme and host of the
+`health.http` of the registry service named `metrics`. Neither series is a counter: count deploys with
 `count_over_time`, not `rate` or `increase`:
 
 ```promql

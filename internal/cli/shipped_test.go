@@ -13,7 +13,6 @@ import (
 
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/history"
-	"github.com/madelinecameron/houseparty/internal/notify"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
 	"github.com/madelinecameron/workplace-protocols/repoid"
@@ -118,7 +117,7 @@ func TestSendShippedUsesTheTypeRoute(t *testing.T) {
 	t.Setenv("MAILBOX_URL", srv.URL)
 	t.Setenv("MAILBOX_TOKEN", "mbx_example")
 
-	if err := sendShipped(notify.Config{}, Shipped{RepoID: "abc", Environment: "prod"}); err != nil {
+	if err := (&Context{Cfg: &config.Config{}}).sendShipped(Shipped{RepoID: "abc", Environment: "prod"}); err != nil {
 		t.Fatal(err)
 	}
 	if got["type"] != "SHIPPED" {

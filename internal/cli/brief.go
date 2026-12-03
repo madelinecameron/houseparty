@@ -33,8 +33,8 @@ does push notifications says so little that it trained everyone to ignore it.
 
 It goes through the configured notifier (notifier.backend in config.yaml).
 The default, mailbox, needs MAILBOX_TOKEN, a Mailbox API key, which also names
-the sender; MAILBOX_URL defaults to https://mailbox.example.invalid.
---dry-run needs neither.`,
+the sender; MAILBOX_URL defaults to the base of the health.http of the registry
+service named mailbox. --dry-run needs neither.`,
 	Run: runBrief,
 }
 
@@ -96,7 +96,7 @@ func runBrief(ctx *Context, args []string) error {
 		return nil
 	}
 
-	n, err := notify.Open(ctx.Cfg.Notifier)
+	n, err := ctx.notifier()
 	if err != nil {
 		return fmt.Errorf("%w, or use --dry-run", err)
 	}

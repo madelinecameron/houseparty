@@ -40,11 +40,12 @@ type Notifier interface {
 	Send(ctx context.Context, m Message) (string, error)
 }
 
-// Open returns the notifier cfg names.
-func Open(cfg Config) (Notifier, error) {
+// Open returns the notifier cfg names. lookup finds Mailbox's URL when
+// MAILBOX_URL is unset.
+func Open(cfg Config, lookup func() (string, error)) (Notifier, error) {
 	switch cfg.Backend {
 	case "", Mailbox:
-		return MailboxFromEnv()
+		return MailboxFromEnv(lookup)
 	case Webhook:
 		if cfg.WebhookURL == "" {
 			return nil, errors.New("notifier webhook needs webhook_url")
@@ -59,9 +60,6 @@ func Open(cfg Config) (Notifier, error) {
 const (
 	URLEnv   = "MAILBOX_URL"
 	TokenEnv = "MAILBOX_TOKEN"
-
-	// DefaultMailboxURL is a placeholder Mailbox endpoint.
-	DefaultMailboxURL = "https://mailbox.example.invalid"
 )
 
 // ErrNoToken means MAILBOX_TOKEN is unset. The key names the sender, so
@@ -74,16 +72,19 @@ type MailboxNotifier struct {
 	Token string
 }
 
-// MailboxFromEnv returns a notifier for MAILBOX_URL (DefaultMailboxURL when
-// unset) that authenticates with MAILBOX_TOKEN.
-func MailboxFromEnv() (*MailboxNotifier, error) {
+// MailboxFromEnv returns a notifier that authenticates with MAILBOX_TOKEN. It
+// talks to MAILBOX_URL, or when that is unset to the URL lookup returns.
+func MailboxFromEnv(lookup func() (string, error)) (*MailboxNotifier, error) {
 	token := strings.TrimSpace(os.Getenv(TokenEnv))
 	if token == "" {
 		return nil, ErrNoToken
 	}
 	url := strings.TrimSpace(os.Getenv(URLEnv))
 	if url == "" {
-		url = DefaultMailboxURL
+		var err error
+		if url, err = lookup(); err != nil {
+			return nil, fmt.Errorf("%s is unset and Mailbox's URL could not be found: %w", URLEnv, err)
+		}
 	}
 	return &MailboxNotifier{URL: strings.TrimRight(url, "/"), Token: token}, nil
 }

@@ -27,8 +27,8 @@ type Shipped struct {
 // sendShipped sends SHIPPED through the configured notifier. It names no
 // recipient: on Mailbox, the type's route decides who
 // reads it.
-func sendShipped(cfg notify.Config, m Shipped) error {
-	n, err := notify.Open(cfg)
+func (c *Context) sendShipped(m Shipped) error {
+	n, err := c.notifier()
 	if err != nil {
 		return err
 	}
