@@ -123,7 +123,7 @@ func TestHistoryListsNewestFirstAndFilters(t *testing.T) {
 	base := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
 	ctx, out := historyCtx(t,
 		history.Record{Time: base.AddDate(0, 0, -10), Project: "acme", Env: "prod", Service: "web", OK: true},
-		history.Record{Time: base.Add(time.Hour), Project: "acme", Env: "prod", Service: "api", Error: "boom"},
+		history.Record{Time: base.Add(time.Hour), Project: "globex", Env: "prod", Service: "api", Error: "boom"},
 		history.Record{Time: base.Add(2 * time.Hour), Project: "acme", Env: "prod", Service: "worker", OK: true},
 	)
 	ctx.JSON = true

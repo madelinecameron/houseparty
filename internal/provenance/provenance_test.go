@@ -211,18 +211,18 @@ func TestPlanRead_FileReadsAsRunAs(t *testing.T) {
 
 func TestPlanRead_ComposeServiceDefaultsToItsImage(t *testing.T) {
 	svc := &registry.Service{
-		Name:    "example-app",
+		Name:    "notifications",
 		Connect: registry.ConnectSSH,
 		Host:    "box",
-		Deploy:  &registry.Deploy{Method: "compose", Path: "/srv/example-app", Service: "app"},
-		Source:  &registry.Source{Repo: "https://github.com/o/example-app"},
+		Deploy:  &registry.Deploy{Method: "compose", Path: "/srv/notifications", Service: "app"},
+		Source:  &registry.Source{Repo: "https://github.com/o/notifications"},
 	}
 	read, err := PlanRead(svc)
 	if err != nil || read == nil {
 		t.Fatalf("read = %+v, err = %v", read, err)
 	}
 	cmd := read.RemoteCmd[len(read.RemoteCmd)-1]
-	for _, want := range []string{"cd '/srv/example-app'", "docker compose ps -q 'app'", "org.opencontainers.image.revision", ".Config.Image"} {
+	for _, want := range []string{"cd '/srv/notifications'", "docker compose ps -q 'app'", "org.opencontainers.image.revision", ".Config.Image"} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("%q is missing %q", cmd, want)
 		}
@@ -270,15 +270,15 @@ func TestPlanRead_ImageLabelPrefersNamedContainer(t *testing.T) {
 
 func TestParseImageRevision(t *testing.T) {
 	for raw, want := range map[string]string{
-		"abcdef0123456789abcdef0123456789abcdef01 ghcr.io/o/example-app:sha-abcdef0\n": "abcdef0123456789abcdef0123456789abcdef01",
-		" ghcr.io/o/example-app:sha-abcdef0\n":                                         "abcdef0",
-		" ghcr.io/o/example-app:ABCDEF0":                                               "abcdef0",
-		"<no value> ghcr.io/o/example-app:sha-abcdef0":                                 "abcdef0",
-		" ghcr.io/o/example-app:latest":                                                "",
-		" registry:5000/example-app":                                                   "",
-		"":                                                                             "",
-		"v1.2.3 ghcr.io/o/example-app:sha-abcdef0":                                     "abcdef0",
-		"abc1234def ghcr.io/o/example-app:latest":                                      "abc1234def",
+		"abc1234def000000000000000000000000000000 ghcr.io/o/notifications:sha-abc1234\n": "abc1234def000000000000000000000000000000",
+		" ghcr.io/o/notifications:sha-abc1234\n":                                         "abc1234",
+		" ghcr.io/o/notifications:ABC1234":                                               "abc1234",
+		"<no value> ghcr.io/o/notifications:sha-abc1234":                                 "abc1234",
+		" ghcr.io/o/notifications:latest":                                                "",
+		" registry:5000/notifications":                                                   "",
+		"":                                                                               "",
+		"v1.2.3 ghcr.io/o/notifications:sha-abc1234":                                     "abc1234",
+		"abc1234def ghcr.io/o/notifications:latest":                                      "abc1234def",
 	} {
 		if got := ParseImageRevision(raw); got != want {
 			t.Errorf("ParseImageRevision(%q) = %q, want %q", raw, got, want)

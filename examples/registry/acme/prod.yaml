@@ -1,37 +1,39 @@
-# Example — a Vultr box plus a Render web service and worker.
+# Example manifest — a single-box web app on Hetzner with a managed Render DB.
 project: acme
 env: prod
 owner: operator
+region: nbg1
+stack: standard-web
 
 services:
-  - name: api
+  - name: web
     role: app
-    provider: vultr
+    provider: hetzner
     connect: tailscale-ssh
-    host: acme-prod-api
-    provider_id: "e8f2a1b0-1234-5678-9abc-def012345678"
+    host: acme-prod-web
+    provider_id: "90000001"
     tags: ["tag:acme", "tag:prod", "tag:web"]
     deploy:
       method: compose
       path: /srv/acme
       service: app
-    health:
-      http: http://acme-prod-api/healthz
+    meta:
+      repo: github.com/example-org/acme
 
-  - name: web
-    role: app
-    provider: render
-    connect: render-ssh
-    provider_id: srv-acmeweb
-    deploy:
-      method: render
-      service: srv-acmeweb
+  - name: cache
+    role: redis
+    provider: hetzner
+    connect: tailscale-ssh
+    host: acme-prod-web
+    port: 6379
+    tags: ["tag:acme", "tag:prod"]
 
-  - name: worker
-    role: worker
+  - name: db
+    role: postgres
     provider: render
-    connect: render-ssh
-    provider_id: srv-acmeworker
-    deploy:
-      method: render
-      service: srv-acmeworker
+    connect: provider-api
+    provider_id: dpg-abc123
+    connection_secret: render-env://srv-acme/DATABASE_URL
+    backups:
+      schedule: daily
+      retention: 14d

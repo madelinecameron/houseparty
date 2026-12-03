@@ -56,7 +56,7 @@ func TestFilter(t *testing.T) {
 	}{
 		{Filter{}, true},
 		{Filter{Project: "acme", Env: "prod", Service: "web"}, true},
-		{Filter{Project: "acme"}, false},
+		{Filter{Project: "globex"}, false},
 		{Filter{Env: "dev"}, false},
 		{Filter{Service: "worker"}, false},
 		{Filter{Since: at.Add(time.Hour)}, false},

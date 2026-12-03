@@ -84,7 +84,7 @@ func newHarness(t *testing.T) *harness {
 		runner: &fakeRunner{write: true},
 		out:    &bytes.Buffer{},
 	}
-	h.opts = Options{Dir: t.TempDir(), Project: "widgets", Runner: "make"}
+	h.opts = Options{Dir: t.TempDir(), Project: "acme-web", Runner: "make"}
 	h.deps = Deps{
 		Out:    h.out,
 		Err:    &bytes.Buffer{},
@@ -119,11 +119,11 @@ func envMap(env []string) map[string]string {
 }
 
 func TestNameShapeAndCut(t *testing.T) {
-	n, err := Name("Widgets", now, strings.NewReader("\x00\x01\x02\x03\x04\x05"))
+	n, err := Name("Acme-Web", now, strings.NewReader("\x00\x01\x02\x03\x04\x05"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != "v_widgets_20261128T200000_abcdef" {
+	if n != "v_acme_web_20261128T200000_abcdef" {
 		t.Fatalf("name = %q", n)
 	}
 	if _, ok := Generated(n); !ok {
@@ -164,7 +164,7 @@ func TestSweepDropsOnlySelected(t *testing.T) {
 	a := &fakeAdmin{role: "fixture_worker", dbs: []DB{
 		{Name: "v_app_20261128T100000_abc123", Owner: "fixture_worker"},
 		{Name: "v_app_20261128T100000_def456", Owner: "fixture_worker", Sessions: 2},
-		{Name: "example-ops", Owner: "fixture_worker"},
+		{Name: "acme_dev", Owner: "fixture_worker"},
 	}}
 	dropped, err := Sweep(context.Background(), a, now)
 	if err != nil {

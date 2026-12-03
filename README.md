@@ -140,7 +140,7 @@ variable name (so it must match `[A-Za-z_][A-Za-z0-9_]*`), each value a pointer:
     deploy: { method: compose, path: /srv/acme, service: app }
     secrets:
       STRIPE_KEY: vault://secret/acme/prod/stripe#secret_key
-      SENTRY_DSN: op://example/acme-sentry/dsn
+      SENTRY_DSN: op://infra/acme-sentry/dsn
 ```
 
 On a compose deploy, houseparty resolves every pointer on your machine and
@@ -258,9 +258,9 @@ box, for services that are a set of scripts rather than a container:
 ```yaml
   - name: report-scripts
     connect: ssh
-    host: 192.0.2.10
+    host: 192.0.2.20
     user: operator
-    ssh_jump: root@192.0.2.11          # ssh -J; connect: ssh only
+    ssh_jump: root@jump-host             # ssh -J; connect: ssh only
     source:
       repo: https://github.com/example-org/report-scripts
       branch: main
@@ -443,7 +443,7 @@ machines:
 services:
   - name: operations
     machine: acme-core   # provider and provider_id come from here
-    host: 192.0.2.11             # still the address houseparty connects to
+    host: core.example.ts.net      # still the address houseparty connects to
     depends_on: [acme/prod/queue]
   - name: doctor
     machine: reports-dev-machine
@@ -597,7 +597,8 @@ None of these steps can fail a deploy; each only warns.
 After a successful prod deploy, houseparty sends one `SHIPPED` message through
 the [notifier](#notifications) with the service's repo id, `project/env/service`
 and the deployed revision. The notifier handles routing. A service without a
-`source.repo` sends nothing. Like the steps above, a failed send prints one warning line and never
+`source.repo` sends nothing. Like the
+steps above, a failed send prints one warning line and never
 fails the deploy.
 
 Finally, `mcp` runs the MCP server for agents — see [Agents (MCP)](#agents-mcp).

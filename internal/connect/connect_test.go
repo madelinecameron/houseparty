@@ -33,7 +33,7 @@ func TestSSHWithUserAndPort(t *testing.T) {
 // Port is where the service listens. Using it for ssh sent every deploy of an
 // app on :8787 to `ssh -p 8787`.
 func TestServicePortIsNotTheSSHPort(t *testing.T) {
-	svc := &registry.Service{Name: "notifications", Role: registry.RoleApp, Connect: registry.ConnectSSH, Host: "box", Port: 8787, User: "operator"}
+	svc := &registry.Service{Name: "api", Role: registry.RoleApp, Connect: registry.ConnectSSH, Host: "box", Port: 8787, User: "operator"}
 	p, _ := Build(svc, Options{})
 	if got := argvString(p); got != "ssh operator@box" {
 		t.Fatalf("argv = %q", got)
@@ -195,9 +195,9 @@ func TestStringDoesNotDoubleQuoteTheRemoteWord(t *testing.T) {
 }
 
 func TestSSHThroughAJump(t *testing.T) {
-	svc := &registry.Service{Name: "vm", Role: registry.RoleApp, Connect: registry.ConnectSSH, Host: "192.0.2.98", User: "operator", SSHJump: "root@bastion"}
+	svc := &registry.Service{Name: "vm", Role: registry.RoleApp, Connect: registry.ConnectSSH, Host: "192.0.2.98", User: "operator", SSHJump: "operator@jump.example.net"}
 	p, _ := Build(svc, Options{})
-	if got := argvString(p); got != "ssh -J root@bastion operator@192.0.2.98" {
+	if got := argvString(p); got != "ssh -J operator@jump.example.net operator@192.0.2.98" {
 		t.Fatalf("argv = %q", got)
 	}
 }

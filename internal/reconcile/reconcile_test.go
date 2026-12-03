@@ -221,10 +221,8 @@ func TestUncheckedProviderIsNotReportedMissing(t *testing.T) {
 	}
 }
 
-// VMs 9113 and 9121 were cloned from a template sealed without clearing
-// /var/lib/tailscale, so both carry one node key and report one address. The
-// tailnet only ever shows one node there: whichever booted last re-registered
-// the key, and the other silently stopped being reachable.
+// Two VMs cloned from a template that retained /var/lib/tailscale share a
+// node key and an address. Only the last VM to register the key is reachable.
 func TestSharedTailnetAddressIsError(t *testing.T) {
 	in := Inputs{Guests: []Guest{
 		{Provider: "proxmox", ID: "9113", Name: "dev-example-green", Hostname: "example-green-dev-machine", TailnetAddr: "198.51.100.14"},
@@ -248,10 +246,8 @@ func TestSharedTailnetAddressIsError(t *testing.T) {
 	}
 }
 
-// VM 9107 still runs tailscaled at 100.127.255.1, but the tailnet deleted the
-// node: `tailscale whois` says "peer not found". A node with no netmap gets no
-// MagicDNS, which surfaces as unresolvable *.ts.net names on a box whose own
-// DNS config is entirely correct.
+// A guest can keep its local Tailscale address after the tailnet removes
+// its node. The guest loses MagicDNS and peers can no longer reach it.
 func TestGuestAddressNoNodeClaimsIsError(t *testing.T) {
 	in := Inputs{
 		Status: &tailnet.Status{Nodes: []*tailnet.Node{
@@ -272,13 +268,13 @@ func TestGuestAddressNoNodeClaimsIsError(t *testing.T) {
 	}
 }
 
-// VM 9107 is dev-example-blue in Proxmox and in the manifest, but the OS on it calls
-// itself example-blue-dev-machine, so that is the name it registers under.
+// A guest registers its OS hostname with the tailnet, which may differ
+// from the name in Proxmox and the manifest.
 func TestGuestHostnameDisagreesWithManifestWarns(t *testing.T) {
 	env := &registry.Env{
 		Project: "example-lab", Env: "prod",
 		Services: []*registry.Service{
-			{Name: "example-blue", Role: registry.RoleMachine, Connect: registry.ConnectTailscaleSSH, Host: "dev-example-blue", Provider: "proxmox", ProviderID: "9107"},
+			{Name: "blue", Role: registry.RoleMachine, Connect: registry.ConnectTailscaleSSH, Host: "dev-example-blue", Provider: "proxmox", ProviderID: "9107"},
 		},
 	}
 	in := Inputs{Guests: []Guest{
@@ -288,7 +284,7 @@ func TestGuestHostnameDisagreesWithManifestWarns(t *testing.T) {
 
 	var warned bool
 	for _, f := range rep.Findings {
-		if f.Severity == SevWarn && f.Ref == "example-lab/prod/example-blue" {
+		if f.Severity == SevWarn && f.Ref == "example-lab/prod/blue" {
 			warned = true
 		}
 	}
@@ -360,7 +356,7 @@ func TestGuestWithNoReadingsNotFlagged(t *testing.T) {
 	}
 }
 
-// example-ops/prod names its VMs by address: core by its tailnet IP, web by its
+// example-ops/prod names its VMs by address: one by its tailnet IP, the other by its
 // LAN IP. Neither may be reported as untracked, and the per-service nodes the
 // health checks call belong to those services too.
 func TestNodesClaimedByAddressGuestAndHealthHost(t *testing.T) {
@@ -375,7 +371,7 @@ func TestNodesClaimedByAddressGuestAndHealthHost(t *testing.T) {
 		Status: &tailnet.Status{Nodes: []*tailnet.Node{
 			{Host: "example-ops-prod-main", Online: true, Addrs: []string{"198.51.100.12"}, Tags: []string{"tag:internal"}},
 			{Host: "example-ops-prod-web", Online: true, Addrs: []string{"198.51.100.15"}, Tags: []string{"tag:internal"}},
-			{Host: "notifications", Online: true, Addrs: []string{"198.51.100.16"}, Tags: []string{"tag:internal-svc"}},
+			{Host: "notifications", Online: true, Addrs: []string{"198.51.100.16"}, Tags: []string{"tag:service"}},
 			{Host: "stray", Online: true, Addrs: []string{"198.51.100.17"}, Tags: []string{"tag:internal"}},
 		}},
 		Guests: []Guest{{Provider: "proxmox", ID: "9131", TailnetAddr: "198.51.100.15"}},

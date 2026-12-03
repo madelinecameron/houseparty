@@ -20,16 +20,16 @@ func writeManifest(t *testing.T, root, rel, body string) {
 	}
 }
 
-const globexProd = `
-project: globex
+const acmeProd = `
+project: acme
 env: prod
 services:
   - name: web
     role: app
     provider: hetzner
     connect: tailscale-ssh
-    host: globex-prod-web
-    tags: [tag:globex, tag:prod]
+    host: acme-prod-web
+    tags: [tag:acme, tag:prod]
   - name: db
     role: postgres
     provider: render
@@ -37,21 +37,21 @@ services:
     connection_secret: render-env://srv-x/DATABASE_URL
 `
 
-const acmeDev = `
-project: acme
+const globexDev = `
+project: globex
 env: dev
 services:
   - name: api
     role: app
     connect: ssh
-    host: acme-dev
+    host: globex-dev
 `
 
 func loadTemp(t *testing.T) *Registry {
 	t.Helper()
 	root := t.TempDir()
-	writeManifest(t, root, "globex/prod.yaml", globexProd)
-	writeManifest(t, root, "acme/dev.yaml", acmeDev)
+	writeManifest(t, root, "acme/prod.yaml", acmeProd)
+	writeManifest(t, root, "globex/dev.yaml", globexDev)
 	reg, err := Load(root)
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -73,7 +73,7 @@ func TestLoadAndProjects(t *testing.T) {
 
 func TestLoadSkipsWorkplaceProtocolsYAML(t *testing.T) {
 	root := t.TempDir()
-	writeManifest(t, root, "globex/prod.yaml", globexProd)
+	writeManifest(t, root, "acme/prod.yaml", acmeProd)
 	// The shared control-plane file must not be parsed as a service manifest.
 	writeManifest(t, root, "workplace-protocols.yaml", "tailnet: t.ts.net\ncloset:\n  host: c\ntoolchain: {}\n")
 	reg, err := Load(root)
@@ -87,7 +87,7 @@ func TestLoadSkipsWorkplaceProtocolsYAML(t *testing.T) {
 
 func TestLoadReservesWorkplaceProtocolsOnlyAtRoot(t *testing.T) {
 	root := t.TempDir()
-	writeManifest(t, root, "globex/prod.yaml", globexProd)
+	writeManifest(t, root, "acme/prod.yaml", acmeProd)
 	writeManifest(t, root, "nested/workplace-protocols.yaml", "toolchain: {}\n")
 
 	_, err := Load(root)
@@ -105,10 +105,10 @@ func TestResolveExactPrefixSubsequence(t *testing.T) {
 		wantService string
 		wantErr     bool
 	}{
-		{"globex", "prod", "", "globex", "prod", "", false},
-		{"glo", "prod", "web", "globex", "prod", "web", false}, // prefix
-		{"gx", "prod", "", "globex", "prod", "", false},        // subsequence
-		{"globex", "prod", "d", "globex", "prod", "db", false}, // service prefix
+		{"acme", "prod", "", "acme", "prod", "", false},
+		{"ac", "prod", "web", "acme", "prod", "web", false}, // prefix
+		{"ae", "prod", "", "acme", "prod", "", false},       // subsequence
+		{"acme", "prod", "d", "acme", "prod", "db", false},  // service prefix
 		{"nope", "prod", "", "", "", "", true},
 	}
 	for _, c := range cases {
@@ -297,7 +297,7 @@ func TestDuplicateEnvDetected(t *testing.T) {
 
 func TestPrimary(t *testing.T) {
 	reg := loadTemp(t)
-	m, _ := reg.Resolve("globex", "prod", "")
+	m, _ := reg.Resolve("acme", "prod", "")
 	if p := m.Env.Primary(); p == nil || p.Name != "web" {
 		t.Fatalf("primary = %v, want web", p)
 	}
@@ -464,7 +464,7 @@ services:
 
 func TestLoadStillReportsUnreferencedBrokenYAML(t *testing.T) {
 	root := t.TempDir()
-	writeManifest(t, root, "p/prod.yaml", acmeDev)
+	writeManifest(t, root, "p/prod.yaml", globexDev)
 	writeManifest(t, root, "p/files/override.yml", "services: {}\n")
 	if _, err := Load(root); err == nil || !strings.Contains(err.Error(), "override.yml") {
 		t.Fatalf("err = %v, want the stray file reported", err)

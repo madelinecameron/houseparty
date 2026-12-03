@@ -22,22 +22,22 @@ func TestParseResourceName(t *testing.T) {
 		{"-prod-web", "", "", "", false}, // empty project
 
 		// The project may contain dashes; the environment segment ends it.
-		{"example-acme-prod-service", "example-acme", "prod", "service", true},
+		{"solarcity-acme-prod-service", "solarcity-acme", "prod", "service", true},
 		{"a-b-c-d-dev-web", "a-b-c-d", "dev", "web", true},
-		{"acme-internal-api", "tools", "internal", "service", true},
+		{"acme-internal-api", "acme", "internal", "api", true},
 
 		// A name with no environment segment is skipped, not guessed at. This is
 		// the case the old positional split invented a project for.
-		{"dev-example", "", "", "", false},
+		{"dev-example-game", "", "", "", false},
 		{"vm-template-v1", "", "", "", false},
-		{"example-acme", "", "", "", false},
+		{"solarcity-acme", "", "", "", false},
 
 		// The first environment wins, so a service may be named for one.
 		{"acme-prod-dev-box", "acme", "prod", "dev-box", true},
 		// ...and a project may not start with one, since that leaves it empty.
 		{"prod-tools-prod-api", "prod-tools", "prod", "api", true},
 		// The last segment is the service, so it is never read as the env.
-		{"acme-widget-prod", "", "", "", false},
+		{"globex-widget-prod", "", "", "", false},
 	}
 	for _, tc := range cases {
 		p, e, s, ok := parseResourceName(tc.name, config.DefaultEnvironments)
@@ -113,11 +113,11 @@ func TestServiceFromResourceSetsRenderSource(t *testing.T) {
 	if noRepo.Source != nil {
 		t.Errorf("render service without repo should have no source, got %+v", noRepo.Source)
 	}
-	db := serviceFromResource(providers.Resource{Provider: "render", ID: "srv-2", Name: "acme-prod-db", Kind: "postgres", Repo: "x"}, "db")
+	db := serviceFromResource(providers.Resource{Provider: "render", ID: "srv-2", Name: "globex-prod-db", Kind: "postgres", Repo: "x"}, "db")
 	if db.Source != nil {
 		t.Errorf("render postgres should have no source, got %+v", db.Source)
 	}
-	hz := serviceFromResource(providers.Resource{Provider: "hetzner", ID: "9", Name: "acme-prod-web", Kind: "server", IPv4: "203.0.113.41"}, "web")
+	hz := serviceFromResource(providers.Resource{Provider: "hetzner", ID: "9", Name: "globex-prod-web", Kind: "server", IPv4: "203.0.113.41"}, "web")
 	if hz.Source != nil {
 		t.Errorf("hetzner source should be nil (no api revision reader), got %+v", hz.Source)
 	}
