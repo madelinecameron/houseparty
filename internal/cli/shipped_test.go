@@ -65,22 +65,37 @@ func TestFailedDeploySendsNoShipped(t *testing.T) {
 	}
 }
 
-func TestShippedFailureOnlyWarns(t *testing.T) {
+func shippedLines(t *testing.T, send func(Shipped) error) []string {
+	t.Helper()
 	ctx, out, _ := sourcedDeployCtx(t, revisionSSH)
-	ctx.SendShipped = func(Shipped) error {
-		return errors.New("mailbox: 400 Bad Request: mail: SHIPPED has no routes\nCONTEXT: PL/pgSQL function mail.send")
-	}
+	ctx.SendShipped = send
 	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
 		t.Fatalf("a mail failure failed the deploy: %v", err)
 	}
-	var warning []string
+	var lines []string
 	for _, line := range strings.Split(out.String(), "\n") {
 		if strings.Contains(line, "SHIPPED") || strings.Contains(line, "CONTEXT") {
-			warning = append(warning, line)
+			lines = append(lines, line)
 		}
 	}
-	if len(warning) != 1 || !strings.Contains(warning[0], "could not send SHIPPED: mailbox: 400 Bad Request: mail: SHIPPED has no routes") {
+	return lines
+}
+
+func TestShippedFailureOnlyWarns(t *testing.T) {
+	warning := shippedLines(t, func(Shipped) error {
+		return errors.New("mailbox: 502 Bad Gateway\nupstream down")
+	})
+	if len(warning) != 1 || !strings.Contains(warning[0], "could not send SHIPPED: mailbox: 502 Bad Gateway") {
 		t.Errorf("want one warning line, got %q", warning)
+	}
+}
+
+func TestShippedWithNoRoutesIsQuiet(t *testing.T) {
+	lines := shippedLines(t, func(Shipped) error {
+		return errors.New("mailbox: 400 Bad Request: mail: SHIPPED has no routes\nCONTEXT: PL/pgSQL function mail.send")
+	})
+	if len(lines) != 0 {
+		t.Errorf("want no SHIPPED output, got %q", lines)
 	}
 }
 
@@ -111,7 +126,7 @@ func TestSendShippedUsesTheTypeRoute(t *testing.T) {
 			t.Errorf("%s %s auth=%q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 		}
 		json.NewDecoder(r.Body).Decode(&got)
-		w.Write([]byte(`{"message_id":"00000000-0000-4000-8000-000000000007"}`))
+		w.Write([]byte(`{"message_id":"00000000-0000-4000-8000-000000000011"}`))
 	}))
 	defer srv.Close()
 	t.Setenv("MAILBOX_URL", srv.URL)

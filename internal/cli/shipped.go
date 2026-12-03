@@ -25,8 +25,7 @@ type Shipped struct {
 }
 
 // sendShipped sends SHIPPED through the configured notifier. It names no
-// recipient: on Mailbox, the type's route decides who
-// reads it.
+// recipient: on Mailbox, the type's routes decide who reads it.
 func (c *Context) sendShipped(m Shipped) error {
 	n, err := c.notifier()
 	if err != nil {
@@ -39,7 +38,8 @@ func (c *Context) sendShipped(m Shipped) error {
 }
 
 // announceShipped sends SHIPPED for a successful prod deploy. Any failure is
-// a warning: the deploy already happened.
+// a warning, since the deploy already happened, except when Mailbox routes
+// SHIPPED nowhere: nobody reads it then, so there is nothing to warn about.
 func announceShipped(ctx *Context, svc *registry.Service, r history.Record) {
 	if ctx.SendShipped == nil || !r.OK || r.Env != "prod" {
 		return
@@ -55,6 +55,9 @@ func announceShipped(ctx *Context, svc *registry.Service, r history.Record) {
 		HeadSHA:     r.Revision,
 	}
 	if err := ctx.SendShipped(m); err != nil {
+		if strings.Contains(err.Error(), "SHIPPED has no routes") {
+			return
+		}
 		reason, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
 		fmt.Fprintln(ctx.Err, ui.Warn("could not send SHIPPED: "+reason))
 	}
