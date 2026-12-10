@@ -79,7 +79,9 @@ of the registry service named `mailbox`. `webhook` POSTs
 
 ## The registry
 
-One YAML file per environment, at `<registry>/<project>/<env>.yaml`:
+One YAML file per environment, at `<registry>/<project>/<env>.yaml`. The loader
+skips `ops/` at the registry root and any `tests/` directory, which hold policy
+files and fixtures ([internal/registry/load.go](internal/registry/load.go)):
 
 ```yaml
 project: acme

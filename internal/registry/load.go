@@ -46,6 +46,11 @@ func Load(root string) (*Registry, error) {
 			if d.Name() != "." && strings.HasPrefix(d.Name(), ".") {
 				return filepath.SkipDir
 			}
+			// ops/ at the root holds registry policy files and a tests/ dir
+			// holds fixtures; neither is a manifest.
+			if path == filepath.Join(root, "ops") || d.Name() == "tests" {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))

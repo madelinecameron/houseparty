@@ -471,6 +471,27 @@ func TestLoadStillReportsUnreferencedBrokenYAML(t *testing.T) {
 	}
 }
 
+// ops/ at the root and any tests/ directory hold policy files and fixtures,
+// not manifests, so their YAML is not reported; a broken manifest beside them
+// still is.
+func TestLoadSkipsOpsAndTestsYAML(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, "p/prod.yaml", globexDev)
+	writeManifest(t, root, "ops/review-policy.yaml", "rules: []\n")
+	writeManifest(t, root, "p/metrics/tests/app.test.yml", "rule_files: []\n")
+	if _, err := Load(root); err != nil {
+		t.Fatalf("err = %v, want ops/ and tests/ skipped", err)
+	}
+	writeManifest(t, root, "q/dev.yaml", "project: q\nenv: dev\nbogus: 1\n")
+	_, err := Load(root)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join("q", "dev.yaml")) {
+		t.Fatalf("err = %v, want q/dev.yaml reported", err)
+	}
+	if strings.Contains(err.Error(), "ops") || strings.Contains(err.Error(), "tests") {
+		t.Errorf("err = %v, reports a skipped file", err)
+	}
+}
+
 func filesEnv(d *Deploy) *Env {
 	d.Method = "files"
 	return &Env{Project: "p", Env: "prod", Services: []*Service{{
