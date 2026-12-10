@@ -107,16 +107,23 @@ func ParsePrevious(svc *registry.Service, out string) (string, error) {
 	return v, nil
 }
 
+// restoreTag points $ref back at $cur, the image it named before the rollback
+// tagged the previous image under it. The recreated container keeps running
+// the previous image by id; the tag goes back to the version that was
+// deployed, so reading tags on the box, or a later `up` that skips the pull,
+// sees that version. $cur is empty when the ref named no image.
+const restoreTag = `[ -z "$cur" ] || docker tag "$cur" "$ref" || ` +
+	`echo "warning: could not point $ref back at $cur; it names the rolled back image until the next pull" >&2; `
+
 // BuildRollback returns the plan that puts previous back. For files it is the
 // normal files deploy, shipping the previous commit instead of origin's tip,
 // with the same secrets, prune and after. For compose it tags the previous
-// image as the service's image and recreates the container without pulling.
+// image as the service's image, recreates the container without pulling, then
+// points the tag back at the image it named before (restoreTag).
 // The image ref is read from the service's own container, not from
 // `compose config --images <svc>`: that also lists the service's
 // dependencies, and leaves out a service behind a profile, so its first line
-// can be another service's image (postgres, say). Other services sharing the
-// ref keep their containers, but the tag now names the old image on that box,
-// so the command warns when it is shared.
+// can be another service's image (postgres, say).
 func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 	previous, err := ParsePrevious(svc, previous)
 	if err != nil {
@@ -142,13 +149,14 @@ func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 		svcQ := shellquote.Quote(d.Service)
 		cmd := fmt.Sprintf(
 			`id=$(docker compose ps -a -q %s | head -n 1) && [ -n "$id" ] && `+
-				`ref=$(docker inspect -f '{{.Config.Image}}' "$id") && [ -n "$ref" ] && `+
-				`docker tag %s "$ref" && docker compose up -d --pull never %s || `+
+				`ref=$(docker inspect -f '{{.Config.Image}}' "$id") && [ -n "$ref" ] || `+
 				`{ echo %s >&2; exit 1; }; `+
-				`[ "$(docker compose ps -a -q | xargs docker inspect -f '{{.Config.Image}}' | grep -cxF "$ref")" -le 1 ] || `+
-				`echo "warning: other services in this project also use $ref. Their containers keep running, `+
-				`but until the next pull, starting them without a pull uses the rolled back image." >&2`,
-			svcQ, shellquote.Quote(previous), svcQ,
+				`cur=$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null); `+
+				`docker tag %s "$ref" && docker compose up -d --pull never %s; rc=$?; `+
+				restoreTag+
+				`[ "$rc" -eq 0 ] || { echo %s >&2; exit 1; }`,
+			svcQ, shellquote.Quote("rollback failed: could not read the image of "+d.Service),
+			shellquote.Quote(previous), svcQ,
 			shellquote.Quote("rollback failed: could not start "+d.Service+" on image "+previous))
 		return &Plan{
 			Argv:   []string{"sh", "-c", cmd},
@@ -163,7 +171,8 @@ func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 
 // buildStackRollback puts back every service of a whole-stack compose deploy:
 // each previous image id is tagged as that service's current image ref (read
-// from its container), then the stack comes up without pulling. One-shot
+// from its container), then the stack comes up without pulling, and each ref
+// is pointed back at the image it named before. One-shot
 // services are in the list too, so a gate or migration runs again on its old
 // image, and `up` waits for it the way the deploy did. Two services that share
 // a ref but ran different images cannot both get theirs back; that warns and
@@ -179,18 +188,21 @@ func buildStackRollback(svc *registry.Service, previous string) (*Plan, error) {
 		}
 		quoted[i] = shellquote.Quote(p)
 	}
-	cmd := "set -- " + strings.Join(quoted, " ") + "; tagged=; " +
+	cmd := "set -- " + strings.Join(quoted, " ") + "; tagged=; restore=; rc=0; " +
 		`for p; do s=${p%%=*}; img=${p#*=}; ` +
 		`cid=$(docker compose ps -a -q "$s" | head -n 1); ` +
 		`if [ -z "$cid" ]; then echo "rollback: $s has no container now; skipped" >&2; continue; fi; ` +
 		`ref=$(docker inspect -f '{{.Config.Image}}' "$cid") && [ -n "$ref" ] || ` +
-		`{ echo "rollback failed: could not read the image of $s" >&2; exit 1; }; ` +
+		`{ rc=1; echo "rollback failed: could not read the image of $s" >&2; break; }; ` +
 		`case " $tagged " in *" $ref=$img "*) continue ;; *" $ref="*) ` +
-		`echo "warning: $ref is shared by services that ran different images; $s's wins" >&2 ;; esac; ` +
-		`docker tag "$img" "$ref" || { echo "rollback failed: could not tag $img as $ref" >&2; exit 1; }; ` +
+		`echo "warning: $ref is shared by services that ran different images; $s's wins" >&2 ;; ` +
+		`*) cur=$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null) && restore="$restore $ref=$cur" ;; esac; ` +
+		`docker tag "$img" "$ref" || { rc=1; echo "rollback failed: could not tag $img as $ref" >&2; break; }; ` +
 		`tagged="$tagged $ref=$img"; done; ` +
-		`docker compose up -d --pull never || { echo ` +
-		shellquote.Quote("rollback failed: the stack did not come up on its previous images") + ` >&2; exit 1; }`
+		`[ "$rc" -ne 0 ] || docker compose up -d --pull never || { rc=1; echo ` +
+		shellquote.Quote("rollback failed: the stack did not come up on its previous images") + ` >&2; }; ` +
+		`for r in $restore; do ref=${r%=*}; cur=${r##*=}; ` + restoreTag + `done; ` +
+		`exit "$rc"`
 	return &Plan{
 		Argv:   []string{"sh", "-c", cmd},
 		Dir:    d.Path,

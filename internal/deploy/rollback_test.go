@@ -74,8 +74,8 @@ func TestComposeRollbackTagsThePreviousImage(t *testing.T) {
 			t.Errorf("command lacks %q:\n%s", want, cmd)
 		}
 	}
-	if !strings.Contains(cmd, `xargs docker inspect -f '{{.Config.Image}}' | grep -cxF "$ref"`) || !strings.Contains(cmd, "warning: other services") {
-		t.Errorf("command must warn when the image ref is shared:\n%s", cmd)
+	if !strings.Contains(cmd, `docker tag "$cur" "$ref"`) {
+		t.Errorf("command must point the ref back at the image it named before:\n%s", cmd)
 	}
 	if p.Dir != "/srv/p" || p.Remote == nil || p.HasStdin() {
 		t.Errorf("plan = %+v", p)
@@ -129,7 +129,7 @@ case "$*" in
   "compose ps -a -q") printf 'appcid\ndbcid\n' ;;
   "compose config --images"*) printf 'postgres:16\nghcr.io/acme/app:new\n' ;;
   "inspect -f {{.Config.Image}} appcid") echo ghcr.io/acme/app:new ;;
-  "inspect -f {{.Config.Image}} appcid dbcid") printf 'ghcr.io/acme/app:new\npostgres:16\n' ;;
+  "image inspect -f {{.Id}} ghcr.io/acme/app:new") echo ` + newImage + ` ;;
 esac
 exit 0
 `
@@ -155,11 +155,75 @@ exit 0
 		t.Errorf("tagged a dependency's image:\n%s", calls)
 	}
 	if strings.Contains(string(out), "warning") {
-		t.Errorf("the ref is not shared, so no warning:\n%s", out)
+		t.Errorf("no warning expected:\n%s", out)
+	}
+	assertOrder(t, string(calls), "tag "+oldImage+" ghcr.io/acme/app:new\n", "compose up -d --pull never app\n", "tag "+newImage+" ghcr.io/acme/app:new\n")
+}
+
+// The canary case: whoami's rollback must leave traefik/whoami:v1.10.3
+// naming the v1.10.3 image, not the one it rolled back to, even when the
+// rollback's `up` fails.
+func TestComposeRollbackPutsTheTagBack(t *testing.T) {
+	for _, upFails := range []bool{false, true} {
+		bin, dir := t.TempDir(), t.TempDir()
+		up := "exit 0"
+		if upFails {
+			up = "exit 1"
+		}
+		fake := `#!/bin/sh
+echo "$*" >>"` + bin + `/calls"
+case "$*" in
+  "compose ps -a -q app") echo appcid ;;
+  "inspect -f {{.Config.Image}} appcid") echo traefik/whoami:v1.10.3 ;;
+  "image inspect -f {{.Id}} traefik/whoami:v1.10.3") echo ` + newImage + ` ;;
+  "compose up"*) ` + up + ` ;;
+esac
+exit 0
+`
+		if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p, err := BuildRollback(composeRollbackService(), oldImage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command(p.Argv[0], p.Argv[1:]...)
+		c.Dir = dir
+		c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := c.CombinedOutput()
+		if (err != nil) != upFails {
+			t.Errorf("up fails=%v: err = %v\n%s", upFails, err, out)
+		}
+		if upFails && !strings.Contains(string(out), "rollback failed: could not start app") {
+			t.Errorf("want the failure reported:\n%s", out)
+		}
+		calls, _ := os.ReadFile(filepath.Join(bin, "calls"))
+		lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
+		if last := lines[len(lines)-1]; last != "tag "+newImage+" traefik/whoami:v1.10.3" {
+			t.Errorf("up fails=%v: the last call must put the tag back, got %q; calls:\n%s", upFails, last, calls)
+		}
 	}
 }
 
-const oldImage2 = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+// assertOrder checks that each of want appears in calls, in order.
+func assertOrder(t *testing.T, calls string, want ...string) {
+	t.Helper()
+	at := 0
+	for _, w := range want {
+		i := strings.Index(calls[at:], w)
+		if i < 0 {
+			t.Errorf("calls lack %q after offset %d:\n%s", w, at, calls)
+			return
+		}
+		at += i + len(w)
+	}
+}
+
+const (
+	oldImage2 = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	newImage  = "sha256:200689790a0a0000000000000000000000000000000000000000000000000000"
+	newImage2 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+)
 
 func stackService() *registry.Service {
 	return &registry.Service{
@@ -200,6 +264,8 @@ case "$*" in
   "compose ps -a -q gone") ;;
   "inspect -f {{.Config.Image}} appcid") echo acme/app:main ;;
   "inspect -f {{.Config.Image}} precid") echo acme/app-preflight:main ;;
+  "image inspect -f {{.Id}} acme/app:main") echo ` + newImage + ` ;;
+  "image inspect -f {{.Id}} acme/app-preflight:main") echo ` + newImage2 + ` ;;
 esac
 exit 0
 `
@@ -230,6 +296,7 @@ exit 0
 	if i, j := strings.Index(string(calls), "tag "+oldImage2), strings.Index(string(calls), "compose up"); i > j {
 		t.Errorf("every tag must come before the up:\n%s", calls)
 	}
+	assertOrder(t, string(calls), "compose up -d --pull never\n", "tag "+newImage+" acme/app:main\n", "tag "+newImage2+" acme/app-preflight:main\n")
 	if !strings.Contains(string(out), "gone has no container now; skipped") {
 		t.Errorf("a service with no container is skipped, not fatal:\n%s", out)
 	}

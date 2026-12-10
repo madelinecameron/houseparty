@@ -371,20 +371,16 @@ otherwise. If the service never passes, houseparty redeploys what ran before:
 - **files**: the previous commit's archive from the local checkout, with the
   same `secrets`, `prune` and `after`. The checkout must still have that
   commit.
-- **compose**: `docker tag <previous image id> <the service's image>` and then
-  `docker compose up -d --pull never <service>`. When the image tag changes on
-  every release, the new tag points at the old image on that box until the
-  next pull.
-  When several Compose services share an image ref, only the named service is
-  recreated. The others keep running their containers, but the shared tag now
-  names the old image, so a later `up` without a pull starts them on it.
-  houseparty deploys always pull first, so this only affects an `up` run by
-  hand. The rollback prints a warning when the ref is shared.
+- **compose**: `docker tag <previous image id> <the service's image>`, then
+  `docker compose up -d --pull never <service>`, then the tag is pointed back
+  at the image it named before. The container runs the previous image by id,
+  and the tag still names the version that was deployed, so an `up` run by
+  hand afterwards starts that version again.
 - **compose, whole stack**: each service's previous image id is tagged as its
   current image ref (read from its container), then `docker compose up -d
-  --pull never` brings the stack up. One-shot services go back too, so a gate
-  or migration runs again on its old image, and `up` waits for it the same way
-  the deploy did.
+  --pull never` brings the stack up and each tag is pointed back at the image
+  it named before. One-shot services go back too, so a gate or migration runs
+  again on its old image, and `up` waits for it the same way the deploy did.
 
 The deploy is recorded as failed either way. When the rollback worked, the
 history record has `rolled_back: true` and `rolled_back_to`, `houseparty
