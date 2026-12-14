@@ -16,32 +16,18 @@ import (
 // guest, the Proxmox host itself. Its name is its hostname and its tailnet
 // name, and is unique across the whole registry.
 type Machine struct {
-	Name       string `yaml:"name" json:"name"`
-	Class      string `yaml:"class" json:"class"`
-	Provider   string `yaml:"provider" json:"provider"`
-	ProviderID string `yaml:"provider_id,omitempty" json:"provider_id"`
+	Name         string `yaml:"name" json:"name"`
+	Class        string `yaml:"class" json:"class"`
+	Provider     string `yaml:"provider" json:"provider"`
+	ProviderID   string `yaml:"provider_id,omitempty" json:"provider_id"`
+	Status       Status `yaml:"status,omitempty" json:"status"`
+	StatusReason string `yaml:"status_reason,omitempty" json:"status_reason"`
+	Until        string `yaml:"until,omitempty" json:"until,omitempty"`
 }
 
 var validClass = []string{"production", "internal", "infra", "ci", "dev", "home"}
 
 var validMachineProvider = []string{"proxmox", "vultr", "hetzner", "physical"}
-
-// Status says whether a service is expected to be running.
-type Status string
-
-const (
-	StatusActive    Status = "active"
-	StatusSuspended Status = "suspended"
-	StatusRetired   Status = "retired"
-)
-
-// StatusOrDefault is the service's status, active when none is declared.
-func (s *Service) StatusOrDefault() Status {
-	if s.Status == "" {
-		return StatusActive
-	}
-	return s.Status
-}
 
 // Helper reports whether the service is a per-host fleet helper: a files
 // deploy whose every path is a fleet-* directory.
@@ -133,21 +119,25 @@ func (s *Service) MarshalJSON() ([]byte, error) {
 	}{(*plain)(s), s.Helper(), s.StatusOrDefault(), deps, s.LogSelectors()})
 }
 
-// MarshalJSON writes empty machine and service lists as [] rather than null.
+// MarshalJSON writes empty inventory lists as [] rather than null.
 func (e *Env) MarshalJSON() ([]byte, error) {
 	type plain Env
-	machines, services := e.Machines, e.Services
+	machines, services, jobs := e.Machines, e.Services, e.Jobs
 	if machines == nil {
 		machines = []*Machine{}
 	}
 	if services == nil {
 		services = []*Service{}
 	}
+	if jobs == nil {
+		jobs = []*Job{}
+	}
 	return json.Marshal(struct {
 		*plain
 		Machines []*Machine `json:"machines"`
 		Services []*Service `json:"services"`
-	}{(*plain)(e), machines, services})
+		Jobs     []*Job     `json:"jobs"`
+	}{(*plain)(e), machines, services, jobs})
 }
 
 var serviceRefRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$`)
@@ -160,6 +150,10 @@ func validateMachines(add func(string, ...any), e *Env) {
 	seen := map[string]bool{}
 	for i, m := range e.Machines {
 		where := fmt.Sprintf("machines[%d]", i)
+		if m == nil {
+			add("%s: machine required", where)
+			continue
+		}
 		if m.Name == "" {
 			add("%s: name required", where)
 		} else {
@@ -181,6 +175,7 @@ func validateMachines(add func(string, ...any), e *Env) {
 		if m.ProviderID == "" && m.Provider != "physical" && m.Provider != "" {
 			add("%s: provider_id required for provider %s", where, m.Provider)
 		}
+		validateStatus(add, where, m.Status, m.StatusReason, m.Until)
 	}
 }
 
@@ -196,18 +191,7 @@ func validateServiceMeta(add func(string, ...any), e *Env, s *Service, where str
 			add("%s: machine %q sets provider and provider_id; remove them from the service", where, s.Machine)
 		}
 	}
-	switch s.Status {
-	case "", StatusActive:
-		if s.StatusReason != "" {
-			add("%s: status_reason applies only to status suspended or retired", where)
-		}
-	case StatusSuspended, StatusRetired:
-		if strings.TrimSpace(s.StatusReason) == "" {
-			add("%s: status %s needs a status_reason", where, s.Status)
-		}
-	default:
-		add("%s: status %q must be active, suspended or retired", where, s.Status)
-	}
+	validateStatus(add, where, s.Status, s.StatusReason, s.Until)
 	self := e.Project + "/" + e.Env + "/" + s.Name
 	seen := map[string]bool{}
 	for _, dep := range s.DependsOn {
