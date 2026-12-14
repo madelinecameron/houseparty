@@ -43,6 +43,7 @@ func (m *Machine) MarshalJSON() ([]byte, error) {
 // its scheduler owns execution and the meaning of a missed run.
 type Job struct {
 	Name         string `yaml:"name" json:"name"`
+	Selector     string `yaml:"selector,omitempty" json:"selector,omitempty"`
 	Status       Status `yaml:"status,omitempty" json:"status"`
 	StatusReason string `yaml:"status_reason,omitempty" json:"status_reason"`
 	Until        string `yaml:"until,omitempty" json:"until,omitempty"`
@@ -83,6 +84,22 @@ func validateStatus(add func(string, ...any), where string, status Status, reaso
 }
 
 var jobNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+var timerUnitRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._:-]*(/[A-Za-z0-9][A-Za-z0-9@._:-]*)*$`)
+
+func validJobSelector(selector string) bool {
+	parts := strings.SplitN(selector, "/", 3)
+	if len(parts) != 3 || !nameRe.MatchString(parts[1]) {
+		return false
+	}
+	switch parts[0] {
+	case "sched":
+		return jobNameRE.MatchString(parts[2])
+	case "timer":
+		return timerUnitRE.MatchString(parts[2])
+	default:
+		return false
+	}
+}
 
 func validateJobs(add func(string, ...any), e *Env) {
 	seen := map[string]bool{}
@@ -99,6 +116,9 @@ func validateJobs(add func(string, ...any), e *Env) {
 			add("%s: duplicate job name", where)
 		}
 		seen[job.Name] = true
+		if job.Selector != "" && !validJobSelector(job.Selector) {
+			add("%s: selector must be sched/<project>/<job> or timer/<machine>/<unit>", where)
+		}
 		validateStatus(add, where, job.Status, job.StatusReason, job.Until)
 	}
 }

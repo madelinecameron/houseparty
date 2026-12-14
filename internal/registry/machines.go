@@ -272,9 +272,20 @@ func (r *Registry) link() []string {
 	}
 
 	services := map[string]bool{}
+	jobSelectors := map[string]string{}
 	for _, e := range r.Envs {
 		for _, s := range e.Services {
 			services[e.Project+"/"+e.Env+"/"+s.Name] = true
+		}
+		for _, job := range e.Jobs {
+			if job.Selector == "" {
+				continue
+			}
+			ref := e.Project + "/" + e.Env + "/" + job.Name
+			if existing := jobSelectors[job.Selector]; existing != "" {
+				problems = append(problems, fmt.Sprintf("  job selector %q is used by both %s and %s", job.Selector, existing, ref))
+			}
+			jobSelectors[job.Selector] = ref
 		}
 	}
 	for _, e := range r.Envs {

@@ -7,8 +7,8 @@ import (
 )
 
 func TestManifestPublishesHoldsWithoutExpiringThem(t *testing.T) {
-	reg, err := loadMachines(t, map[string]string{"example-scheduler/prod.yaml": `
-project: example-scheduler
+	reg, err := loadMachines(t, map[string]string{"acme/prod.yaml": `
+project: acme
 env: prod
 machines:
   - name: fixture-worker
@@ -26,6 +26,7 @@ services:
     until: "2030-01-07T09:30:00-05:00"
 jobs:
   - name: collect_reports
+    selector: sched/acme/collect_reports
     status: suspended
     status_reason: Waiting for test provider
     until: 2030-01-07T10:00:00Z
@@ -47,6 +48,7 @@ jobs:
 		t.Fatal(err)
 	}
 	if len(got.Jobs) != 2 || got.Jobs[0].Name != "collect_reports" || got.Jobs[0].Status != StatusSuspended ||
+		got.Jobs[0].Selector != "sched/acme/collect_reports" ||
 		got.Jobs[0].Until != "2030-01-07T10:00:00Z" || got.Jobs[1].Status != StatusActive ||
 		got.Machines[0].Status != StatusSuspended || got.Machines[0].Until != "2030-01-07T08:00:00Z" ||
 		got.Services[0].Status != StatusSuspended || got.Services[0].Until != "2030-01-07T09:30:00-05:00" {
@@ -65,10 +67,11 @@ func TestHeldJobValidation(t *testing.T) {
 		{"date only", []*Job{{Name: "collect_reports", Status: StatusSuspended, StatusReason: "Fixture", Until: "2030-01-07"}}, "must be an RFC3339"},
 		{"duplicate", []*Job{{Name: "collect_reports"}, {Name: "collect_reports"}}, "duplicate job name"},
 		{"missing job", []*Job{nil}, "job required"},
+		{"partial selector", []*Job{{Name: "collect_reports", Selector: "collect_reports"}}, "selector must be"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			env := Env{Project: "example-scheduler", Env: "prod", Jobs: test.jobs}
+			env := Env{Project: "acme", Env: "prod", Jobs: test.jobs}
 			if err := env.Validate(); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("err = %v, want %q", err, test.want)
 			}
@@ -76,9 +79,19 @@ func TestHeldJobValidation(t *testing.T) {
 	}
 }
 
+func TestJobsCannotShareSelectorAcrossEnvironments(t *testing.T) {
+	_, err := loadMachines(t, map[string]string{
+		"fixture/prod.yaml": "project: fixture\nenv: prod\njobs:\n  - {name: first, selector: timer/fixture-worker/example/check}\n",
+		"fixture/dev.yaml":  "project: fixture\nenv: dev\njobs:\n  - {name: second, selector: timer/fixture-worker/example/check}\n",
+	})
+	if err == nil || !strings.Contains(err.Error(), "job selector") {
+		t.Fatalf("duplicate selector = %v", err)
+	}
+}
+
 func TestJobsOnlyManifest(t *testing.T) {
-	reg, err := loadMachines(t, map[string]string{"example-scheduler/prod.yaml": `
-project: example-scheduler
+	reg, err := loadMachines(t, map[string]string{"acme/prod.yaml": `
+project: acme
 env: prod
 jobs:
   - name: collect_reports

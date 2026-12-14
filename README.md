@@ -463,8 +463,9 @@ services:
   Operator when to reconcile the hold. The registry continues to publish
   `suspended` until an updated manifest is approved and read.
 - A manifest lists scheduled jobs under `jobs:`. For example, a `reports/prod`
-  entry can name `refresh_cache` and publish its hold without describing
-  scheduler commands.
+  entry can name `refresh_cache` with selector `sched/reports/refresh_cache`.
+  A systemd timer uses `timer/<machine>/<unit>`. The selector is the exact
+  Operations job ID and must be unique across the registry.
 - `ls --json` adds `machines` per env and, per service, `machine`, `helper`
   (a files deploy whose every path starts with `fleet-`), `status` (default
   `active`), `status_reason`, `depends_on` and `logs`. `logs.compose_project`
