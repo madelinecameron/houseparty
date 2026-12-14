@@ -33,9 +33,12 @@ type Record struct {
 	// Repo and Branch are the service's declared source. Revision is the
 	// commit read back from the service after a successful deploy; it is empty
 	// when the service declares no way to read one or the read failed.
-	Repo     string `json:"repo,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Revision string `json:"revision,omitempty"`
+	Repo     string   `json:"repo,omitempty"`
+	Branch   string   `json:"branch,omitempty"`
+	Revision string   `json:"revision,omitempty"`
+	WorkRef  string   `json:"work_ref,omitempty"`
+	WorkRefs []string `json:"work_refs,omitempty"`
+	PRURL    string   `json:"pr_url,omitempty"`
 
 	// RolledBackTo is what a deploy with rollback tried to put back after its
 	// health check failed: a commit or an image id. RolledBack is true when
@@ -81,10 +84,12 @@ const (
 // Watch is a deploy's watch: its state, when its window ends, and, once
 // joined with its watch record, the result.
 type Watch struct {
-	State  string    `json:"state"`
-	Until  time.Time `json:"until"`
-	Result string    `json:"result,omitempty"`
-	Reason string    `json:"reason,omitempty"`
+	State        string     `json:"state"`
+	Until        time.Time  `json:"until"`
+	Result       string     `json:"result,omitempty"`
+	Reason       string     `json:"reason,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	RolledBackTo string     `json:"rolled_back_to,omitempty"`
 }
 
 // IsWatch reports whether r holds a watch result rather than a deploy.
@@ -193,10 +198,10 @@ func (f Filter) Match(r Record) bool {
 // the Watch of the deploy it belongs to. A deploy still watching after its
 // window, at, is marked WatchUnfinished: it is never shown as passed.
 func Join(records []Record, at time.Time) []Record {
-	results := map[string]Record{}
+	results := map[string][]Record{}
 	for _, r := range records {
 		if r.IsWatch() && r.DeployID != "" {
-			results[r.DeployID] = r
+			results[r.DeployID] = append(results[r.DeployID], r)
 		}
 	}
 	out := make([]Record, 0, len(records))
@@ -205,17 +210,44 @@ func Join(records []Record, at time.Time) []Record {
 			continue
 		}
 		if r.Watch != nil {
-			w := *r.Watch
-			if res, ok := results[r.ID]; ok {
-				w.State, w.Result, w.Reason = WatchDone, res.Result, res.Reason
-			} else if w.State == WatchWatching && at.After(w.Until) {
-				w.State = WatchUnfinished
+			for _, finished := range results[r.ID] {
+				r = JoinWatch(r, finished)
 			}
-			r.Watch = &w
+			if r.Watch.State == WatchWatching && !at.Before(r.Watch.Until) {
+				w := *r.Watch
+				w.State = WatchUnfinished
+				r.Watch = &w
+			}
 		}
 		out = append(out, r)
 	}
 	return out
+}
+
+// JoinWatch applies a completed watch to its original deploy attempt.
+func JoinWatch(dep, finished Record) Record {
+	if dep.Watch == nil || !finished.IsWatch() || finished.DeployID != dep.ID ||
+		finished.Project != dep.Project || finished.Env != dep.Env || finished.Service != dep.Service ||
+		finished.Time.Before(dep.Time) {
+		return dep
+	}
+	switch finished.Result {
+	case ResultPassed, ResultFailed, ResultRolledBack, ResultRollbackFailed, ResultInconclusive:
+	default:
+		return dep
+	}
+	watch := *dep.Watch
+	if watch.FinishedAt != nil && !finished.Time.After(*watch.FinishedAt) {
+		return dep
+	}
+	at := finished.Time
+	watch.State = WatchDone
+	watch.Result = finished.Result
+	watch.Reason = finished.Reason
+	watch.FinishedAt = &at
+	watch.RolledBackTo = finished.RolledBackTo
+	dep.Watch = &watch
+	return dep
 }
 
 // Failed reports whether a deploy, joined with its watch, did not end well:

@@ -123,3 +123,33 @@ func TestWatchRecordIDDiffersFromItsDeploy(t *testing.T) {
 		t.Errorf("a watch record must not share its deploy's id")
 	}
 }
+
+func TestJoinPreservesNewerResultAndOriginalAttempt(t *testing.T) {
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	deploy := Record{
+		ID: "first", Project: "example-ops", Env: "prod", Service: "fixture",
+		Time: start, OK: true, Watch: &Watch{State: WatchWatching, Until: start.Add(15 * time.Minute)},
+	}
+	second := deploy
+	second.ID = "second"
+	second.Time = start.Add(time.Minute)
+
+	failed := deploy
+	failed.Kind, failed.DeployID, failed.ID = KindWatch, deploy.ID, "watch-old"
+	failed.Result, failed.Time = ResultFailed, start.Add(time.Minute)
+	complete := failed
+	complete.ID, complete.Result, complete.Time = "watch-new", ResultRollbackFailed, start.Add(2*time.Minute)
+	complete.RolledBackTo = "last-good"
+	wrong := complete
+	wrong.Service, wrong.Result, wrong.Time = "other-service", ResultPassed, start.Add(5*time.Minute)
+
+	got := Join([]Record{deploy, second, complete, failed, wrong}, start.Add(20*time.Minute))
+	if len(got) != 2 || got[0].ID != "first" || got[0].Watch.Result != ResultRollbackFailed ||
+		got[0].Watch.RolledBackTo != "last-good" || got[0].Watch.FinishedAt == nil ||
+		!got[0].Watch.FinishedAt.Equal(complete.Time) {
+		t.Fatalf("first attempt = %+v", got)
+	}
+	if got[1].ID != "second" || got[1].Watch.State != WatchUnfinished || got[1].Watch.Result != "" {
+		t.Fatalf("second attempt = %+v", got[1])
+	}
+}

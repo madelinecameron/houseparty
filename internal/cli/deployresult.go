@@ -48,7 +48,7 @@ func (c *Context) sendDeployResult(address string, m DeployResult) error {
 }
 
 // newDeployResult fills the message for one service from its deploy record.
-func newDeployResult(r history.Record, result, reason, rolledBackTo string, excerpt []string, lt *leadtime.Report, workRef string) DeployResult {
+func newDeployResult(r history.Record, result, reason, rolledBackTo string, excerpt []string) DeployResult {
 	m := DeployResult{
 		Result:        result,
 		Reason:        reason,
@@ -58,8 +58,8 @@ func newDeployResult(r history.Record, result, reason, rolledBackTo string, exce
 		RolledBackTo:  rolledBackTo,
 		HealthExcerpt: healthExcerpt(excerpt),
 		HistoryID:     r.ID,
-		PRURL:         prURL(r, lt),
-		WorkRef:       workRef,
+		PRURL:         r.PRURL,
+		WorkRef:       r.WorkRef,
 	}
 	if r.Repo != "" {
 		m.RepoID = repoid.RepoID(r.Repo, "")

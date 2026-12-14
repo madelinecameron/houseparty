@@ -181,14 +181,28 @@ const fleetWindow = 90 * 24 * time.Hour
 // mergeDeploys joins the fleet's deploys with this machine's log, dropping
 // duplicates by id, oldest first like the log.
 func mergeDeploys(fleet, local []history.Record) []history.Record {
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	var out []history.Record
 	for _, list := range [][]history.Record{fleet, local} {
 		for _, r := range list {
-			if r.ID != "" && seen[r.ID] {
+			if i, ok := seen[r.ID]; ok && r.ID != "" {
+				prior := out[i]
+				if prior.WorkRef == "" {
+					prior.WorkRef = r.WorkRef
+				}
+				if len(prior.WorkRefs) == 0 {
+					prior.WorkRefs = r.WorkRefs
+				}
+				if prior.PRURL == "" {
+					prior.PRURL = r.PRURL
+				}
+				if prior.Watch == nil {
+					prior.Watch = r.Watch
+				}
+				out[i] = prior
 				continue
 			}
-			seen[r.ID] = true
+			seen[r.ID] = len(out)
 			out = append(out, r)
 		}
 	}

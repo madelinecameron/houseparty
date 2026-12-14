@@ -51,7 +51,8 @@ probe that fails while the box is unreachable over ssh does not count. With
 
 --notify <address> (repeatable) sends one DEPLOY_RESULT Mailbox message per
 service to each address when the watch ends, whatever the result; a failed
-send is only a warning. --work-ref <ref> is copied into that message.
+send is only a warning. --work-ref <ref> (repeatable) links the work to the
+deploy, and --pr-url <url> names the deployed pull request.
 
 Exit codes with --watch:
   0  watch passed
@@ -145,19 +146,21 @@ func runDeploy(ctx *Context, args []string) error {
 			}
 			continue
 		}
-		opts := recordOpts{ID: lock.deployID, HoldShipped: wo.enabled}
+		opts := recordOpts{
+			ID: lock.deployID, HoldShipped: wo.enabled, WorkRefs: wo.workRefs, PRURL: wo.prURL,
+		}
 		if wo.enabled && err == nil {
 			opts.Watch = &history.Watch{State: history.WatchWatching, Until: now(ctx).Add(wo.window + watchGrace).UTC()}
 		}
-		rec, lt := recordDeploy(ctx, m.Env, svc, plans[i], start, err, rolledBackTo, rolledBack, opts)
+		rec, _ := recordDeploy(ctx, m.Env, svc, plans[i], start, err, rolledBackTo, rolledBack, opts)
 		if err != nil {
 			if wo.enabled {
-				ctx.relayDeployFailure(wo, rec, lt, err, rolledBackTo, rolledBack, runs)
+				ctx.relayDeployFailure(wo, rec, err, rolledBackTo, rolledBack, runs)
 			}
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
 		}
 		if wo.enabled {
-			runs = append(runs, &watched{svc: svc, rec: rec, lt: lt, lock: lock, previous: previous})
+			runs = append(runs, &watched{svc: svc, rec: rec, lock: lock, previous: previous})
 			continue
 		}
 		if err := ctx.retire(svc); err != nil {
@@ -183,7 +186,7 @@ func deployID(env *registry.Env, svc *registry.Service, start time.Time) string 
 // relayDeployFailure tells the --notify addresses that a deploy run with
 // --watch failed before its watch began. Services of the env deployed before
 // it are recorded and reported as not watched.
-func (ctx *Context) relayDeployFailure(o watchOpts, rec history.Record, lt *leadtime.Report, deployErr error, rolledBackTo string, rolledBack bool, earlier []*watched) {
+func (ctx *Context) relayDeployFailure(o watchOpts, rec history.Record, deployErr error, rolledBackTo string, rolledBack bool, earlier []*watched) {
 	result := history.ResultFailed
 	switch {
 	case rolledBack:
@@ -191,11 +194,11 @@ func (ctx *Context) relayDeployFailure(o watchOpts, rec history.Record, lt *lead
 	case rolledBackTo != "":
 		result = history.ResultRollbackFailed
 	}
-	ctx.notify(o.notify, newDeployResult(rec, result, "deploy failed: "+deployErr.Error(), rolledBackTo, nil, lt, o.workRef))
+	ctx.notify(o.notify, newDeployResult(rec, result, "deploy failed: "+deployErr.Error(), rolledBackTo, nil))
 	for _, w := range earlier {
 		reason := "not watched: the deploy of " + rec.Service + " failed"
 		ctx.recordWatch(w.rec, history.ResultInconclusive, reason, "", 0)
-		ctx.notify(o.notify, newDeployResult(w.rec, history.ResultInconclusive, reason, "", nil, w.lt, o.workRef))
+		ctx.notify(o.notify, newDeployResult(w.rec, history.ResultInconclusive, reason, "", nil))
 	}
 }
 
@@ -222,6 +225,8 @@ type recordOpts struct {
 	ID          string         // the deploy id; "" derives it
 	Watch       *history.Watch // set when the deploy is watched
 	HoldShipped bool           // SHIPPED waits for the watch to pass
+	WorkRefs    []string
+	PRURL       string
 }
 
 // recordDeploy appends the outcome to the local deploy log, hands it to the
@@ -231,6 +236,8 @@ type recordOpts struct {
 func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *deploy.Plan, start time.Time, deployErr error, rolledBackTo string, rolledBack bool, opts recordOpts) (history.Record, *leadtime.Report) {
 	r := history.Record{
 		Watch:        opts.Watch,
+		WorkRefs:     opts.WorkRefs,
+		PRURL:        opts.PRURL,
 		RolledBackTo: rolledBackTo,
 		RolledBack:   rolledBack,
 		Time:         start.UTC(),
@@ -266,17 +273,24 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *
 	if r.ID == "" {
 		r.ID = history.NewID(r)
 	}
-	if err := history.Append(history.Path(config.ConfigDir()), r); err != nil {
-		fmt.Fprintln(ctx.Err, ui.Warn("could not record deploy in history: "+err.Error()))
-	}
-	if ctx.PublishDeploy != nil {
-		if err := ctx.PublishDeploy(r); err != nil {
-			fmt.Fprintln(ctx.Err, ui.Warn("could not hand the deploy to poppy: "+err.Error()))
-		}
-	}
 	var lt *leadtime.Report
 	if ctx.PushMetrics != nil {
 		lt = ctx.measureLeadTime(r)
+	}
+	if r.PRURL == "" {
+		r.PRURL = prURL(r, lt)
+	}
+	if len(r.WorkRefs) > 0 {
+		r.WorkRef = r.WorkRefs[0]
+	} else if r.PRURL != "" {
+		r.WorkRef = r.PRURL
+		r.WorkRefs = []string{r.PRURL}
+	}
+	if err := history.Append(history.Path(config.ConfigDir()), r); err != nil {
+		fmt.Fprintln(ctx.Err, ui.Warn("could not record deploy in history: "+err.Error()))
+	}
+	ctx.publishDeploy(r)
+	if ctx.PushMetrics != nil {
 		if err := ctx.PushMetrics(r, lt); err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn("could not push deploy metrics: "+err.Error()))
 		}
@@ -285,6 +299,14 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *
 		announceShipped(ctx, svc, r)
 	}
 	return r, lt
+}
+
+func (ctx *Context) publishDeploy(r history.Record) {
+	if ctx.PublishDeploy != nil {
+		if err := ctx.PublishDeploy(r); err != nil {
+			fmt.Fprintln(ctx.Err, ui.Warn("could not hand the deploy to poppy: "+err.Error()))
+		}
+	}
 }
 
 // measureLeadTime runs LeadTime for a successful deploy whose revision and
