@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/deploy"
 	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
 
 // asShellSees runs the final ssh argv's remote word through a real shell and
@@ -45,7 +48,7 @@ func TestRemoteShellKeepsTheCd(t *testing.T) {
 	if len(seen) != 3 || seen[0] != "sh" || seen[1] != "-c" {
 		t.Fatalf("the box would see %#v, want [sh -c <script>]", seen)
 	}
-	if !strings.HasPrefix(seen[2], "cd /srv/app && ") {
+	if !strings.HasPrefix(seen[2], "cd /srv/app || ") {
 		t.Errorf("the cd did not survive; script = %q", seen[2])
 	}
 }
@@ -116,5 +119,47 @@ func TestRunCommandArgumentsArriveIntact(t *testing.T) {
 	}
 	if seen := asShellSees(t, cp.Argv); !reflect.DeepEqual(seen, cmd) {
 		t.Errorf("the box would see %#v, want %#v", seen, cmd)
+	}
+}
+
+// With deploy.path missing on the box, `cd path && tmp=; ...` skipped
+// only the first step and wrote app.env and the deploy files into the login
+// directory, then ran compose there. The script has to stop at the cd.
+func TestRemoteShellStopsWhenThePathIsMissing(t *testing.T) {
+	home := t.TempDir()
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "docker-ran")
+	fake := "#!/bin/sh\ntouch " + shellquote.Quote(marker) + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(home, "srv", "app")
+	svc := &registry.Service{
+		Name: "web", Connect: registry.ConnectSSH, Host: "box",
+		Env: map[string]string{"A": "1"},
+		Deploy: &registry.Deploy{Method: "compose", Path: missing, Service: "app",
+			Files: []registry.DeployFile{{Src: "docker-compose.yml", Dest: "docker-compose.yml"}}},
+	}
+	plan, err := deploy.Build(svc)
+	if err != nil {
+		t.Fatalf("deploy.Build: %v", err)
+	}
+	script := remoteShell(plan)
+	c := exec.Command(script[0], script[1:]...)
+	c.Dir = home
+	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c.Stdin = strings.NewReader("4\nA=1\n8\nservices")
+	out, err := c.CombinedOutput()
+	if err == nil {
+		t.Fatalf("a missing deploy path must fail the deploy, got: %s", out)
+	}
+	if want := "deploy aborted: " + missing + " does not exist on the box"; !strings.Contains(string(out), want) {
+		t.Errorf("output = %q, want it to contain %q", out, want)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Errorf("the login directory got files: %v", entries)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("docker ran after the cd failed")
 	}
 }

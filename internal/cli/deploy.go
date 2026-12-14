@@ -18,6 +18,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/shellquote"
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
@@ -473,12 +474,15 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 }
 
 // remoteShell builds the command to run on the box for a compose deploy,
-// including the cd into the app directory.
+// including the cd into the app directory. A failed cd exits: the script is a
+// sequence of `;`-separated steps, so `cd && script` would run every step
+// after the first in the login directory.
 func remoteShell(plan *deploy.Plan) []string {
 	// plan.Argv is ["sh","-c","docker compose ..."]; prepend the cd.
 	inner := plan.Argv[len(plan.Argv)-1]
 	if plan.Dir != "" {
-		inner = fmt.Sprintf("cd %s && %s", plan.Dir, inner)
+		inner = fmt.Sprintf("cd %s || { echo %s >&2; exit 1; }; %s", plan.Dir,
+			shellquote.Quote("deploy aborted: "+plan.Dir+" does not exist on the box (create it, then deploy again)"), inner)
 	}
 	return []string{"sh", "-c", inner}
 }
