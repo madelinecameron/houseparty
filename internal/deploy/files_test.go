@@ -44,6 +44,35 @@ func TestFilesPlan(t *testing.T) {
 	}
 }
 
+func TestFilesPlanExpandsHomeInCheckout(t *testing.T) {
+	t.Setenv("HOME", "/home/dev")
+	for checkout, want := range map[string]string{
+		"~/code/scripts":  "/home/dev/code/scripts",
+		"/src/~/scripts":  "/src/~/scripts",
+		"~other/scripts":  "~other/scripts",
+		"/Users/dev/code": "/Users/dev/code",
+	} {
+		svc := filesService("/x", "", "")
+		svc.Deploy.Checkout = checkout
+		p, err := Build(svc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Archive.Checkout != want {
+			t.Errorf("checkout %q = %q, want %q", checkout, p.Archive.Checkout, want)
+		}
+	}
+}
+
+func TestFilesPlanNeedsHomeToExpandCheckout(t *testing.T) {
+	t.Setenv("HOME", "")
+	svc := filesService("/x", "", "")
+	svc.Deploy.Checkout = "~/code/scripts"
+	if _, err := Build(svc); err == nil {
+		t.Fatal("expected an error without a home directory")
+	}
+}
+
 func TestFilesPlanNeedsCheckoutAndPath(t *testing.T) {
 	svc := filesService("/x", "", "")
 	svc.Deploy.Checkout = ""

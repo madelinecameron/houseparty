@@ -269,7 +269,7 @@ box, for services that are a set of scripts rather than a container:
       revision_from: file
     deploy:
       method: files
-      checkout: ~/code/reports/scripts   # local clone
+      checkout: ~/code/reports/scripts                                 # local clone; ~ is your home
       path: /home/reports/.reports/scripts                              # on the box
       paths: [":(glob)*.py", collectors, lib, cron, deploy]      # git pathspecs; empty ships the tree
       run_as: reports                                                  # sudo -n -u; empty = the ssh user

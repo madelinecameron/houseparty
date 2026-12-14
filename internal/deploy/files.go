@@ -2,6 +2,8 @@ package deploy
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -68,6 +70,14 @@ func buildFiles(svc *registry.Service) (*Plan, error) {
 	if d.Checkout == "" || d.Path == "" {
 		return nil, fmt.Errorf("service %q: deploy method 'files' needs checkout and path", svc.Name)
 	}
+	checkout := d.Checkout
+	if rest, ok := strings.CutPrefix(checkout, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("service %q: deploy.checkout %q: %w", svc.Name, checkout, err)
+		}
+		checkout = filepath.Join(home, rest)
+	}
 	branch := "main"
 	if svc.Source != nil && svc.Source.Branch != "" {
 		branch = svc.Source.Branch
@@ -93,7 +103,7 @@ func buildFiles(svc *registry.Service) (*Plan, error) {
 		AppEnv:      svc.Secrets,
 		AppEnvPlain: svc.Env,
 		Archive: &Archive{
-			Checkout: d.Checkout,
+			Checkout: checkout,
 			Branch:   branch,
 			Paths:    d.Paths,
 			Dest:     d.Path,
