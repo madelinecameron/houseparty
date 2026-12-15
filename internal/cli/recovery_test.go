@@ -241,7 +241,8 @@ func TestGuardedFilesDeployPreservesPredecessorWhenRollbackCommandFails(t *testi
 	}
 	failed := f.joined(t)
 	if failed.Watch == nil || failed.Watch.Result != history.ResultRollbackFailed || failed.Watch.FinishedAt == nil ||
-		failed.Watch.RolledBackTo != "" || failed.ID == previous.ID || failed.Revision != f.commits[2] {
+		failed.Watch.RolledBackTo != "" || failed.ID == previous.ID || failed.Revision != f.commits[2] ||
+		!strings.Contains(failed.Watch.Reason, "target="+previous.Revision+" observed="+f.read(t, "REVISION")) {
 		t.Fatalf("failed watch = %+v, watch = %+v", failed, failed.Watch)
 	}
 	want := strings.Join([]string{

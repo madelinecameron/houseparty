@@ -331,17 +331,24 @@ func (ctx *Context) watchFailed(w *watched) {
 	}
 	short := deploy.DescribePrevious(w.previous)
 	fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s failed its watch; rolling back to %s", svc.Name, short)))
+	failedRollback := func(detail string) {
+		observed := ctx.readPrevious(svc)
+		if observed == "" {
+			observed = "unknown"
+		}
+		w.end(history.ResultRollbackFailed, fmt.Sprintf("rollback target=%s observed=%s; %s; %s", w.previous, observed, reason, detail))
+	}
 	if err := ctx.rollBack(svc, w.previous, w.lock.forRollback()); err != nil {
 		if isSuperseded(err) {
 			w.end(history.ResultInconclusive, "superseded: another deploy took the box before the rollback")
 			return
 		}
-		w.end(history.ResultRollbackFailed, fmt.Sprintf("%s; rollback to %s failed: %v", reason, short, err))
+		failedRollback(fmt.Sprintf("rollback to %s failed: %v", short, err))
 		return
 	}
 	w.rolledBackTo = w.previous
 	if err := ctx.waitHealthy(svc); err != nil {
-		w.end(history.ResultRollbackFailed, fmt.Sprintf("%s; rolled back to %s, which is unhealthy too: %v", reason, short, err))
+		failedRollback(fmt.Sprintf("rolled back to %s, which is unhealthy too: %v", short, err))
 		return
 	}
 	fmt.Fprintln(ctx.Err, ui.OK(fmt.Sprintf("rolled back %s to %s; it is healthy", svc.Name, short)))
