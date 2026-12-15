@@ -474,6 +474,20 @@ binding. Send at most one `apply` or `status` for the action receipt, and send
 verify the effect while the lock is held. If the result is uncertain, look up
 the action receipt before attempting another restart.
 
+### Guarded rollback evidence
+
+For the same reviewed files targets, a watched deploy with rollback enabled
+can capture its predecessor under the canonical deploy lock. The installed
+revision must match the preceding passed watch for the exact service and
+unit. Houseparty binds the full revision and predecessor attempt to the
+new deployment before replacing the marker.
+
+If the new watch ends in a rollback failure, Houseparty finalizes the
+evidence under that lock and binds it to the original deploy and watch
+timestamp. The per-service record is private to the deploy account. A newer
+deploy takes precedence, and a pending record cannot establish a completed
+failure. This evidence is for a future guarded restore consumer.
+
 ### Machines, status and dependencies
 
 A manifest can declare the machines it owns. A machine's name is its host

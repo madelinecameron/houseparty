@@ -360,12 +360,16 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 			w.end(history.ResultInconclusive, "could not finalize the guarded deploy marker: "+err.Error())
 		}
 	}
-	ctx.recordWatch(w.rec, w.result, w.reason, w.rolledBackTo, took)
+	finished := now(ctx).UTC()
+	ctx.recordWatch(w.rec, w.result, w.reason, w.rolledBackTo, took, finished)
 	var excerpt []string
 	if w.result != history.ResultPassed {
 		excerpt = w.failures
 	}
 	ctx.notify(o.notify, newDeployResult(w.rec, w.result, w.reason, w.rolledBackTo, excerpt))
+	if guarded && w.lock.recovery != nil && w.result == history.ResultRollbackFailed {
+		ctx.writeRollbackEvidence(w.svc, w.lock, finished)
+	}
 	if w.result != history.ResultPassed {
 		return
 	}
@@ -378,7 +382,7 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 }
 
 // recordWatch appends the watch result and publishes the joined deploy and metric.
-func (ctx *Context) recordWatch(dep history.Record, result, reason, rolledBackTo string, took time.Duration) {
+func (ctx *Context) recordWatch(dep history.Record, result, reason, rolledBackTo string, took time.Duration, finished time.Time) {
 	r := history.Record{
 		Kind:         history.KindWatch,
 		DeployID:     dep.ID,
@@ -387,7 +391,7 @@ func (ctx *Context) recordWatch(dep history.Record, result, reason, rolledBackTo
 		WatchSeconds: took.Round(time.Second).Seconds(),
 		RolledBackTo: rolledBackTo,
 		RolledBack:   result == history.ResultRolledBack,
-		Time:         now(ctx).UTC(),
+		Time:         finished,
 		Project:      dep.Project,
 		Env:          dep.Env,
 		Service:      dep.Service,

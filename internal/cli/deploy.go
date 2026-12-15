@@ -134,6 +134,9 @@ func runDeploy(ctx *Context, args []string) error {
 		previous := ""
 		if rollback {
 			previous = ctx.readPrevious(svc)
+			if wo.enabled {
+				lock.prepareRecovery(svc, previous)
+			}
 		}
 		err := deployOne(ctx, svc, plans[i], stdins[i], lock)
 		rolledBackTo, rolledBack := "", false
@@ -203,7 +206,7 @@ func (ctx *Context) relayDeployFailure(o watchOpts, rec history.Record, deployEr
 	ctx.notify(o.notify, newDeployResult(rec, result, "deploy failed: "+deployErr.Error(), rolledBackTo, nil))
 	for _, w := range earlier {
 		reason := "not watched: the deploy of " + rec.Service + " failed"
-		ctx.recordWatch(w.rec, history.ResultInconclusive, reason, "", 0)
+		ctx.recordWatch(w.rec, history.ResultInconclusive, reason, "", 0, now(ctx).UTC())
 		ctx.notify(o.notify, newDeployResult(w.rec, history.ResultInconclusive, reason, "", nil))
 	}
 }

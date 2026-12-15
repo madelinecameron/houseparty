@@ -35,6 +35,7 @@ type boxLock struct {
 	deployID    string
 	revision    string
 	restartUnit string
+	recovery    *recoverySource
 	// guard makes the shell refuse, with exitSuperseded, unless the marker
 	// still names deployID. A rollback sets it, so it re-reads the box while
 	// holding the lock and never reverts a newer deploy.
@@ -78,6 +79,9 @@ func lockedShell(cmd []string, l *boxLock) []string {
 		fmt.Fprintf(&b, `cur=$(cut -d' ' -f3 "%s" 2>/dev/null); [ "$cur" = %s ] || { echo "houseparty: %s was deployed again (deploy $cur); not rolling back" >&2; exit %d; }; `,
 			marker, shellquote.Quote(l.deployID), l.service, exitSuperseded)
 	} else {
+		if l.recovery != nil {
+			b.WriteString(l.captureRecovery())
+		}
 		rev := l.revision
 		if rev == "" {
 			rev = "-"
@@ -95,15 +99,20 @@ func lockedShell(cmd []string, l *boxLock) []string {
 	return []string{"sh", "-c", b.String()}
 }
 
+func (l *boxLock) readMarkerFields() string {
+	return fmt.Sprintf(`marker="%s"; [ -f "$marker" ] && [ ! -L "$marker" ] || exit %d;
+		{ IFS=' ' read -r ref rev attempt watch extra && ! IFS= read -r trailing; } <"$marker" &&
+		[ -z "$extra$trailing" ] || exit %d; `,
+		l.markerPath(), exitWatchIncomplete, exitWatchIncomplete)
+}
+
 // checkMarker reads the service, revision, attempt and watch state under the
 // canonical lock. A legacy marker has no fourth field to authorize a restart.
 func (l *boxLock) checkMarker(state string) string {
-	return fmt.Sprintf(`marker="%s"; [ -f "$marker" ] && [ ! -L "$marker" ] || exit %d;
-		{ IFS=' ' read -r ref rev attempt watch extra && ! IFS= read -r trailing; } <"$marker" &&
-		[ -z "$extra$trailing" ] || exit %d;
+	return l.readMarkerFields() + fmt.Sprintf(`
 		[ "$ref" = %s ] && [ "$attempt" = %s ] || exit %d;
 		[ -n "$rev" ] && [ "$watch" = %s ] || exit %d; `,
-		l.markerPath(), exitWatchIncomplete, exitWatchIncomplete, shellquote.Quote(l.service), shellquote.Quote(l.deployID), exitSuperseded,
+		shellquote.Quote(l.service), shellquote.Quote(l.deployID), exitSuperseded,
 		shellquote.Quote(state+":"+l.restartUnit), exitWatchIncomplete)
 }
 
