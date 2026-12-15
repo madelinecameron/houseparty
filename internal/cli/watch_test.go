@@ -446,3 +446,34 @@ func TestLockedShellMarksAndGuards(t *testing.T) {
 		t.Errorf("the deploy's own exit code must come through: %v", err)
 	}
 }
+
+func TestWatchPublishesSameAttemptWithWorkLinks(t *testing.T) {
+	f := newWatchFixture(t)
+	f.probeSequence(nil, nil)
+	var published []history.Record
+	f.ctx.PublishDeploy = func(record history.Record) error {
+		published = append(published, record)
+		return nil
+	}
+
+	issue := "https://github.com/example/service/issues/31"
+	another := "https://github.com/example/service/issues/32"
+	pr := "https://github.com/example/service/pull/43"
+	if err := f.deploy(t, "--watch=35ms", "--work-ref", issue, "--work-ref", another, "--pr-url", pr); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 2 {
+		t.Fatalf("published %d records, want one pending and one completed snapshot", len(published))
+	}
+	pending, complete := published[0], published[1]
+	if pending.ID == "" || pending.ID != complete.ID || pending.ID != f.sent[0].HistoryID ||
+		pending.Watch.State != history.WatchWatching || complete.Watch.Result != history.ResultPassed ||
+		complete.Watch.FinishedAt == nil || !pending.Time.Equal(complete.Time) ||
+		complete.IsWatch() || !complete.OK {
+		t.Fatalf("pending=%+v complete=%+v mail=%+v", pending, complete, f.sent)
+	}
+	if complete.WorkRef != issue || complete.PRURL != pr || len(complete.WorkRefs) != 2 ||
+		complete.WorkRefs[1] != another || f.sent[0].WorkRef != issue || f.sent[0].PRURL != pr {
+		t.Fatalf("links lost or replaced: %+v mail=%+v", complete, f.sent)
+	}
+}

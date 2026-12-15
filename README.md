@@ -419,8 +419,14 @@ job runs it after a merge.
   message per service when the watch ends: `result`, `reason`, `service`,
   `revision`, `rolled_back_to`, `health_excerpt`, `history_id`, `pr_url`
   and `work_ref` (from `--work-ref`). A failed send is only a warning.
-- The result is a second history record (`kind: watch`, `deploy_id`), and
-  one sample of `houseparty_deploy_watch_total{project,env,service,result}`.
+- Repeat `--work-ref` to record several work links. `--pr-url` keeps the
+  deployed pull request separate from the work item. A pull request supplied
+  on its own also serves as the work reference.
+- The result is a second local history record (`kind: watch`, `deploy_id`),
+  and one sample of `houseparty_deploy_watch_total{project,env,service,result}`.
+  Poppy gets the original deploy record with its updated `watch` field.
+  `houseparty history --local --json -n 0` reads the same joined records from
+  the local log.
 
 Exit codes: 0 passed, 1 deploy failed, 3 rolled back and healthy, 4 rollback
 failed or the old revision is unhealthy too, 5 inconclusive, 6 failed with

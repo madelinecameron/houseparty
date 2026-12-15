@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -14,11 +16,12 @@ import (
 	"github.com/madelinecameron/houseparty/internal/deploy"
 	"github.com/madelinecameron/houseparty/internal/health"
 	"github.com/madelinecameron/houseparty/internal/history"
-	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
+
+var deployPRURL = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/pull/[1-9][0-9]*$`)
 
 // DefaultWatchWindow is how long a bare --watch keeps probing; DefaultWatchEvery
 // is the pause between probes.
@@ -45,10 +48,11 @@ const (
 
 // watchOpts are deploy's --watch, --notify and --work-ref.
 type watchOpts struct {
-	enabled bool
-	window  time.Duration
-	notify  []string
-	workRef string
+	enabled  bool
+	window   time.Duration
+	notify   []string
+	workRefs []string
+	prURL    string
 }
 
 // parseWatchFlags takes deploy's watch flags out of args. --watch alone means
@@ -97,13 +101,27 @@ func parseWatchFlags(args *[]string) (watchOpts, error) {
 			if err != nil {
 				return o, err
 			}
-			o.workRef = v
+			if v = strings.TrimSpace(v); v == "" || strings.HasPrefix(v, "-") {
+				return o, errors.New("--work-ref needs a work reference")
+			}
+			if !slices.Contains(o.workRefs, v) {
+				o.workRefs = append(o.workRefs, v)
+			}
+		case a == "--pr-url" || strings.HasPrefix(a, "--pr-url="):
+			v, err := value(&i, "--pr-url")
+			if err != nil {
+				return o, err
+			}
+			if !deployPRURL.MatchString(v) {
+				return o, errors.New("--pr-url needs a canonical GitHub pull request URL")
+			}
+			o.prURL = v
 		default:
 			rest = append(rest, a)
 		}
 	}
-	if !o.enabled && (len(o.notify) > 0 || o.workRef != "") {
-		return o, errors.New("--notify and --work-ref only apply with --watch")
+	if !o.enabled && (len(o.notify) > 0 || len(o.workRefs) > 0 || o.prURL != "") {
+		return o, errors.New("--notify, --work-ref and --pr-url only apply with --watch")
 	}
 	*args = rest
 	return o, nil
@@ -137,7 +155,6 @@ func canRevert(svc *registry.Service) (bool, string) {
 type watched struct {
 	svc      *registry.Service
 	rec      history.Record // its deploy record
-	lt       *leadtime.Report
 	lock     *boxLock
 	previous string // what ran before the deploy, read when it can roll back
 
@@ -338,7 +355,7 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 	if w.result != history.ResultPassed {
 		excerpt = w.failures
 	}
-	ctx.notify(o.notify, newDeployResult(w.rec, w.result, w.reason, w.rolledBackTo, excerpt, w.lt, o.workRef))
+	ctx.notify(o.notify, newDeployResult(w.rec, w.result, w.reason, w.rolledBackTo, excerpt))
 	if w.result != history.ResultPassed {
 		return
 	}
@@ -348,9 +365,7 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 	announceShipped(ctx, w.svc, w.rec)
 }
 
-// recordWatch appends the watch record for deploy and pushes its metric.
-// It is not handed to poppy: poppy's deploy record has no kind, so the fleet
-// would list it as a failed deploy.
+// recordWatch appends the watch result and publishes the joined deploy and metric.
 func (ctx *Context) recordWatch(dep history.Record, result, reason, rolledBackTo string, took time.Duration) {
 	r := history.Record{
 		Kind:         history.KindWatch,
@@ -377,6 +392,7 @@ func (ctx *Context) recordWatch(dep history.Record, result, reason, rolledBackTo
 	if err := history.Append(history.Path(config.ConfigDir()), r); err != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn("could not record the watch in history: "+err.Error()))
 	}
+	ctx.publishDeploy(history.JoinWatch(dep, r))
 	if ctx.PushWatch != nil {
 		if err := ctx.PushWatch(r); err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn("could not push watch metrics: "+err.Error()))
