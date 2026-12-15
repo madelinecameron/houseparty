@@ -161,6 +161,7 @@ type watched struct {
 	streak      int
 	failures    []string // the last failing probe answers
 	unreachable bool     // the last probe found the box unreachable
+	healthy     bool     // the last probe completed successfully
 
 	done         bool
 	result       string
@@ -272,6 +273,7 @@ func (ctx *Context) watchTick(w *watched) {
 		return
 	}
 	err := ctx.watchProbe(w.svc)
+	w.healthy = err == nil
 	if err == nil {
 		w.streak, w.unreachable = 0, false
 		return
@@ -361,6 +363,10 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 	}
 	if err := ctx.retire(w.svc); err != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s passed its watch, but its retired paths could not be deleted: %v", w.svc.Name, err)))
+	} else if w.lock != nil && w.lock.restartUnit != "" && w.healthy {
+		if _, err := ctx.onBox(w.svc, w.lock.completeWatch()); err != nil {
+			fmt.Fprintln(ctx.Err, ui.Warn("could not finalize the guarded deploy marker: "+err.Error()))
+		}
 	}
 	announceShipped(ctx, w.svc, w.rec)
 }

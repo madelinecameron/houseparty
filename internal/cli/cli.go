@@ -124,6 +124,7 @@ var commands = []*Command{
 	cmdDeploy, cmdHistory, cmdInit, cmdTags, cmdValidate, cmdWorkplaceProtocols, cmdCost, cmdProvenance, cmdFleet, cmdBrief, cmdMCP, cmdConfig, cmdImport,
 	cmdDev, cmdVerify,
 	cmdPreviews, cmdReap,
+	cmdRestartService,
 }
 
 // moved records commands that used to exist at the top level, so a stale

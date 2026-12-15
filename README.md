@@ -432,6 +432,38 @@ Exit codes: 0 passed, 1 deploy failed, 3 rolled back and healthy, 4 rollback
 failed or the old revision is unhealthy too, 5 inconclusive, 6 failed with
 no revert.
 
+#### Guarded service restart
+
+`houseparty --json restart-service <project> <env> <service> <expected-deploy-id> <action-id>`
+restarts one systemd service through its existing deploy SSH account. Use the
+trusted registry checkout. The service must be active, use a files deploy on a
+declared internal machine, and match a registry policy rule. Each rule binds
+an exact service, machine, user and
+unit.
+
+```yaml
+guarded_restarts:
+  example/internal/search:
+    machine: search-box
+    user: deploy
+    unit: search.service
+```
+
+A watched deploy on the same account must finish with a passing probe after
+opt-in. The guard acquires the deploy lock without waiting and checks the
+marker and the unit's failed state under that lock. It stores the action ID's
+receipt before asking systemd to restart. Repeat the exact request with
+`--status` to look up the receipt without acting. An applied receipt includes
+`applied_at`. A missing receipt with the matching passed marker reports
+`not_applied`. An interrupted effect or ambiguous receipt requires
+reconciliation.
+
+The caller checks the incident, authorization and limits, and verifies service
+health after the restart. The command uses the account's existing permissions.
+An opted-in target needs `flock` for deploy and restart and `sync -f` to
+persist restart receipts. Keep the receipts for as long as the caller may
+reconcile or replay those action IDs.
+
 ### Machines, status and dependencies
 
 A manifest can declare the machines it owns. A machine's name is its host

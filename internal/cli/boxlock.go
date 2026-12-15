@@ -11,9 +11,8 @@ import (
 	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
 
-// boxStateDir holds, on each box, one lock file and one marker per service,
-// in the ssh user's home: every deploy of a service runs as that user, while
-// the deploy directory may belong to deploy.run_as.
+// boxStateDir holds the per-service locks, markers and action receipts in
+// the SSH user's home. The deploy directory may belong to deploy.run_as.
 const boxStateDir = "$HOME/.houseparty/deploys"
 
 // lockWait is how long a deploy or rollback waits for another one of the
@@ -22,17 +21,20 @@ const lockWait = 600
 
 // Exit codes of the locked shell on the box.
 const (
-	exitLockTimeout = 75
-	exitSuperseded  = 76
+	exitLockTimeout     = 75
+	exitSuperseded      = 76
+	exitLockUnavailable = 77
+	exitWatchIncomplete = 78
 )
 
 // boxLock is the per-service lock a deploy or rollback takes on its box, and
 // the marker the deploy leaves there so a watch can tell it was superseded.
 type boxLock struct {
-	key      string // project.env.service; names the lock and marker files
-	service  string
-	deployID string
-	revision string
+	key         string // project.env.service; names the lock and marker files
+	service     string
+	deployID    string
+	revision    string
+	restartUnit string
 	// guard makes the shell refuse, with exitSuperseded, unless the marker
 	// still names deployID. A rollback sets it, so it re-reads the box while
 	// holding the lock and never reverts a newer deploy.
@@ -48,20 +50,30 @@ func newBoxLock(env *registry.Env, svc *registry.Service, deployID string) *boxL
 
 func (l *boxLock) markerPath() string { return boxStateDir + "/" + l.key + ".marker" }
 
+func (l *boxLock) acquire(wait string, required bool) string {
+	lock := boxStateDir + "/" + l.key + ".lock"
+	var b strings.Builder
+	fmt.Fprintf(&b, `mkdir -p "%s" || exit %d; exec 9>>"%s" || exit %d; `, boxStateDir, exitLockUnavailable, lock, exitLockUnavailable)
+	fmt.Fprintf(&b, `if command -v flock >/dev/null 2>&1; then flock %s 9 || { echo %s >&2; exit %d; }; else `,
+		wait, shellquote.Quote("houseparty: another operation of "+l.service+" still holds the lock"), exitLockTimeout)
+	if required {
+		fmt.Fprintf(&b, `exit %d; `, exitLockUnavailable)
+	} else {
+		fmt.Fprintf(&b, `echo %s >&2; `, shellquote.Quote("houseparty: flock is not installed on this box; running without the deploy lock"))
+	}
+	b.WriteString("fi; ")
+	return b.String()
+}
+
 // lockedShell wraps a remote ["sh", "-c", inner] so it runs holding the
 // service's flock. A deploy first writes the marker (service, revision,
 // deploy id), so a rollback of this deploy, which checks the marker, works
-// even when the deploy itself failed half way. A box without flock runs
-// unlocked and says so.
+// even when the deploy itself failed half way. A guarded service requires flock.
 func lockedShell(cmd []string, l *boxLock) []string {
 	inner := cmd[len(cmd)-1]
-	lock := boxStateDir + "/" + l.key + ".lock"
 	marker := l.markerPath()
 	var b strings.Builder
-	fmt.Fprintf(&b, `mkdir -p "%s" || exit 1; exec 9>"%s"; `, boxStateDir, lock)
-	fmt.Fprintf(&b, `if command -v flock >/dev/null 2>&1; then flock -w %d 9 || { echo %s >&2; exit %d; }; else echo %s >&2; fi; `,
-		lockWait, shellquote.Quote("houseparty: another deploy of "+l.service+" still holds the lock"), exitLockTimeout,
-		shellquote.Quote("houseparty: flock is not installed on this box; running without the deploy lock"))
+	b.WriteString(l.acquire(fmt.Sprintf("-w %d", lockWait), l.restartUnit != ""))
 	if l.guard {
 		fmt.Fprintf(&b, `cur=$(cut -d' ' -f3 "%s" 2>/dev/null); [ "$cur" = %s ] || { echo "houseparty: %s was deployed again (deploy $cur); not rolling back" >&2; exit %d; }; `,
 			marker, shellquote.Quote(l.deployID), l.service, exitSuperseded)
@@ -70,11 +82,35 @@ func lockedShell(cmd []string, l *boxLock) []string {
 		if rev == "" {
 			rev = "-"
 		}
-		fmt.Fprintf(&b, `printf '%%s %%s %%s\n' %s %s %s >"%s" || exit 1; `,
-			shellquote.Quote(l.service), shellquote.Quote(rev), shellquote.Quote(l.deployID), marker)
+		fields := []string{l.service, rev, l.deployID}
+		if l.restartUnit != "" {
+			fields = append(fields, "pending:"+l.restartUnit)
+		}
+		fmt.Fprintf(&b, `printf '%%s\n' %s >"%s" || exit 1; `, shellquote.Quote(strings.Join(fields, " ")), marker)
+		if l.restartUnit != "" {
+			fmt.Fprintf(&b, `sync -f "%s" || exit %d; `, marker, exitLockUnavailable)
+		}
 	}
 	fmt.Fprintf(&b, `sh -c %s 9>&-`, shellquote.Quote(inner))
 	return []string{"sh", "-c", b.String()}
+}
+
+// checkMarker reads the service, revision, attempt and watch state under the
+// canonical lock. A legacy marker has no fourth field to authorize a restart.
+func (l *boxLock) checkMarker(state string) string {
+	return fmt.Sprintf(`marker="%s"; [ -f "$marker" ] && [ ! -L "$marker" ] || exit %d;
+		{ IFS=' ' read -r ref rev attempt watch extra && ! IFS= read -r trailing; } <"$marker" &&
+		[ -z "$extra$trailing" ] || exit %d;
+		[ "$ref" = %s ] && [ "$attempt" = %s ] || exit %d;
+		[ -n "$rev" ] && [ "$watch" = %s ] || exit %d; `,
+		l.markerPath(), exitWatchIncomplete, exitWatchIncomplete, shellquote.Quote(l.service), shellquote.Quote(l.deployID), exitSuperseded,
+		shellquote.Quote(state+":"+l.restartUnit), exitWatchIncomplete)
+}
+
+func (l *boxLock) completeWatch() []string {
+	return []string{"sh", "-c", l.acquire("-n", true) + l.checkMarker("pending") +
+		fmt.Sprintf(`printf '%%s %%s %%s %%s\n' "$ref" "$rev" "$attempt" %s >"$marker"`,
+			shellquote.Quote("passed:"+l.restartUnit))}
 }
 
 // isSuperseded reports whether a locked shell refused because the marker

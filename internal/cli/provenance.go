@@ -234,7 +234,7 @@ func output(argv []string) (string, error) {
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
-			return "", fmt.Errorf("%s: %s", err, msg)
+			return "", fmt.Errorf("%w: %s", err, msg)
 		}
 		return "", err
 	}
