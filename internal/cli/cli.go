@@ -31,6 +31,7 @@ var Version = "dev"
 // Context carries shared state into each command.
 type Context struct {
 	Cfg      *config.Config
+	In       io.Reader
 	Out      io.Writer
 	Err      io.Writer
 	DryRun   bool
@@ -124,6 +125,7 @@ var commands = []*Command{
 	cmdDeploy, cmdHistory, cmdInit, cmdTags, cmdValidate, cmdWorkplaceProtocols, cmdCost, cmdProvenance, cmdFleet, cmdBrief, cmdMCP, cmdConfig, cmdImport,
 	cmdDev, cmdVerify,
 	cmdPreviews, cmdReap,
+	cmdRestartService,
 }
 
 // moved records commands that used to exist at the top level, so a stale
@@ -217,6 +219,7 @@ func Main(args []string) int {
 	}
 	ctx := &Context{
 		Cfg:      cfg,
+		In:       os.Stdin,
 		Out:      os.Stdout,
 		Err:      os.Stderr,
 		DryRun:   *dryRun,

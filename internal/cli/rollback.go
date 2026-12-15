@@ -59,15 +59,23 @@ func (ctx *Context) readPrevious(svc *registry.Service) string {
 
 // onBox runs argv on the service's box and returns its stdout.
 func (ctx *Context) onBox(svc *registry.Service, argv []string) (string, error) {
+	command, err := ctx.boxCommand(svc, argv)
+	if err != nil {
+		return "", err
+	}
+	return output(command)
+}
+
+func (ctx *Context) boxCommand(svc *registry.Service, argv []string) ([]string, error) {
 	plan, err := connect.Build(svc, connect.Options{
 		DefaultUser: ctx.Cfg.DefaultSSHUser,
 		Tailnet:     ctx.Cfg.Tailnet,
 		Command:     argv,
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return output(plan.Argv)
+	return plan.Argv, nil
 }
 
 // healthRunner runs health.cmd on the box for a service reached by a shell,
