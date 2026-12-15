@@ -107,10 +107,17 @@ func (l *boxLock) checkMarker(state string) string {
 		shellquote.Quote(state+":"+l.restartUnit), exitWatchIncomplete)
 }
 
-func (l *boxLock) completeWatch() []string {
-	return []string{"sh", "-c", l.acquire("-n", true) + l.checkMarker("pending") +
-		fmt.Sprintf(`printf '%%s %%s %%s %%s\n' "$ref" "$rev" "$attempt" %s >"$marker"`,
-			shellquote.Quote("passed:"+l.restartUnit))}
+func (l *boxLock) completeWatch(retire []string) []string {
+	cmd := l.acquire("-n", true) + l.checkMarker("pending")
+	if len(retire) > 0 {
+		cmd += shellquote.Join(retire) + " 9>&- || exit 1; "
+	}
+	cmd += fmt.Sprintf(`tmp=$(mktemp "$marker.XXXXXX") || exit 1
+		trap 'rm -f "$tmp"' 0
+		printf '%%s %%s %%s %%s\n' "$ref" "$rev" "$attempt" %s >"$tmp" &&
+		sync -f "$tmp" && mv -f "$tmp" "$marker"`,
+		shellquote.Quote("passed:"+l.restartUnit))
+	return []string{"sh", "-c", cmd}
 }
 
 // isSuperseded reports whether a locked shell refused because the marker

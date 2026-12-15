@@ -8,7 +8,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
@@ -222,12 +224,41 @@ func TestGuardedWatchCompletionChecksCurrentAttempt(t *testing.T) {
 	installRestartFixtures(t)
 	dir := guardedBoxMark(t, "bb11111111111111 pending:job.service")
 	lock := &boxLock{key: "proj.prod.job", service: "proj/prod/job", deployID: guardDeploy, restartUnit: guardUnit}
-	if _, err := output(lock.completeWatch()); !isSuperseded(err) {
+	if _, err := output(lock.completeWatch(nil)); !isSuperseded(err) {
 		t.Fatalf("old watch changed a newer marker: %v", err)
 	}
 	marker, err := os.ReadFile(filepath.Join(dir, "proj.prod.job.marker"))
 	if err != nil || !strings.HasSuffix(string(marker), "bb11111111111111 pending:job.service\n") {
 		t.Fatalf("new marker = %q, %v", marker, err)
+	}
+}
+
+func TestGuardedWatchDoesNotPublishSuccessWhenFinalizationRefuses(t *testing.T) {
+	f := newWatchFixture(t)
+	installRestartFixtures(t)
+	dir := guardedBoxMark(t, "bb11111111111111 pending:job.service")
+	reg, err := f.ctx.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := reg.Envs[0].Services[0]
+	lock := newBoxLock(reg.Envs[0], svc, guardDeploy)
+	lock.restartUnit = guardUnit
+	rec := history.Record{ID: guardDeploy, Project: "proj", Env: "prod", Service: "job", Watch: &history.Watch{State: history.WatchWatching}}
+	var published history.Record
+	f.ctx.PublishDeploy = func(r history.Record) error {
+		published = r
+		return nil
+	}
+	w := &watched{svc: svc, rec: rec, lock: lock, done: true, result: history.ResultPassed, healthy: true}
+	f.ctx.finishWatch(w, watchOpts{notify: []string{"agent:author"}}, time.Second)
+	marker, err := os.ReadFile(filepath.Join(dir, "proj.prod.job.marker"))
+	if err != nil || !strings.HasSuffix(string(marker), "bb11111111111111 pending:job.service\n") {
+		t.Fatalf("newer marker modified: %q, %v", marker, err)
+	}
+	if w.result != history.ResultInconclusive || published.Watch == nil || published.Watch.Result != history.ResultInconclusive ||
+		len(f.sent) != 1 || f.sent[0].Result != history.ResultInconclusive || len(f.shipped) != 0 {
+		t.Fatalf("superseded watch published success: %s, %+v, %+v, %+v", w.result, published.Watch, f.sent, f.shipped)
 	}
 }
 

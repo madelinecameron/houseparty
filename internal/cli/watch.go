@@ -352,6 +352,14 @@ func (ctx *Context) watchFailed(w *watched) {
 // deletes the service's retired paths and sends SHIPPED, which a deploy with
 // --watch holds back until now.
 func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
+	guarded := w.lock != nil && w.lock.restartUnit != ""
+	if guarded && w.result == history.ResultPassed {
+		if !w.healthy {
+			w.end(history.ResultInconclusive, "no successful final probe for the guarded deploy")
+		} else if _, err := ctx.onBox(w.svc, w.lock.completeWatch(deploy.RetireCommand(w.svc))); err != nil {
+			w.end(history.ResultInconclusive, "could not finalize the guarded deploy marker: "+err.Error())
+		}
+	}
 	ctx.recordWatch(w.rec, w.result, w.reason, w.rolledBackTo, took)
 	var excerpt []string
 	if w.result != history.ResultPassed {
@@ -361,11 +369,9 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 	if w.result != history.ResultPassed {
 		return
 	}
-	if err := ctx.retire(w.svc); err != nil {
-		fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s passed its watch, but its retired paths could not be deleted: %v", w.svc.Name, err)))
-	} else if w.lock != nil && w.lock.restartUnit != "" && w.healthy {
-		if _, err := ctx.onBox(w.svc, w.lock.completeWatch()); err != nil {
-			fmt.Fprintln(ctx.Err, ui.Warn("could not finalize the guarded deploy marker: "+err.Error()))
+	if !guarded {
+		if err := ctx.retire(w.svc); err != nil {
+			fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s passed its watch, but its retired paths could not be deleted: %v", w.svc.Name, err)))
 		}
 	}
 	announceShipped(ctx, w.svc, w.rec)
