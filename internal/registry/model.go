@@ -57,6 +57,7 @@ type Env struct {
 	Stack    string            `yaml:"stack,omitempty" json:"stack,omitempty"` // idealized-stack template name
 	Machines []*Machine        `yaml:"machines,omitempty" json:"machines"`
 	Services []*Service        `yaml:"services,omitempty" json:"services"`
+	Jobs     []*Job            `yaml:"jobs,omitempty" json:"jobs"`
 	Meta     map[string]string `yaml:"meta,omitempty" json:"meta,omitempty"`
 
 	// Lifecycle is present only for disposable environments. Preview expiry is
@@ -182,6 +183,7 @@ type Service struct {
 	// Status is active (the default), suspended or retired.
 	Status       Status `yaml:"status,omitempty" json:"status"`
 	StatusReason string `yaml:"status_reason,omitempty" json:"status_reason"`
+	Until        string `yaml:"until,omitempty" json:"until,omitempty"`
 	// DependsOn lists the services this one needs, as project/env/service.
 	DependsOn []string `yaml:"depends_on,omitempty" json:"depends_on"`
 	// Logs names where the service's log lines come from when that cannot be

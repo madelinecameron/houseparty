@@ -102,7 +102,7 @@ func TestMachinesOnlyManifestLoads(t *testing.T) {
 
 func TestEmptyManifestStillRejected(t *testing.T) {
 	e := &Env{Project: "p", Env: "e"}
-	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "services or machines") {
+	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "services, machines or jobs") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -333,7 +333,7 @@ func TestListJSONShape(t *testing.T) {
 		t.Errorf("machine-only env services = %#v, want []", lxc["services"])
 	}
 	pve := lxc["machines"].([]any)[1].(map[string]any)
-	wantPVE := map[string]any{"name": "pve", "class": "infra", "provider": "physical", "provider_id": ""}
+	wantPVE := map[string]any{"name": "pve", "class": "infra", "provider": "physical", "provider_id": "", "status": "active", "status_reason": ""}
 	if !reflect.DeepEqual(pve, wantPVE) {
 		t.Errorf("machine = %#v, want %#v", pve, wantPVE)
 	}

@@ -458,12 +458,23 @@ services:
   declared machine with no service on it still counts as tracked.
 - `depends_on` entries are `project/env/service` and must name real services.
 - `status: suspended` or `retired` needs a `status_reason`.
+- Machines, services and named jobs can declare `status: suspended` with an
+  optional `until` timestamp in RFC 3339 format. The deadline tells the
+  Operator when to reconcile the hold. The registry continues to publish
+  `suspended` until an updated manifest is approved and read.
+- A manifest lists scheduled jobs under `jobs:`. For example, a `reports/prod`
+  entry can name `refresh_cache` with selector `sched/reports/refresh_cache`.
+  A systemd timer uses `timer/<machine>/<unit>`. The selector is the exact
+  Operations job ID and must be unique across the registry.
 - `ls --json` adds `machines` per env and, per service, `machine`, `helper`
   (a files deploy whose every path starts with `fleet-`), `status` (default
   `active`), `status_reason`, `depends_on` and `logs`. `logs.compose_project`
   is the compose file's `name:` when the registry ships that file in
   `deploy.files`, otherwise the base name of `deploy.path`; `logs.compose_service`
   is `deploy.service`.
+- `ls --json` includes each job's name and the status fields for jobs,
+  machines and services. An omitted status defaults to `active`. A deadline
+  appears as `until` when declared.
 
 ### Preview lifecycle
 
