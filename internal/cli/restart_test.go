@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -306,6 +307,27 @@ func TestGuardedRestartCLIRequiresProtectedScopeAndCompletedWatch(t *testing.T) 
 		t.Fatalf("could not read the deploy attempt: %q", attempt)
 	}
 	f.ctx.JSON = true
+	guardArgs := []string{"proj", "prod", "job", attempt, guardAction, "--guard", "--expect-unit", "wrong.service"}
+	if err := runRestartService(f.ctx, guardArgs); err == nil || !strings.Contains(err.Error(), "expected unit differs") {
+		t.Fatalf("unexpected unit allowed: %v", err)
+	}
+	if _, err := exec.LookPath("timeout"); err == nil {
+		f.out.Reset()
+		f.ctx.Err = io.Discard
+		f.ctx.In = strings.NewReader("check\nstatus\ncheck\nrelease\n")
+		guardArgs[7] = guardUnit
+		if err := runRestartService(f.ctx, guardArgs); err != nil {
+			t.Fatalf("guard refused completed watch: %v", err)
+		}
+		read := json.NewDecoder(strings.NewReader(f.out.String()))
+		binding := restartReceipt{ActionID: guardAction, Service: "proj/prod/job", ExpectedDeployID: attempt, Unit: guardUnit}
+		for _, state := range []string{"ready", "ready", "not_applied", "ready"} {
+			guardTestReply(t, read, binding, state)
+		}
+		if n := effects(t); n != 0 {
+			t.Fatalf("status had %d effects", n)
+		}
+	}
 	f.out.Reset()
 	if err := runRestartService(f.ctx, []string{"proj", "prod", "job", attempt, guardAction}); err != nil {
 		t.Fatalf("completed watch refused: %v", err)

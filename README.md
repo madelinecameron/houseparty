@@ -464,6 +464,16 @@ An opted-in target needs `flock` for deploy and restart and `sync -f` to
 persist restart receipts. Keep the receipts for as long as the caller may
 reconcile or replay those action IDs.
 
+For an Operator provider session, pass `--json` and append
+`--guard --expect-unit <unit>` to the same command. The box holds the canonical
+lock throughout the session and bounds the session to five minutes with
+`timeout`. The first JSON line has state `ready`. Send a newline-terminated
+`check` to recheck the marker and get another `ready` receipt with the same
+binding. Send at most one `apply` or `status` for the action receipt, and send
+`release` to close the session. This lets the client obtain evidence and
+verify the effect while the lock is held. If the result is uncertain, look up
+the action receipt before attempting another restart.
+
 ### Machines, status and dependencies
 
 A manifest can declare the machines it owns. A machine's name is its host

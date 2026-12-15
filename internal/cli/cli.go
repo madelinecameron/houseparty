@@ -31,6 +31,7 @@ var Version = "dev"
 // Context carries shared state into each command.
 type Context struct {
 	Cfg      *config.Config
+	In       io.Reader
 	Out      io.Writer
 	Err      io.Writer
 	DryRun   bool
@@ -218,6 +219,7 @@ func Main(args []string) int {
 	}
 	ctx := &Context{
 		Cfg:      cfg,
+		In:       os.Stdin,
 		Out:      os.Stdout,
 		Err:      os.Stderr,
 		DryRun:   *dryRun,

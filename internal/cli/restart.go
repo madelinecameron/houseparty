@@ -29,10 +29,14 @@ var (
 )
 
 var cmdRestartService = &Command{
-	Name: "restart-service", Args: "<project> <env> <service> <expected-deploy-id> <action-id> [--status]",
+	Name: "restart-service", Args: "<project> <env> <service> <expected-deploy-id> <action-id> [--status | --guard --expect-unit <unit>]",
 	Short: "Restart one opted-in internal service",
 	Long: `Requires an exact service, a passed deploy watch and a systemd unit in failed state.
 --status reads the action receipt without restarting the service.
+--guard with --json and --expect-unit opens a lock session for up to five
+minutes. Send check, apply or status, and release on separate lines.
+The session starts with a JSON receipt. Each check and operation returns one
+more receipt. Release closes the session.
 --dry-run prints the planned request without connecting to the box.
 Repeating an action ID returns its receipt. An unfinished receipt blocks replay.`,
 	Run: runRestartService,
@@ -96,8 +100,12 @@ type restartReceipt struct {
 
 func runRestartService(ctx *Context, args []string) error {
 	status := len(args) == 6 && args[5] == "--status"
-	if !status && len(args) != 5 {
-		return errors.New("need <project> <env> <service> <expected-deploy-id> <action-id> [--status]")
+	guard := len(args) == 8 && args[5] == "--guard" && args[6] == "--expect-unit"
+	if !status && !guard && len(args) != 5 {
+		return errors.New("need <project> <env> <service> <expected-deploy-id> <action-id> [--status | --guard --expect-unit <unit>]")
+	}
+	if guard && (!ctx.JSON || ctx.DryRun) {
+		return errors.New("--guard requires --json and a live connection to the configured service")
 	}
 	if args[2] == "" || !expectedDeployID.MatchString(args[3]) || !operatorActionID.MatchString(args[4]) {
 		return errors.New("need an exact service, a 16-digit deploy ID and an Operator action ID")
@@ -122,7 +130,13 @@ func runRestartService(ctx *Context, args []string) error {
 	if lock.restartUnit == "" {
 		return fmt.Errorf("%s has no matching guarded restart in review policy", lock.service)
 	}
+	if guard && args[7] != lock.restartUnit {
+		return fmt.Errorf("%s expected unit differs from the review policy", lock.service)
+	}
 	r := restartReceipt{State: "planned", ActionID: args[4], Service: lock.service, ExpectedDeployID: lock.deployID, Unit: lock.restartUnit}
+	if guard {
+		return ctx.runRestartGuard(m.Service, lock, r)
+	}
 	if !ctx.DryRun {
 		out, err := ctx.onBox(m.Service, lock.restart(r.ActionID, status))
 		if err != nil {
@@ -172,31 +186,37 @@ func restartError(err error) error {
 }
 
 func (l *boxLock) restart(actionID string, status bool) []string {
+	return []string{"sh", "-c", l.acquire("-n", true) + l.restartBinding(actionID) + l.restartOperation(status)}
+}
+
+func (l *boxLock) restartBinding(actionID string) string {
 	id := sha256.Sum256([]byte(actionID))
 	header := shellquote.Quote("v1 " + l.service + " " + l.deployID + " " + l.restartUnit)
+	return fmt.Sprintf(`receipt="%s/restart-%x.receipt"; expected=%s; `, boxStateDir, id, header)
+}
+
+func (l *boxLock) restartOperation(status bool) string {
 	var b strings.Builder
-	b.WriteString(l.acquire("-n", true))
-	fmt.Fprintf(&b, `receipt="%s/restart-%x.receipt"; `, boxStateDir, id)
 	fmt.Fprintf(&b, `if [ -e "$receipt" ] || [ -L "$receipt" ]; then
 		[ -f "$receipt" ] && [ ! -L "$receipt" ] || exit %d
 		{ IFS= read -r binding && IFS= read -r result && ! IFS= read -r extra; } <"$receipt" &&
-		[ "$binding" = %s ] && [ -z "$extra" ] || exit %d
+		[ "$binding" = "$expected" ] && [ -z "$extra" ] || exit %d
 		case "$result" in applied\ *) printf '%%s\n' "$result"; exit 0;; esac
 		exit %d
-	fi; `, exitReceiptUnknown, header, exitReceiptUnknown, exitReceiptUnknown)
+	fi; `, exitReceiptUnknown, exitReceiptUnknown, exitReceiptUnknown)
 	b.WriteString(l.checkMarker("passed"))
 	if status {
 		b.WriteString(`printf 'not_applied\n'`)
-		return []string{"sh", "-c", b.String()}
+		return b.String()
 	}
 	check := shellquote.Join([]string{"systemctl", "show", "--property=ActiveState", "--value", "--", l.restartUnit})
 	apply := shellquote.Join([]string{"systemctl", "--job-mode=fail", "restart", "--", l.restartUnit})
 	fmt.Fprintf(&b, `state=$(%s </dev/null 9>&-) && [ "$state" = failed ] || exit %d
 	umask 077
-	(set -C; printf '%%s\n' %s >"$receipt") && sync -f "$receipt" || exit %d
+	(set -C; printf '%%s\n' "$expected" >"$receipt") && sync -f "$receipt" || exit %d
 	%s </dev/null 9>&- >/dev/null || exit %d
 	at=$(date -u '+%%Y-%%m-%%dT%%H:%%M:%%S.%%NZ') || exit %d
 	printf 'applied %%s\n' "$at" >>"$receipt" && sync -f "$receipt" || exit %d
-	printf 'applied %%s\n' "$at"`, check, exitBeforeFailed, header, exitReceiptUnknown, apply, exitReceiptUnknown, exitReceiptUnknown, exitReceiptUnknown)
-	return []string{"sh", "-c", b.String()}
+	printf 'applied %%s\n' "$at"`, check, exitBeforeFailed, exitReceiptUnknown, apply, exitReceiptUnknown, exitReceiptUnknown, exitReceiptUnknown)
+	return b.String()
 }
