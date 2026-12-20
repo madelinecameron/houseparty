@@ -33,10 +33,10 @@ func newWatchFixture(t *testing.T) *watchFixture {
 	f.commit(t, "good, again")
 	f.ctx.WatchEvery = 5 * time.Millisecond
 	f.ctx.BoxReachable = func(*registry.Service) bool { return true }
-	f.ctx.SendDeployResult = func(to string, m DeployResult) error {
+	f.ctx.SendDeployResult = func(to string, m DeployResult) (string, error) {
 		f.to = append(f.to, to)
 		f.sent = append(f.sent, m)
-		return nil
+		return "", nil
 	}
 	f.ctx.SendShipped = func(m Shipped) error { f.shipped = append(f.shipped, m); return nil }
 	return f
@@ -288,7 +288,7 @@ func TestRollbackRefusesWhenANewerDeployTookTheBox(t *testing.T) {
 
 func TestFailedNotifyIsOnlyAWarning(t *testing.T) {
 	f := newWatchFixture(t)
-	f.ctx.SendDeployResult = func(string, DeployResult) error { return errors.New("MAILBOX_TOKEN is unset") }
+	f.ctx.SendDeployResult = func(string, DeployResult) (string, error) { return "", errors.New("MAILBOX_TOKEN is unset") }
 	f.probeSequence([]bool{false, false, false}, nil)
 	err := f.deploy(t, "--watch=5s")
 	if code := exitCode(err); code != ExitRolledBack {

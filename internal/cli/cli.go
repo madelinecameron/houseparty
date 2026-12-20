@@ -55,8 +55,8 @@ type Context struct {
 	// or an error, means history reads only this machine's log.
 	FleetDeploys func(since time.Duration) ([]history.Record, error)
 	// SendDeployResult sends one DEPLOY_RESULT message to address when a
-	// watch ends. Nil sends nothing.
-	SendDeployResult func(address string, m DeployResult) error
+	// watch ends. It returns the message ID when available. Nil sends nothing.
+	SendDeployResult func(address string, m DeployResult) (string, error)
 	// PushWatch sends a watch record to the metrics store. Nil sends nothing.
 	PushWatch func(history.Record) error
 	// WatchEvery is the pause between probes of deploy --watch. Zero means

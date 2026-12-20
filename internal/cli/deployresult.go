@@ -36,15 +36,14 @@ type DeployResult struct {
 }
 
 // sendDeployResult sends m to address through the configured notifier.
-func (c *Context) sendDeployResult(address string, m DeployResult) error {
+func (c *Context) sendDeployResult(address string, m DeployResult) (string, error) {
 	n, err := c.notifier()
 	if err != nil {
-		return err
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), shipTimeout)
 	defer cancel()
-	_, err = n.Send(ctx, notify.Message{Type: DeployResultType, To: []string{address}, Body: m})
-	return err
+	return n.Send(ctx, notify.Message{Type: DeployResultType, To: []string{address}, Body: m})
 }
 
 // newDeployResult fills the message for one service from its deploy record.
@@ -97,11 +96,16 @@ func (ctx *Context) notify(addresses []string, m DeployResult) {
 		return
 	}
 	for _, a := range addresses {
-		if err := ctx.SendDeployResult(a, m); err != nil {
+		messageID, err := ctx.SendDeployResult(a, m)
+		if err != nil {
 			reason, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
 			fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("could not send %s to %s: %s", DeployResultType, a, reason)))
 			continue
 		}
-		fmt.Fprintln(ctx.Err, ui.Info(fmt.Sprintf("sent %s (%s) for %s to %s", DeployResultType, m.Result, m.Service, a)))
+		line := fmt.Sprintf("sent %s (%s) for %s to %s", DeployResultType, m.Result, m.Service, a)
+		if messageID != "" {
+			line += " message_id=" + messageID
+		}
+		fmt.Fprintln(ctx.Err, ui.Info(line))
 	}
 }
