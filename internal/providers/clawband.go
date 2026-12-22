@@ -2,6 +2,8 @@ package providers
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -254,6 +256,16 @@ func clawbandRPC(baseURL, token, method string, params any, out any) error {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	// The gateway refuses a tools/call it cannot deduplicate: one outside an
+	// MCP session needs its own idempotency key. houseparty does not retry a
+	// call, so every call gets a fresh one.
+	if method == "tools/call" {
+		key, err := idempotencyKey()
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Idempotency-Key", key)
+	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -365,4 +377,12 @@ func clawbandTruncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+func idempotencyKey() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("clawband: idempotency key: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }

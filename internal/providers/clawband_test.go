@@ -18,6 +18,7 @@ type stubGateway struct {
 
 	called []string
 	auth   string
+	keys   []string // Idempotency-Key of each tools/call
 }
 
 func (g *stubGateway) server(t *testing.T) *httptest.Server {
@@ -48,6 +49,7 @@ func (g *stubGateway) server(t *testing.T) *httptest.Server {
 			result = map[string]any{"tools": tools}
 		case "tools/call":
 			g.called = append(g.called, req.Params.Name)
+			g.keys = append(g.keys, r.Header.Get("Idempotency-Key"))
 			if msg, bad := g.errors[req.Params.Name]; bad {
 				result = map[string]any{
 					"content": []map[string]string{{"type": "text", "text": msg}},
@@ -69,7 +71,7 @@ func (g *stubGateway) server(t *testing.T) *httptest.Server {
 func TestClawbandDiscoversOnlyGrantedProviders(t *testing.T) {
 	g := &stubGateway{tools: []string{
 		"vultr_list_instances__globex",
-		"gmail_read_subjects__globex", // unrelated grant, must be ignored
+		"gmail_read_subjects__personal", // unrelated grant, must be ignored
 	}}
 	srv := g.server(t)
 	defer srv.Close()
@@ -177,11 +179,11 @@ func TestClawbandMapsIdenticallyToDirect(t *testing.T) {
 // transport and must degrade the same way here rather than failing the listing.
 func TestClawbandRenderDegradesWhenPostgresFails(t *testing.T) {
 	g := &stubGateway{
-		tools: []string{"render_list_services__globex", "render_list_postgres__globex"},
+		tools: []string{"render_list_services__personal", "render_list_postgres__personal"},
 		results: map[string]string{
-			"render_list_services__globex": `{"next_cursor":"x","services":[{"id":"srv-1","name":"api","type":"web_service","suspended":"not_suspended","serviceDetails":{"plan":"starter","region":"oregon"}}]}`,
+			"render_list_services__personal": `{"next_cursor":"x","services":[{"id":"srv-1","name":"api","type":"web_service","suspended":"not_suspended","serviceDetails":{"plan":"starter","region":"oregon"}}]}`,
 		},
-		errors: map[string]string{"render_list_postgres__globex": "permission denied"},
+		errors: map[string]string{"render_list_postgres__personal": "permission denied"},
 	}
 	srv := g.server(t)
 	defer srv.Close()
@@ -244,7 +246,7 @@ func TestClawbandHTMLResponseExplainsItself(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(404)
-		w.Write([]byte(`<!DOCTYPE html><html lang="en" class="example"><head>`))
+		w.Write([]byte(`<!DOCTYPE html><html lang="en"><head>`))
 	}))
 	defer srv.Close()
 
@@ -264,19 +266,19 @@ func TestClawbandHTMLResponseExplainsItself(t *testing.T) {
 // each {"service": {...}} envelope into a cursor-paged {"services": [...]}
 // object and reports region/plan under serviceDetails. Assuming passthrough —
 // as the Vultr and Hetzner connectors do — produced a decode error that emptied
-// the Render inventory, which reconcile then read as seven deleted services.
+// the Render inventory, which reconcile could read as deleted services.
 //
-// These fixtures use synthetic gateway responses.
+// Example gateway responses with Render's service and database envelopes.
 func TestClawbandRenderRealPayloadShape(t *testing.T) {
 	g := &stubGateway{
-		tools: []string{"render_list_services__globex", "render_list_postgres__globex"},
+		tools: []string{"render_list_services__personal", "render_list_postgres__personal"},
 		results: map[string]string{
-			"render_list_services__globex": `{"next_cursor":"page-web","services":[
+			"render_list_services__personal": `{"next_cursor":"cursor-services","services":[
 				{"id":"srv-example-web","name":"acme-prod-web","type":"web_service",
 				 "branch":"master","repo":"https://github.com/example-org/acme",
 				 "suspended":"not_suspended",
 				 "serviceDetails":{"plan":"free","region":"oregon"}}]}`,
-			"render_list_postgres__globex": `{"next_cursor":"page-db","postgres":[
+			"render_list_postgres__personal": `{"next_cursor":"cursor-postgres","postgres":[
 				{"id":"dpg-example-db","name":"acme-prod-db",
 				 "status":"suspended","region":"oregon","plan":"basic_256mb"}]}`,
 		},
@@ -312,5 +314,27 @@ func TestClawbandRenderRealPayloadShape(t *testing.T) {
 	db := got[1]
 	if db.Kind != "postgres" || db.Status != "suspended" || db.Size != "basic_256mb" {
 		t.Errorf("postgres mismapped: %+v", db)
+	}
+}
+
+// Clawband refuses a tools/call outside an MCP session unless it carries an
+// Idempotency-Key, and a key reused across calls would replay the first
+// call's result.
+func TestClawbandCallsCarryDistinctIdempotencyKeys(t *testing.T) {
+	g := &stubGateway{
+		tools:   []string{"vultr_list_instances__a", "vultr_list_instances__b"},
+		results: map[string]string{"vultr_list_instances__a": `{"instances":[]}`, "vultr_list_instances__b": `{"instances":[]}`},
+	}
+	srv := g.server(t)
+	defer srv.Close()
+	provs, err := DetectClawband(srv.URL, "tok")
+	if err != nil || len(provs) != 1 {
+		t.Fatalf("detect: %v %v", provs, err)
+	}
+	if _, err := provs[0].List(); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.keys) != 2 || g.keys[0] == "" || g.keys[0] == g.keys[1] {
+		t.Errorf("each call needs its own key, got %q", g.keys)
 	}
 }
