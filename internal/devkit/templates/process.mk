@@ -1,4 +1,4 @@
-# The development contract, for a project that is not containerised.
+# The development contract, for a project that is not containerized.
 #
 # `up` has to do by hand what `docker compose up --wait` does for everyone else:
 # start the dependency, start the process, and **poll until it actually answers**

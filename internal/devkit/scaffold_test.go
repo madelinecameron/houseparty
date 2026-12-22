@@ -360,3 +360,26 @@ func TestNoInferredTestCommandScaffoldsDisabled(t *testing.T) {
 		t.Error("enabled with no test command; every turn in a fresh repo would block")
 	}
 }
+
+func TestTheArchitectureHintIsInUSEnglish(t *testing.T) {
+	// Agents mirror the dialect of what they read first, and this file is read
+	// early in every new repo, so a British spelling here spreads fleet-wide.
+	plan, _ := Render(Scaffold{Dir: "/code/thing", Shape: ShapeHybrid, Project: "thing",
+		Port: 4321, Health: "/status", Test: "t", Run: "r"})
+	var body string
+	for _, f := range plan.Files {
+		if filepath.Base(f.Path) == "ARCHITECTURE_HINT.md" {
+			body = f.Content
+		}
+	}
+	if !strings.Contains(body, "US English") {
+		t.Error("hint never calls out US English")
+	}
+	lower := strings.ToLower(body)
+	for _, uk := range []string{"colour", "judgement", "modelling", "initialis",
+		"normalis", "behaviour", "organis", "catalogue", "containeris"} {
+		if strings.Contains(lower, uk) {
+			t.Errorf("hint contains British spelling %q", uk)
+		}
+	}
+}
