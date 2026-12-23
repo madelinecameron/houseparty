@@ -385,7 +385,7 @@ otherwise. If the service never passes, houseparty redeploys what ran before:
   again on its old image, and `up` waits for it the same way the deploy did.
 
 The deploy is recorded as failed either way. When the rollback worked, the
-history record has `rolled_back: true` and `rolled_back_to`, `houseparty
+history record has `rolled_back: true`, `rolled_back_to` and `rolled_back_at`, `houseparty
 history` shows it as `rolled back`, and the metric's `outcome` label is
 `rolled_back` rather than `failed`. Then houseparty checks health again and
 says if the old revision is unhealthy too. A first deploy, or a box with no
@@ -424,9 +424,10 @@ job runs it after a merge.
   on its own also serves as the work reference.
 - The result is a second local history record (`kind: watch`, `deploy_id`),
   and one sample of `houseparty_deploy_watch_total{project,env,service,result}`.
-  Poppy gets the original deploy record with its updated `watch` field.
-  `houseparty history --local --json -n 0` reads the same joined records from
-  the local log.
+  Poppy gets the original deploy record with its updated `watch` field, and,
+  when the watch rolled back, `rolled_back`, `rolled_back_to` and
+  `rolled_back_at`. `houseparty history --local --json -n 0` reads the same
+  joined records from the local log.
 
 Exit codes: 0 passed, 1 deploy failed, 3 rolled back and healthy, 4 rollback
 failed or the old revision is unhealthy too, 5 inconclusive, 6 failed with
@@ -736,6 +737,43 @@ Names resolve by exact match, then unambiguous prefix, then subsequence — so
 
 `status`, `cost` and `tags` operate on a whole env and will tell you so rather
 than quietly ignoring a service argument; `find` and `provenance` accept one.
+
+### The deploy record
+
+`houseparty history --json` prints the deploy records as a JSON array, newest
+first, with each watch result folded into the deploy it belongs to
+(`~/.houseparty/deploys.jsonl` holds the raw records, one per line). Tooling
+that traces a problem back to the change that caused it reads these fields
+([internal/history/history.go](internal/history/history.go)); commits are full
+SHAs, shortened here:
+
+```json
+{
+  "id": "9f2c1d7a0b3e4f51",
+  "time": "2026-12-23T10:00:00Z",
+  "project": "acme", "env": "prod", "service": "web",
+  "ok": true,
+  "repo": "git@github.com:example-org/acme.git", "branch": "main",
+  "revision": "c3c3c3c",
+  "previous_revision": "a1a1a1a",
+  "commits": ["b2b2b2b", "c1c1c1c", "c3c3c3c"],
+  "rolled_back": true,
+  "rolled_back_to": "a1a1a1a",
+  "rolled_back_at": "2026-12-23T10:04:12Z",
+  "health_check": true
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | the deploy id |
+| `time` | when the deploy started (UTC) |
+| `ok` | whether the deploy itself succeeded |
+| `revision` | the commit the service runs after a successful deploy |
+| `previous_revision` | the revision of the service's last successful deploy before this one that was not rolled back; left out for a first deploy and for a deploy that failed, including one rolled back at deploy time |
+| `commits` | the commits this deploy ships that `previous_revision` did not, oldest first, from GitHub's compare; left out when `previous_revision` is, and for a source not on GitHub |
+| `rolled_back`, `rolled_back_to`, `rolled_back_at` | the deploy was replaced by what ran before, with that revision or image id, at that time; set by a rollback at deploy time or by its watch, and left out otherwise |
+| `health_check` | whether the service declared a `health` check (`http`, `tcp` or `cmd`) when deployed; always present, `false` when it had none |
 
 ## The idealized stack (`init`)
 

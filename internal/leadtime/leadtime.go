@@ -46,6 +46,10 @@ type Report struct {
 	MergeToDeploy []time.Duration
 	// PRs are the numbers of those pull requests, in the same order.
 	PRs []int
+	// Commits are the SHAs the deploy ships and the previous one did not,
+	// oldest first as GitHub's compare lists them. Empty when previous is
+	// unknown or the same commit.
+	Commits []string
 }
 
 // GitHubRepo returns "owner/name" for a GitHub remote URL in https, ssh or
@@ -87,9 +91,14 @@ func Measure(ctx context.Context, get Getter, repo, branch, previous, deployed s
 		return report, nil
 	}
 
-	shipped, oldest, err := commitsBetween(ctx, get, repo, previous, deployed)
-	if err != nil || len(shipped) == 0 {
+	commits, oldest, err := commitsBetween(ctx, get, repo, previous, deployed)
+	if err != nil || len(commits) == 0 {
 		return report, err
+	}
+	report.Commits = commits
+	shipped := map[string]bool{}
+	for _, sha := range commits {
+		shipped[sha] = true
 	}
 	report.MergeToDeploy, report.PRs, err = mergedInto(ctx, get, repo, branch, shipped, oldest, deployedAt)
 	return report, err
@@ -121,10 +130,10 @@ const (
 	maxPullPages = 5
 )
 
-// commitsBetween lists the commits deployed has and previous does not, and
-// the oldest committer date among them.
-func commitsBetween(ctx context.Context, get Getter, repo, previous, deployed string) (map[string]bool, time.Time, error) {
-	shipped := map[string]bool{}
+// commitsBetween lists the commits deployed has and previous does not, oldest
+// first, and the oldest committer date among them.
+func commitsBetween(ctx context.Context, get Getter, repo, previous, deployed string) ([]string, time.Time, error) {
+	var commits []string
 	var oldest time.Time
 	for page := 1; page <= maxPages; page++ {
 		var c compare
@@ -133,16 +142,16 @@ func commitsBetween(ctx context.Context, get Getter, repo, previous, deployed st
 			return nil, time.Time{}, err
 		}
 		for _, cm := range c.Commits {
-			shipped[strings.ToLower(cm.SHA)] = true
+			commits = append(commits, strings.ToLower(cm.SHA))
 			if d := cm.Commit.Committer.Date; oldest.IsZero() || d.Before(oldest) {
 				oldest = d
 			}
 		}
-		if len(c.Commits) < perPage || len(shipped) >= c.TotalCommits {
+		if len(c.Commits) < perPage || len(commits) >= c.TotalCommits {
 			break
 		}
 	}
-	return shipped, oldest, nil
+	return commits, oldest, nil
 }
 
 // mergedInto pages through pull requests closed into branch, most recently

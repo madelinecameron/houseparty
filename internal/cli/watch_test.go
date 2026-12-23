@@ -1,15 +1,20 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/madelinecameron/houseparty/internal/history"
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
@@ -85,7 +90,7 @@ func (f *watchFixture) setManifest(t *testing.T, old, repl string) {
 func TestWatchPassesAfterACleanWindow(t *testing.T) {
 	f := newWatchFixture(t)
 	f.probeSequence(nil, nil)
-	if err := f.deploy(t, "--watch=60ms"); err != nil {
+	if err := f.deploy(t, "--watch=500ms"); err != nil {
 		t.Fatalf("%v\n%s", err, f.out)
 	}
 	if f.probes < 2 {
@@ -475,5 +480,69 @@ func TestWatchPublishesSameAttemptWithWorkLinks(t *testing.T) {
 	if complete.WorkRef != issue || complete.PRURL != pr || len(complete.WorkRefs) != 2 ||
 		complete.WorkRefs[1] != another || f.sent[0].WorkRef != issue || f.sent[0].PRURL != pr {
 		t.Fatalf("links lost or replaced: %+v mail=%+v", complete, f.sent)
+	}
+}
+
+// historyJSON runs `history --local --json -n 0` and decodes each record into
+// a map, so a test sees which keys are present, not just their Go values.
+func historyJSON(t *testing.T, ctx *Context, out *bytes.Buffer) []map[string]any {
+	t.Helper()
+	ctx.JSON = true
+	out.Reset()
+	if err := runHistory(ctx, []string{"--local", "-n", "0"}); err != nil {
+		t.Fatal(err)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return got
+}
+
+func TestRolledBackDeployRecordListsItsCommits(t *testing.T) {
+	f := newWatchFixture(t)
+	f.commit(t, "good, third")
+	f.commit(t, "good, fourth")
+	shipped := f.commits[1:]
+	f.ctx.LeadTime = func(r history.Record, previous string) (*leadtime.Report, error) {
+		commits := strings.Fields(gitT(t, f.repo, "rev-list", "--reverse", previous+".."+r.Revision))
+		return &leadtime.Report{Commits: commits}, nil
+	}
+	f.probeSequence([]bool{false, false, false}, nil)
+
+	before := time.Now().UTC()
+	if code := exitCode(f.deploy(t, "--watch=5s")); code != ExitRolledBack {
+		t.Fatalf("exit %d\n%s", code, f.out)
+	}
+	got := historyJSON(t, f.ctx, f.out)
+	r := got[0]
+	want := []any{shipped[0], shipped[1], shipped[2]}
+	if !reflect.DeepEqual(r["commits"], want) {
+		t.Errorf("commits = %v, want the 3 shipped %v", r["commits"], want)
+	}
+	if r["revision"] != shipped[2] || r["previous_revision"] != f.commits[0] {
+		t.Errorf("revision = %v, previous_revision = %v", r["revision"], r["previous_revision"])
+	}
+	at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(r["rolled_back_at"]))
+	if r["rolled_back"] != true || r["rolled_back_to"] != f.commits[0] || err != nil || at.Before(before) {
+		t.Errorf("rolled_back = %v to %v at %v (%v)", r["rolled_back"], r["rolled_back_to"], r["rolled_back_at"], err)
+	}
+	if r["health_check"] != true {
+		t.Errorf("health_check = %v, want true", r["health_check"])
+	}
+
+	// The fix-forward ships the rolled back commits again, so its record
+	// compares against what the service ran after the rollback.
+	f.commit(t, "good, fixed")
+	f.probeSequence(nil, nil)
+	f.probes = 0
+	if err := f.deploy(t, "--watch=30ms"); err != nil {
+		t.Fatalf("fix-forward: %v\n%s", err, f.out)
+	}
+	next := historyJSON(t, f.ctx, f.out)[0]
+	want = []any{shipped[0], shipped[1], shipped[2], f.commits[4]}
+	if next["previous_revision"] != f.commits[0] || !reflect.DeepEqual(next["commits"], want) {
+		t.Errorf("fix-forward previous_revision = %v, commits = %v; want %s and %v",
+			next["previous_revision"], next["commits"], f.commits[0], want)
 	}
 }

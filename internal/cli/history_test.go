@@ -446,3 +446,44 @@ func TestDeploySkipsLeadTimeWithoutARevision(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+func TestDeployWithoutAHealthCheckRecordsFalse(t *testing.T) {
+	isolatedHome(t)
+	fakeSSH(t)
+	t.Setenv("HP_TEST_STRIPE", "s")
+	t.Setenv("HP_TEST_DB", "d")
+	ctx, out := deployCtx(t, secrets.Default())
+	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got := historyJSON(t, ctx, out)
+	if len(got) != 1 {
+		t.Fatalf("records = %v", got)
+	}
+	if v, ok := got[0]["health_check"]; !ok || v != false {
+		t.Errorf("health_check = %v (present %v); want false, not missing", v, ok)
+	}
+	if _, ok := got[0]["rolled_back"]; ok {
+		t.Errorf("a deploy that was not rolled back has rolled_back = %v", got[0]["rolled_back"])
+	}
+}
+
+func TestPreviousRevisionSkipsDeploysTheirWatchReverted(t *testing.T) {
+	isolatedHome(t)
+	at := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	svc := history.Record{Project: "p", Env: "e", Service: "s", OK: true}
+	good, reverted := svc, svc
+	good.ID, good.Time, good.Revision = "a", at, "aaa"
+	// A fleet record published before rolled_back was joined in: only its
+	// watch says it was reverted.
+	reverted.ID, reverted.Time, reverted.Revision = "b", at.Add(time.Hour), "bbb"
+	reverted.Watch = &history.Watch{State: history.WatchDone, Result: history.ResultRolledBack, RolledBackTo: "aaa"}
+	ctx := &Context{FleetDeploys: func(time.Duration) ([]history.Record, error) {
+		return []history.Record{good, reverted}, nil
+	}}
+	next := svc
+	next.ID, next.Time = "c", at.Add(2*time.Hour)
+	if got := ctx.previousRevision(next); got != "aaa" {
+		t.Errorf("previous revision = %q, want aaa, what ran after the revert", got)
+	}
+}

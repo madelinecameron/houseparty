@@ -277,9 +277,14 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *
 		Duration:     now(ctx).Sub(start),
 		User:         os.Getenv("USER"),
 		Version:      Version,
+		HealthCheck:  hasHealth(svc),
 	}
 	if deployErr != nil {
 		r.Error = deployErr.Error()
+	}
+	if rolledBack {
+		at := now(ctx).UTC()
+		r.RolledBackAt = &at
 	}
 	r.Machine = poppybridge.MachineName()
 	if svc.Source != nil {
@@ -300,9 +305,12 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *
 	if r.ID == "" {
 		r.ID = history.NewID(r)
 	}
-	var lt *leadtime.Report
-	if ctx.PushMetrics != nil {
-		lt = ctx.measureLeadTime(r)
+	if r.Revision != "" {
+		r.PreviousRevision = ctx.previousRevision(r)
+	}
+	lt := ctx.measureLeadTime(r)
+	if lt != nil {
+		r.Commits = lt.Commits
 	}
 	if r.PRURL == "" {
 		r.PRURL = prURL(r, lt)
@@ -337,13 +345,12 @@ func (ctx *Context) publishDeploy(r history.Record) {
 }
 
 // measureLeadTime runs LeadTime for a successful deploy whose revision and
-// source repo are known, against the revision the previous successful deploy
-// of the service recorded. It warns and returns nil when that fails.
+// source repo are known, against r.PreviousRevision. It warns and returns nil when that fails.
 func (ctx *Context) measureLeadTime(r history.Record) *leadtime.Report {
 	if ctx.LeadTime == nil || !r.OK || r.Revision == "" || r.Repo == "" {
 		return nil
 	}
-	lt, err := ctx.LeadTime(r, ctx.previousRevision(r))
+	lt, err := ctx.LeadTime(r, r.PreviousRevision)
 	if err != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn("could not measure merge-to-deploy: "+err.Error()))
 		return nil
@@ -352,7 +359,9 @@ func (ctx *Context) measureLeadTime(r history.Record) *leadtime.Report {
 }
 
 // previousRevision is the revision recorded by the last successful deploy of
-// r's service before r, from this machine's log and the fleet's.
+// r's service before r, from this machine's log and the fleet's. A deploy its
+// watch reverted is skipped: the service went back to what ran before it. A
+// fleet record from before RolledBack was joined in still has Watch.
 func (ctx *Context) previousRevision(r history.Record) string {
 	all, _, _ := history.Read(history.Path(config.ConfigDir()))
 	if ctx.FleetDeploys != nil {
@@ -361,8 +370,9 @@ func (ctx *Context) previousRevision(r history.Record) string {
 		}
 	}
 	prev := history.Record{}
-	for _, p := range all {
-		if p.OK && !p.IsWatch() && p.Revision != "" && p.ID != r.ID && p.Time.Before(r.Time) &&
+	for _, p := range history.Join(all, now(ctx)) {
+		reverted := p.RolledBack || (p.Watch != nil && p.Watch.RolledBackTo != "")
+		if p.OK && !reverted && p.Revision != "" && p.ID != r.ID && p.Time.Before(r.Time) &&
 			p.Project == r.Project && p.Env == r.Env && p.Service == r.Service && p.Time.After(prev.Time) {
 			prev = p
 		}

@@ -33,18 +33,31 @@ type Record struct {
 	// Repo and Branch are the service's declared source. Revision is the
 	// commit read back from the service after a successful deploy; it is empty
 	// when the service declares no way to read one or the read failed.
-	Repo     string   `json:"repo,omitempty"`
-	Branch   string   `json:"branch,omitempty"`
-	Revision string   `json:"revision,omitempty"`
-	WorkRef  string   `json:"work_ref,omitempty"`
-	WorkRefs []string `json:"work_refs,omitempty"`
-	PRURL    string   `json:"pr_url,omitempty"`
+	Repo     string `json:"repo,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	// PreviousRevision is the revision of the service's last successful
+	// deploy before this one, and Commits the SHAs this deploy ships that it
+	// did not, oldest first. Commits is read from GitHub, so it is empty for
+	// a source that is not on GitHub or when GitHub could not be asked.
+	PreviousRevision string   `json:"previous_revision,omitempty"`
+	Commits          []string `json:"commits,omitempty"`
+	WorkRef          string   `json:"work_ref,omitempty"`
+	WorkRefs         []string `json:"work_refs,omitempty"`
+	PRURL            string   `json:"pr_url,omitempty"`
 
 	// RolledBackTo is what a deploy with rollback tried to put back after its
 	// health check failed: a commit or an image id. RolledBack is true when
-	// that redeploy succeeded. Either way the deploy itself is not OK.
-	RolledBackTo string `json:"rolled_back_to,omitempty"`
-	RolledBack   bool   `json:"rolled_back,omitempty"`
+	// that redeploy succeeded, and RolledBackAt is when. A deploy rolled back
+	// at once is not OK; one rolled back by its watch is OK and gets these
+	// fields from the watch record through Join.
+	RolledBackTo string     `json:"rolled_back_to,omitempty"`
+	RolledBack   bool       `json:"rolled_back,omitempty"`
+	RolledBackAt *time.Time `json:"rolled_back_at,omitempty"`
+
+	// HealthCheck is whether the service declared a health check (http, tcp
+	// or cmd) when it was deployed. Always present, so false means none.
+	HealthCheck bool `json:"health_check"`
 
 	// Watch is set on a deploy run with --watch. The result arrives later as
 	// a second record of kind KindWatch whose DeployID is this record's ID;
@@ -247,6 +260,10 @@ func JoinWatch(dep, finished Record) Record {
 	watch.FinishedAt = &at
 	watch.RolledBackTo = finished.RolledBackTo
 	dep.Watch = &watch
+	dep.RolledBack, dep.RolledBackTo, dep.RolledBackAt = false, finished.RolledBackTo, nil
+	if finished.RolledBackTo != "" {
+		dep.RolledBack, dep.RolledBackAt = true, &at
+	}
 	return dep
 }
 

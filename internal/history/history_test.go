@@ -153,3 +153,39 @@ func TestJoinPreservesNewerResultAndOriginalAttempt(t *testing.T) {
 		t.Fatalf("second attempt = %+v", got[1])
 	}
 }
+
+func TestJoinMarksARevertedDeployRolledBackEvenWhenTheOldRevisionIsUnhealthy(t *testing.T) {
+	at := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	dep := Record{ID: "d1", Time: at, Project: "p", Env: "e", Service: "s", OK: true,
+		Watch: &Watch{State: WatchWatching, Until: at.Add(time.Hour)}}
+	for _, tc := range []struct {
+		result, to string
+		want       bool
+	}{
+		{ResultRolledBack, "aaa", true},
+		{ResultRollbackFailed, "aaa", true}, // reverted, then unhealthy
+		{ResultRollbackFailed, "", false},   // the revert itself failed
+		{ResultFailed, "", false},
+	} {
+		w := Record{Kind: KindWatch, DeployID: "d1", Time: at.Add(time.Minute), Project: "p", Env: "e", Service: "s",
+			Result: tc.result, RolledBackTo: tc.to}
+		got := JoinWatch(dep, w)
+		if got.RolledBack != tc.want || (got.RolledBackAt != nil) != tc.want || got.RolledBackTo != tc.to {
+			t.Errorf("%s to %q: rolled_back = %v at %v to %q", tc.result, tc.to, got.RolledBack, got.RolledBackAt, got.RolledBackTo)
+		}
+	}
+}
+
+func TestJoinTakesRollbackFieldsFromTheNewestResult(t *testing.T) {
+	at := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	dep := Record{ID: "d1", Time: at, Project: "p", Env: "e", Service: "s", OK: true,
+		Watch: &Watch{State: WatchWatching, Until: at.Add(time.Hour)}}
+	watch := func(min int, result, to string) Record {
+		return Record{Kind: KindWatch, DeployID: "d1", Time: at.Add(time.Duration(min) * time.Minute),
+			Project: "p", Env: "e", Service: "s", Result: result, RolledBackTo: to}
+	}
+	got := JoinWatch(JoinWatch(dep, watch(1, ResultRolledBack, "aaa")), watch(2, ResultInconclusive, ""))
+	if got.RolledBack || got.RolledBackTo != "" || got.RolledBackAt != nil {
+		t.Errorf("a newer result without a revert kept rolled_back = %v to %q at %v", got.RolledBack, got.RolledBackTo, got.RolledBackAt)
+	}
+}
