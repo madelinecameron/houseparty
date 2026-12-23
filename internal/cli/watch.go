@@ -53,6 +53,9 @@ type watchOpts struct {
 	notify   []string
 	workRefs []string
 	prURL    string
+	// force restarts a draining service when its wait ends with work still
+	// running, instead of deferring the deploy.
+	force bool
 }
 
 // parseWatchFlags takes deploy's watch flags out of args. --watch alone means
@@ -87,6 +90,8 @@ func parseWatchFlags(args *[]string) (watchOpts, error) {
 				return o, fmt.Errorf("--watch wants a duration like 15m, got %q", strings.TrimPrefix(a, "--watch="))
 			}
 			o.enabled, o.window = true, d
+		case a == "--force":
+			o.force = true
 		case a == "--notify" || strings.HasPrefix(a, "--notify="):
 			v, err := value(&i, "--notify")
 			if err != nil {

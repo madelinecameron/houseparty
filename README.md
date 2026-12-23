@@ -430,7 +430,42 @@ job runs it after a merge.
 
 Exit codes: 0 passed, 1 deploy failed, 3 rolled back and healthy, 4 rollback
 failed or the old revision is unhealthy too, 5 inconclusive, 6 failed with
-no revert.
+no revert, 7 deferred (below).
+
+#### Letting a service finish its work
+
+A service that loses work when it stops declares a `restart:` block. Before a
+deploy over ssh, or a `restart-service --unhealthy`, houseparty tells it a
+restart is coming and waits for it, on the box and holding the deploy lock:
+
+```yaml
+restart:
+  drain: {cmd: queue drain}                # or {url: http://127.0.0.1:9000/drain}
+  ready: {url: http://127.0.0.1:9000/drain}
+  resume: {cmd: queue resume}
+  wait: 10m                                  # the default
+```
+
+1. `drain` (a command, or a POST to the URL) tells the service to take no new
+   work. A command answers by finishing within 10 seconds, a URL with a 2xx.
+   A service that does not answer gets no wait.
+2. Every 5 seconds houseparty asks `ready` (a command's output, or a GET) for
+   `{"ready": bool, "running": n, "detail": "..."}`, with `ready` as the first
+   key, and prints each new answer. A failed command or a non-2xx answer is
+   not ready. A unit or container that stops by itself counts as ready.
+3. When it is ready, or `wait` ends, the deploy or restart goes on with the
+   service's normal stop signal and time limit.
+4. A restart that does not go ahead calls `resume`. A deploy calls `resume`
+   when it ends, whatever happened, because a deploy that changes nothing
+   leaves the old process running. The new process must start unpaused.
+
+A drained deploy needs `flock` on the box. When `wait` ends with work still
+running, a deploy calls `resume`, changes nothing and exits 7 (deferred); `--force` deploys anyway. A
+`restart-service --unhealthy` restarts anyway. A unit that has already failed
+or exited is not drained, and a rollback does not drain. Each drain writes
+`houseparty_drain_total` and `houseparty_drain_wait_seconds` with a `result`
+of `ready`, `exited`, `timeout` or `no_answer` (`internal/metrics`). The shell
+is `drainStep.shell` in `internal/cli/drain.go`.
 
 #### Guarded service restart
 
@@ -460,7 +495,9 @@ The guard acquires the deploy lock without waiting and checks the marker under
 that lock. Without a flag, the unit must be `failed` or the container `exited`
 or `dead`. For a service that runs but is hung, pass `--unhealthy http|tcp|cmd`
 to name its failing health check; the box runs that check again under the lock
-and refuses when it passes. The guard stores the action ID's
+and refuses when it passes. A service with a `restart:` block is drained first
+(see above). The receipt of a `restart-service` without `--guard` names the
+drain's result in `drain`; the `--guard` session's receipts do not. The guard stores the action ID's
 receipt before it restarts. Repeat the exact request with
 `--status` to look up the receipt without acting. An applied receipt includes
 `applied_at`. A missing receipt with the matching passed marker reports
@@ -477,7 +514,7 @@ For an Operator provider session, pass `--json` and append
 `--guard --expect-unit <unit>` to the same command. A compose target's unit
 is `compose:<service>`. The box holds the canonical
 lock throughout the session and bounds the session to five minutes with
-`timeout`. The first JSON line has state `ready`. Send a newline-terminated
+`timeout`, extended by the service's drain `wait`. The first JSON line has state `ready`. Send a newline-terminated
 `check` to recheck the marker and get another `ready` receipt with the same
 binding. Send at most one `apply` or `status` for the action receipt, and send
 `release` to close the session. This lets the client obtain evidence and
@@ -537,7 +574,9 @@ services:
 - Each of a service's `checks` needs a `cmd`; its `timeout` is at most `5m`.
   A check runs on the service's host, as its `user` unless the check names one.
 - `status: suspended` or `retired` needs a `status_reason`.
-- `restart: never` keeps `restart-service` from restarting a service.
+- `restart: never` keeps `restart-service` from restarting a service. A
+  `restart:` mapping declares a drain instead (see Letting a service finish
+  its work).
 - Machines, services and named jobs can declare `status: suspended` with an
   optional `until` timestamp in RFC 3339 format. The deadline tells the
   Operator when to reconcile the hold. The registry continues to publish

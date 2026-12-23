@@ -44,6 +44,17 @@
 // Like the others it is one sample per watch, not a running counter:
 //
 //	sum by (result) (count_over_time(houseparty_deploy_watch_total[7d]))
+//
+// A restart or deploy that drains the service first writes two samples,
+// stamped with when the drain ended:
+//
+//	houseparty_drain_total{project,env,service,result}         1
+//	houseparty_drain_wait_seconds{project,env,service,result}  how long it waited
+//
+// result is ready, exited, timeout or no_answer:
+//
+//	sum by (service, result) (count_over_time(houseparty_drain_total[7d]))
+//	max by (service) (max_over_time(houseparty_drain_wait_seconds[7d]))
 package metrics
 
 import (
@@ -128,6 +139,27 @@ func LeadTimeLines(r history.Record, lt *leadtime.Report) string {
 func WatchLines(r history.Record) string {
 	return fmt.Sprintf("houseparty_deploy_watch_total{project=\"%s\",env=\"%s\",service=\"%s\",result=\"%s\"} 1 %d\n",
 		escape(r.Project), escape(r.Env), escape(r.Service), escape(r.Result), r.Time.UnixMilli())
+}
+
+// Drain is one drain before a restart or deploy.
+type Drain struct {
+	Project, Env, Service, Result string
+	Waited                        time.Duration
+	Time                          time.Time
+}
+
+// DrainLines renders a drain's samples.
+func DrainLines(d Drain) string {
+	labels := fmt.Sprintf(`project="%s",env="%s",service="%s",result="%s"`,
+		escape(d.Project), escape(d.Env), escape(d.Service), escape(d.Result))
+	ms := d.Time.UnixMilli()
+	return fmt.Sprintf("houseparty_drain_total{%s} 1 %d\nhouseparty_drain_wait_seconds{%s} %g %d\n",
+		labels, ms, labels, d.Waited.Seconds(), ms)
+}
+
+// PushDrain sends a drain's samples to base.
+func PushDrain(ctx context.Context, client *http.Client, base string, d Drain) error {
+	return post(ctx, client, base, DrainLines(d))
 }
 
 // Push sends a deploy's samples, and what leadtime measured for it when lt is

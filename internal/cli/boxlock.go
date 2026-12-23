@@ -39,6 +39,8 @@ type boxLock struct {
 	// restartCheck, when set, is the health check a restart must see fail.
 	restartCheck string
 	recovery     *recoverySource
+	// drain, when set, runs before the deploy or restart stops the service.
+	drain *drainStep
 	// guard makes the shell refuse, with exitSuperseded, unless the marker
 	// still names deployID. A rollback sets it, so it re-reads the box while
 	// holding the lock and never reverts a newer deploy.
@@ -70,14 +72,20 @@ func (l *boxLock) acquire(wait string, required bool) string {
 }
 
 // lockedShell wraps a remote ["sh", "-c", inner] so it runs holding the
-// service's flock. A deploy first writes the marker (service, revision,
+// service's flock, after the service's drain when it declares one. A deploy first writes the marker (service, revision,
 // deploy id), so a rollback of this deploy, which checks the marker, works
 // even when the deploy itself failed half way. A guarded service requires flock.
 func lockedShell(cmd []string, l *boxLock) []string {
 	inner := cmd[len(cmd)-1]
 	marker := l.markerPath()
 	var b strings.Builder
-	b.WriteString(l.acquire(fmt.Sprintf("-w %d", lockWait), l.restartUnit != ""))
+	b.WriteString(l.acquire(fmt.Sprintf("-w %d", lockWait), l.restartUnit != "" || (l.drain != nil && !l.guard)))
+	// A rollback does not drain: it puts back what a failed deploy replaced.
+	// A deferred deploy exits before it writes the marker. A drained deploy
+	// resumes the service when it exits, for a deploy that replaced nothing.
+	if l.drain != nil && !l.guard {
+		b.WriteString(l.drain.shell())
+	}
 	if l.guard {
 		fmt.Fprintf(&b, `cur=$(cut -d' ' -f3 "%s" 2>/dev/null); [ "$cur" = %s ] || { echo "houseparty: %s was deployed again (deploy $cur); not rolling back" >&2; exit %d; }; `,
 			marker, shellquote.Quote(l.deployID), l.service, exitSuperseded)

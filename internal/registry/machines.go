@@ -192,9 +192,7 @@ func validateServiceMeta(add func(string, ...any), e *Env, s *Service, where str
 		}
 	}
 	validateStatus(add, where, s.Status, s.StatusReason, s.Until)
-	if s.Restart != "" && s.Restart != "never" {
-		add("%s: restart %q must be never or left out", where, s.Restart)
-	}
+	validateRestart(add, where, s.Restart)
 	self := e.Project + "/" + e.Env + "/" + s.Name
 	seen := map[string]bool{}
 	for _, dep := range s.DependsOn {

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,7 +25,7 @@ import (
 
 var cmdDeploy = &Command{
 	Name:  "deploy",
-	Args:  "<project> <env> [service] [--watch[=<dur>]] [--notify <address>]...",
+	Args:  "<project> <env> [service] [--force] [--watch[=<dur>]] [--notify <address>]...",
 	Short: "Deploy a service (or every deployable service in an env)",
 	Long: `Run the deploy method declared on a service: docker compose (over ssh on the
 target box), a Render deploy, a custom script, or files (a git archive of
@@ -54,13 +55,18 @@ service to each address when the watch ends, whatever the result; a failed
 send is only a warning. --work-ref <ref> (repeatable) links the work to the
 deploy, and --pr-url <url> names the deployed pull request.
 
+A service with a restart: block is drained first: told a restart is coming,
+then waited for until it is ready or restart.wait ends. If work still runs
+then, the deploy is deferred (exit 7) unless --force is given.
+
 Exit codes with --watch:
   0  watch passed
   1  deploy failed
   3  watch failed and the service was rolled back; the old revision is healthy
   4  rollback failed, or the old revision is unhealthy too
   5  inconclusive: unreachable, superseded by a newer deploy, or stopped
-  6  watch failed, no revert (deploy.rollback is off, or render/script)`,
+  6  watch failed, no revert (deploy.rollback is off, or render/script)
+  7  deferred: the service still had work running (with or without --watch)`,
 	Run: runDeploy,
 }
 
@@ -123,10 +129,15 @@ func runDeploy(ctx *Context, args []string) error {
 		fmt.Fprintln(ctx.Err, ui.Warn(restartErr.Error()))
 	}
 	reg, _ := ctx.Registry()
+	var deferred error
 	for i, svc := range targets {
 		start := now(ctx)
 		lock := newBoxLock(m.Env, svc, deployID(m.Env, svc, start))
 		lock.setRestart(restarts.target(reg, m.Env, svc))
+		if plans[i].Remote != nil {
+			ref := registry.Ref{Project: m.Env.Project, Env: m.Env.Env, Service: svc.Name}.String()
+			lock.drain = newDrainStep(m.Env, svc, restarts.unitOf(ref, svc), !wo.force)
+		}
 		if a := plans[i].Archive; a != nil {
 			lock.revision = a.Rev
 		}
@@ -139,6 +150,11 @@ func runDeploy(ctx *Context, args []string) error {
 			}
 		}
 		err := deployOne(ctx, svc, plans[i], stdins[i], lock)
+		if errors.Is(err, errDrainDeferred) {
+			deferred = &ExitError{Code: ExitDeferred, Err: fmt.Errorf("deploy %s deferred: it still had work running after %s, so nothing was changed; deploy again later, or pass --force",
+				svc.Name, svc.Restart.WaitOrDefault())}
+			break
+		}
 		rolledBackTo, rolledBack := "", false
 		if rollback {
 			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous, err, lock)
@@ -179,10 +195,12 @@ func runDeploy(ctx *Context, args []string) error {
 	if ctx.DryRun && wo.enabled && len(wo.notify) > 0 {
 		fmt.Fprintf(ctx.Out, "%s then sends %s to %s\n", ui.Dim("#"), DeployResultType, strings.Join(wo.notify, ", "))
 	}
-	if !wo.enabled || ctx.DryRun {
-		return nil
+	if wo.enabled && !ctx.DryRun && len(runs) > 0 {
+		if err := ctx.watchAll(runs, wo); err != nil {
+			return err
+		}
 	}
-	return ctx.watchAll(runs, wo)
+	return deferred
 }
 
 // deployID is the id recordDeploy gives the deploy of svc that starts at
@@ -461,6 +479,14 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 			fmt.Fprintf(ctx.Out, "%s docker login %s -u %s, password via stdin (redacted)\n",
 				ui.Dim("#"), l.Host, l.Username)
 		}
+		if d := lock.drainStep(); d != nil {
+			then := "defers the deploy"
+			if !d.deferOnTimeout {
+				then = "deploys anyway"
+			}
+			fmt.Fprintf(ctx.Out, "%s first drains %s on the box and waits up to %s for it to finish its work; then %s if it has not\n",
+				ui.Dim("#"), svc.Name, d.restart.WaitOrDefault(), then)
+		}
 		if svc.Deploy.Rollback {
 			fmt.Fprintf(ctx.Out, "%s then checks health for up to %s; if it stays unhealthy, rolls back to what runs now\n",
 				ui.Dim("#"), ctx.healthWithin())
@@ -494,10 +520,22 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 		c.Env = append(c.Env, k+"="+v)
 	}
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, ctx.Out, ctx.Err
+	// Only a drained deploy reads its stderr: a separate writer would copy
+	// stdout and stderr in two goroutines even when they share one writer.
+	var log *drainLog
+	if lock.drainStep() != nil {
+		log = &drainLog{w: ctx.Err}
+		c.Stderr = log
+	}
 	if stdin != nil {
 		c.Stdin = bytes.NewReader(stdin)
 	}
-	if err := c.Run(); err != nil {
+	err := c.Run()
+	ctx.recordDrain(lock.drainStep(), log)
+	if drainDeferred(err, lock.drainStep(), log) {
+		return errDrainDeferred
+	}
+	if err != nil {
 		return err
 	}
 	fmt.Fprintln(ctx.Err, ui.OK("deployed "+svc.Name))

@@ -38,9 +38,11 @@ var cmdRestartService = &Command{
 	Long: `Restarts the systemd unit or compose service of an internal service.
 Requires an exact service and a passed deploy watch. The unit or container must
 have failed, or with --unhealthy the named health check must fail on the box.
+An unhealthy service with a restart: block is drained first and restarted when
+it is ready or restart.wait ends.
 --status reads the action receipt without restarting the service.
 --guard with --json and --expect-unit opens a lock session for up to five
-minutes. Send check, apply or status, and release on separate lines.
+minutes plus the drain's wait. Send check, apply or status, and release on separate lines.
 The session starts with a JSON receipt. Each check and operation returns one
 more receipt. Release closes the session.
 --dry-run prints the planned request without connecting to the box.
@@ -104,7 +106,7 @@ func protectedHost(reg *registry.Registry, svc *registry.Service) bool {
 // The service's repo must be at stage internal and its machine of class
 // internal. A guarded_restarts entry overrides the unit of a files deploy.
 func (p *restartPolicy) target(reg *registry.Registry, env *registry.Env, svc *registry.Service) restartTarget {
-	if p == nil || reg == nil || svc.Restart == "never" || protectedHost(reg, svc) || svc.Source == nil {
+	if p == nil || reg == nil || (svc.Restart != nil && svc.Restart.Never) || protectedHost(reg, svc) || svc.Source == nil {
 		return restartTarget{}
 	}
 	repo, ok := leadtime.GitHubRepo(svc.Source.Repo)
@@ -147,7 +149,10 @@ func (p *restartPolicy) unitOf(ref string, svc *registry.Service) restartTarget 
 	case d.Method == "compose" && composeService.MatchString(d.Service) && d.Path != "":
 		return restartTarget{unit: "compose:" + d.Service, dir: d.Path}
 	case d.Method == "files":
-		unit := p.Restarts[ref].Unit
+		unit := ""
+		if p != nil {
+			unit = p.Restarts[ref].Unit
+		}
 		if unit == "" && svc.Logs != nil {
 			unit = svc.Logs.Unit
 		}
@@ -194,6 +199,7 @@ type restartReceipt struct {
 	ExpectedDeployID string     `json:"expected_deploy_id"`
 	Unit             string     `json:"unit"`
 	Unhealthy        string     `json:"unhealthy,omitempty"`
+	Drain            string     `json:"drain,omitempty"`
 	AppliedAt        *time.Time `json:"applied_at,omitempty"`
 }
 
@@ -266,6 +272,11 @@ func runRestartService(ctx *Context, args []string) error {
 			return fmt.Errorf("%s: %w", lock.service, err)
 		}
 	}
+	// A crashed service has nothing to drain; a running, unhealthy one does,
+	// and is restarted when wait ends whatever it still runs.
+	if req.unhealthy != "" {
+		lock.drain = newDrainStep(m.Env, m.Service, restartTarget{unit: lock.restartUnit, dir: lock.restartDir}, false)
+	}
 	if req.guard && req.expect != lock.restartUnit {
 		return fmt.Errorf("%s expected unit differs from the registry", lock.service)
 	}
@@ -274,7 +285,14 @@ func runRestartService(ctx *Context, args []string) error {
 		return ctx.runRestartGuard(m.Service, lock, r)
 	}
 	if !ctx.DryRun {
-		out, err := ctx.onBox(m.Service, lock.restart(r.ActionID, req.status))
+		argv, err := ctx.boxCommand(m.Service, lock.restart(r.ActionID, req.status))
+		if err != nil {
+			return err
+		}
+		log := &drainLog{w: ctx.Err}
+		out, err := outputTo(argv, log)
+		ctx.recordDrain(lock.drain, log)
+		r.Drain = log.result
 		if err != nil {
 			return restartError(err)
 		}
@@ -346,13 +364,18 @@ func (l *boxLock) restartOperation(status bool) string {
 		return b.String()
 	}
 	b.WriteString(l.restartPrecheck())
+	if l.drain != nil {
+		b.WriteString(l.drain.shell())
+	}
 	fmt.Fprintf(&b, `
 	umask 077
 	(set -C; printf '%%s\n' "$expected" >"$receipt") && sync -f "$receipt" || exit %d
 	%s </dev/null 9>&- >/dev/null || exit %d
+	%s
 	at=$(date -u '+%%Y-%%m-%%dT%%H:%%M:%%S.%%NZ') || exit %d
 	printf 'applied %%s\n' "$at" >>"$receipt" && sync -f "$receipt" || exit %d
-	printf 'applied %%s\n' "$at"`, exitReceiptUnknown, l.restartApply(), exitReceiptUnknown, exitReceiptUnknown, exitReceiptUnknown)
+	printf 'applied %%s\n' "$at"`, exitReceiptUnknown, l.restartApply(), exitReceiptUnknown, l.drain.keepDrained(),
+		exitReceiptUnknown, exitReceiptUnknown)
 	return b.String()
 }
 

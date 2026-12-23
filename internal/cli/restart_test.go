@@ -267,7 +267,9 @@ func TestRestartScopeRefusals(t *testing.T) {
 			s.Source.Repo = "https://github.com/o/new"
 		}},
 		{"no source repo", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Source = nil }},
-		{"restart never", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Restart = "never" }},
+		{"restart never", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) {
+			s.Restart = &registry.Restart{Never: true}
+		}},
 		{"production machine", func(r *registry.Registry, _ *registry.Service, _ *restartPolicy) {
 			r.Envs[0].Machines[0].Class = "production"
 		}},

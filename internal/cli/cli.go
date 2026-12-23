@@ -44,6 +44,8 @@ type Context struct {
 	// PushMetrics sends a recorded deploy, and what LeadTime measured for it
 	// (nil when nothing was), to the metrics store. Nil sends nothing.
 	PushMetrics func(history.Record, *leadtime.Report) error
+	// PushDrain sends a drain's result to the metrics store. Nil sends nothing.
+	PushDrain func(metrics.Drain) error
 	// LeadTime measures a successful deploy against its source branch, given
 	// the revision the service ran before ("" when unknown). Nil measures
 	// nothing.
@@ -255,6 +257,13 @@ func Main(args []string) int {
 			return err
 		}
 		return metrics.PushWatch(context.Background(), nil, u, r)
+	}
+	ctx.PushDrain = func(d metrics.Drain) error {
+		u, err := metrics.URL(ctx.serviceURL("metrics"))
+		if err != nil {
+			return err
+		}
+		return metrics.PushDrain(context.Background(), nil, u, d)
 	}
 	ctx.LeadTime = githubLeadTime
 	ctx.SendShipped = ctx.sendShipped

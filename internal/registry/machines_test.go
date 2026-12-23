@@ -5,6 +5,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const infraLXC = `
@@ -279,11 +282,54 @@ func TestValidateLogs(t *testing.T) {
 }
 
 func TestValidateRestart(t *testing.T) {
-	for restart, ok := range map[string]bool{"": true, "never": true, "always": false} {
-		e := &Env{Project: "p", Env: "e", Services: []*Service{{Name: "web", Connect: ConnectSSH, Host: "h", Restart: restart}}}
-		if err := e.Validate(); (err == nil) != ok {
-			t.Errorf("restart %q: err = %v", restart, err)
+	cmd := func(c string) *Probe { return &Probe{Cmd: c} }
+	drain := Restart{Drain: cmd("drain"), Ready: &Probe{URL: "http://127.0.0.1:9000/drain"}, Resume: cmd("undrain"), Wait: "10m"}
+	noReady := drain
+	noReady.Ready = nil
+	both := drain
+	both.Drain = &Probe{Cmd: "drain", URL: "http://x"}
+	badWait := drain
+	badWait.Wait = "soon"
+	for name, c := range map[string]struct {
+		restart *Restart
+		ok      bool
+	}{
+		"left out":    {nil, true},
+		"never":       {&Restart{Never: true}, true},
+		"drain":       {&drain, true},
+		"no ready":    {&noReady, false},
+		"cmd and url": {&both, false},
+		"bad wait":    {&badWait, false},
+	} {
+		e := &Env{Project: "p", Env: "e", Services: []*Service{{Name: "web", Connect: ConnectSSH, Host: "h", Restart: c.restart}}}
+		if err := e.Validate(); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestRestartReadsNeverOrADrain(t *testing.T) {
+	var s struct {
+		A, B *Restart
+	}
+	src := "a: never\nb:\n  drain: {cmd: appctl drain}\n  ready: {url: http://127.0.0.1:9000/drain}\n  resume: {cmd: appctl resume}\n  wait: 2m\n"
+	if err := yaml.Unmarshal([]byte(src), &s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.A.Never || s.A.Drains() {
+		t.Errorf("never = %+v", s.A)
+	}
+	if !s.B.Drains() || s.B.Drain.Cmd != "appctl drain" || s.B.Ready.URL == "" || s.B.WaitOrDefault() != 2*time.Minute {
+		t.Errorf("drain = %+v", s.B)
+	}
+	for _, bad := range []string{"a: always\n", "a: {drain: {cmd: d}, waIt: 2m}\n", "a: {drain: {comand: d}}\n"} {
+		if err := yaml.Unmarshal([]byte(bad), &s); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	out, err := yaml.Marshal(&s)
+	if err != nil || !strings.Contains(string(out), "a: never") {
+		t.Errorf("marshal = %q, %v", out, err)
 	}
 }
 

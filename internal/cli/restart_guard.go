@@ -56,11 +56,15 @@ func (l *boxLock) restartGuard(actionID string, window time.Duration) []string {
 }
 
 func (ctx *Context) runRestartGuard(svc *registry.Service, lock *boxLock, binding restartReceipt) error {
-	argv, err := ctx.boxCommand(svc, lock.restartGuard(binding.ActionID, restartGuardWindow))
+	window := restartGuardWindow + lock.drain.budget()
+	argv, err := ctx.boxCommand(svc, lock.restartGuard(binding.ActionID, window))
 	if err != nil {
 		return err
 	}
-	return streamRestartGuard(argv, ctx.In, ctx.Out, ctx.Err, binding, restartGuardWindow+10*time.Second)
+	log := &drainLog{w: ctx.Err}
+	err = streamRestartGuard(argv, ctx.In, ctx.Out, log, binding, window+10*time.Second)
+	ctx.recordDrain(lock.drain, log)
+	return err
 }
 
 func streamRestartGuard(argv []string, in io.Reader, out, stderr io.Writer, binding restartReceipt, window time.Duration) error {

@@ -71,8 +71,8 @@ func TestURLPrefersTheEnvironmentOverTheLookup(t *testing.T) {
 	if got, err := URL(lookup); err != nil || got != "http://registry.example:8428" {
 		t.Errorf("URL() = %q, %v", got, err)
 	}
-	t.Setenv(URLEnv, "https://metrics.example.invalid:8428")
-	if got, err := URL(lookup); err != nil || got != "https://metrics.example.invalid:8428" {
+	t.Setenv(URLEnv, "http://vm.example:8428")
+	if got, err := URL(lookup); err != nil || got != "http://vm.example:8428" {
 		t.Errorf("URL() = %q, %v", got, err)
 	}
 }
@@ -161,5 +161,16 @@ func TestWatchLines(t *testing.T) {
 	}
 	if strings.Contains(Lines(rec), "watch") {
 		t.Errorf("the deploy series must not change: %s", Lines(rec))
+	}
+}
+
+func TestDrainLines(t *testing.T) {
+	d := Drain{Project: "example-queue", Env: "dev", Service: "queue-worker", Result: "ready",
+		Waited: 95 * time.Second, Time: time.UnixMilli(1700000000123)}
+	want := `houseparty_drain_total{project="example-queue",env="dev",service="queue-worker",result="ready"} 1 1700000000123
+houseparty_drain_wait_seconds{project="example-queue",env="dev",service="queue-worker",result="ready"} 95 1700000000123
+`
+	if got := DrainLines(d); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

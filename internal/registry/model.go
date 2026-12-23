@@ -193,8 +193,9 @@ type Service struct {
 	// Checks are read-only commands that can be run on the service, keyed by
 	// name. They run on the service's host as its user unless they name one.
 	Checks map[string]*Check `yaml:"checks,omitempty" json:"checks,omitempty"`
-	// Restart "never" keeps restart-service from restarting this service.
-	Restart string `yaml:"restart,omitempty" json:"restart,omitempty"`
+	// Restart is "never", which keeps restart-service from restarting this
+	// service, or the drain a restart or deploy waits for (restart.go).
+	Restart *Restart `yaml:"restart,omitempty" json:"restart,omitempty"`
 
 	// composeName is the name: of the compose file the deploy ships, when the
 	// registry holds that file. The loader fills it in.
