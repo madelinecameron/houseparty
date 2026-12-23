@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strconv"
+	"time"
 )
 
 // ConnectMethod describes how `houseparty join` reaches a service. It is an
@@ -189,6 +190,9 @@ type Service struct {
 	// Logs names where the service's log lines come from when that cannot be
 	// derived from the deploy.
 	Logs *Logs `yaml:"logs,omitempty" json:"logs"`
+	// Checks are read-only commands that can be run on the service, keyed by
+	// name. They run on the service's host as its user unless they name one.
+	Checks map[string]*Check `yaml:"checks,omitempty" json:"checks,omitempty"`
 	// Restart "never" keeps restart-service from restarting this service.
 	Restart string `yaml:"restart,omitempty" json:"restart,omitempty"`
 
@@ -203,6 +207,18 @@ type Logs struct {
 	Unit           string `yaml:"unit,omitempty" json:"unit"`
 	ComposeProject string `yaml:"-" json:"compose_project"`
 	ComposeService string `yaml:"-" json:"compose_service"`
+}
+
+// MaxCheckTimeout is the longest time limit a check may declare.
+const MaxCheckTimeout = 5 * time.Minute
+
+// Check is one read-only command declared on a service.
+type Check struct {
+	Cmd string `yaml:"cmd" json:"cmd"`
+	// Timeout is a Go duration such as 60s, at most MaxCheckTimeout.
+	Timeout string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	// User runs the check as someone other than the service's user.
+	User string `yaml:"user,omitempty" json:"user,omitempty"`
 }
 
 // Source ties a service to the git repository it ships from, so `provenance`

@@ -518,6 +518,11 @@ services:
   - name: doctor
     machine: reports-dev-machine
     logs: {unit: doctor.service}   # files deploys only; compose logs are derived
+    checks:                        # read-only commands that can be run on it
+      weekly-review-dry-run:
+        cmd: python3 weekly_review.py --dry-run
+        timeout: 60s               # at most 5m
+        user: reports               # optional; defaults to the service's user
   - name: api
     provider: render               # no machine: keep provider and provider_id
     provider_id: srv-...
@@ -529,6 +534,8 @@ services:
   fills them from the machine, so reconcile and cost see them as before. A
   declared machine with no service on it still counts as tracked.
 - `depends_on` entries are `project/env/service` and must name real services.
+- Each of a service's `checks` needs a `cmd`; its `timeout` is at most `5m`.
+  A check runs on the service's host, as its `user` unless the check names one.
 - `status: suspended` or `retired` needs a `status_reason`.
 - `restart: never` keeps `restart-service` from restarting a service.
 - Machines, services and named jobs can declare `status: suspended` with an
@@ -541,7 +548,7 @@ services:
   Operations job ID and must be unique across the registry.
 - `ls --json` adds `machines` per env and, per service, `machine`, `helper`
   (a files deploy whose every path starts with `fleet-`), `status` (default
-  `active`), `status_reason`, `depends_on` and `logs`. `logs.compose_project`
+  `active`), `status_reason`, `depends_on`, `logs` and `checks`. `logs.compose_project`
   is the compose file's `name:` when the registry ships that file in
   `deploy.files`, otherwise the base name of `deploy.path`; `logs.compose_service`
   is `deploy.service`.

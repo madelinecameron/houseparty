@@ -138,6 +138,7 @@ func (e *Env) Validate() error {
 		if s.SSHJump != "" && s.Connect != ConnectSSH {
 			add("%s: ssh_jump applies only to connect ssh, not %q", where, s.Connect)
 		}
+		validateChecks(add, s, where)
 		validateSource(add, s, where)
 		validateDeploy(add, s, where, filepath.Dir(e.SourceFile))
 		validateServiceMeta(add, e, s, where)
@@ -338,6 +339,29 @@ func validateEnvFiles(add func(string, ...any), s *Service, where string, dests 
 // validateRollback checks that a service with deploy.rollback has a health
 // check to judge the deploy by and a method that can put the old one back. A
 // compose deploy without deploy.service rolls back the whole stack.
+// validateChecks refuses a check with no command or a time limit that is not
+// a duration up to MaxCheckTimeout. The YAML decoder already refuses a
+// duplicate check name.
+func validateChecks(add func(string, ...any), s *Service, where string) {
+	for _, name := range slices.Sorted(maps.Keys(s.Checks)) {
+		c := s.Checks[name]
+		if c == nil || strings.TrimSpace(c.Cmd) == "" {
+			add("%s: check %q: cmd required", where, name)
+			continue
+		}
+		if c.Timeout == "" {
+			continue
+		}
+		d, err := time.ParseDuration(c.Timeout)
+		switch {
+		case err != nil:
+			add("%s: check %q: timeout %q must be a duration such as 60s", where, name, c.Timeout)
+		case d > MaxCheckTimeout:
+			add("%s: check %q: timeout %s is over the %s limit", where, name, c.Timeout, MaxCheckTimeout)
+		}
+	}
+}
+
 func validateRollback(add func(string, ...any), s *Service, where string) {
 	d := s.Deploy
 	if !d.Rollback {
