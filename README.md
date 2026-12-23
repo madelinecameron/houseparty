@@ -741,6 +741,12 @@ houseparty init acme prod --provision proxmox \     # …or on the local hypervi
     --template ubuntu-service --server-type 2c-4g --ts-authkey $TS_AUTHKEY
 ```
 
+On hetzner and vultr, `--provision` takes the provider key from
+`HETZNER_TOKEN` / `VULTR_API_KEY`, then Vault
+(`vault://secret/infra/hetzner#api_key`, `vault://secret/infra/vultr#api_key`).
+The Clawband gateway is only used for reading inventory. Only provisioning reads
+Vault for a key; `status`, `cost` and reconcile do not. A dry run reads neither.
+
 With `--provision` and a `--class` (dev by default for the `devbox` stack),
 init declares the new box in the manifest's `machines:` list with the id the
 provider returned, and points the stack's services at it with `machine:`. An

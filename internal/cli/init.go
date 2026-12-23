@@ -30,10 +30,15 @@ By default init is offline: it writes the bootstrap script + compose file +
 manifest and prints next steps. Add --provision <provider> to actually create the
 box (hetzner, vultr, proxmox) with Tailscale auto-join.
 
+The provider key comes from HETZNER_TOKEN or VULTR_API_KEY, then Vault:
+vault://secret/infra/hetzner#api_key or vault://secret/infra/vultr#api_key.
+The Clawband gateway only reads inventory, so it never supplies the key.
+Proxmox reads only its PVE_* settings.
+
   houseparty init acme staging
   houseparty init acme prod --provision hetzner --server-type cx22 --location nbg1
   houseparty init acme prod --provision vultr --server-type vc2-1c-2gb --location ewr
-  houseparty init acme prod --provision proxmox --template ubuntu-24.04 --server-type 2c-4g
+  houseparty init acme prod --provision proxmox --template ubuntu-service --server-type 2c-4g
 
 On hetzner and vultr the bootstrap is injected as cloud-init user-data. Proxmox
 has no API that writes a cloud-init snippet, so there it clones a template, boots
@@ -308,6 +313,7 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 				orVal(orVal(a.proxmox.Template, os.Getenv("HOUSEPARTY_PVE_TEMPLATE")), "<--template>"),
 				a.host, orVal(a.serverType, def.ServerType),
 				orVal(a.location, os.Getenv("PVE_NODE")), orVal(a.proxmox.SSHUser, "root"))
+
 		} else {
 			fmt.Fprintf(ctx.Out, "would create %s box %q (type=%s location=%s image=%s) with cloud-init bootstrap\n",
 				provName, a.host, orVal(a.serverType, def.ServerType), orVal(a.location, def.Location), orVal(a.image, def.Image))
@@ -322,17 +328,9 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 		return nil
 	}
 
-	active, _ := providers.Detected()
-	var prov providers.Provisioner
-	for _, p := range active {
-		if p.Name() == provName {
-			if pr, ok := p.(providers.Provisioner); ok {
-				prov = pr
-			}
-		}
-	}
-	if prov == nil {
-		return fmt.Errorf("provider %q has no credentials in the environment (set %s)", provName, tokenEnvFor(provName))
+	prov, err := findProvisioner(provName)
+	if err != nil {
+		return err
 	}
 	// Checked after the dry run and the provider, for the same reason the
 	// provider token is: a key is only needed to build a box, and a minted key
@@ -352,7 +350,6 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	}
 
 	var res *providers.Provisioned
-	var err error
 	if px, ok := prov.(*providers.Proxmox); ok {
 		// Proxmox clones, boots, waits for the guest agent and then runs the
 		// bootstrap over SSH — minutes of work in several distinct stages, so it
@@ -391,6 +388,44 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	fmt.Fprintf(ctx.Out, "  houseparty status %s %s\n", a.project, a.env)
 	fmt.Fprintf(ctx.Out, "  houseparty join %s %s\n", a.project, a.env)
 	return nil
+}
+
+// providerVaultKeys is where provisioning finds a provider key that is not
+// in the environment. Only init reads it: providers.Detected never does, so
+// status and cost never touch Vault.
+var providerVaultKeys = map[string]string{
+	"vultr":   "vault://secret/infra/vultr#api_key",
+	"hetzner": "vault://secret/infra/hetzner#api_key",
+}
+
+// findProvisioner returns the provider to build a box on: one detected from
+// the environment, else one keyed from Vault. A provider read through the
+// Clawband gateway cannot provision, and Detected skips the variable for it,
+// so the variable is read here as well.
+func findProvisioner(provName string) (providers.Provisioner, error) {
+	active, _ := providers.Detected()
+	for _, p := range active {
+		if p.Name() == provName {
+			if pr, ok := p.(providers.Provisioner); ok {
+				return pr, nil
+			}
+		}
+	}
+	ptr, ok := providerVaultKeys[provName]
+	if !ok {
+		return nil, fmt.Errorf("provider %q has no credentials in the environment (set %s)", provName, tokenEnvFor(provName))
+	}
+	key := os.Getenv(tokenEnvFor(provName))
+	if key == "" {
+		var err error
+		if key, err = (secrets.VaultResolver{}).Resolve(ptr); err != nil {
+			return nil, fmt.Errorf("provider %q has no credentials: set %s, or fix Vault: %w", provName, tokenEnvFor(provName), err)
+		}
+	}
+	if provName == "hetzner" {
+		return &providers.Hetzner{Token: key}, nil
+	}
+	return &providers.Vultr{Token: key}, nil
 }
 
 // recordMachine writes the manifest with the new box declared under its id,
