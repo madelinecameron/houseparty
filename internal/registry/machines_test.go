@@ -278,6 +278,15 @@ func TestValidateLogs(t *testing.T) {
 	}
 }
 
+func TestValidateRestart(t *testing.T) {
+	for restart, ok := range map[string]bool{"": true, "never": true, "always": false} {
+		e := &Env{Project: "p", Env: "e", Services: []*Service{{Name: "web", Connect: ConnectSSH, Host: "h", Restart: restart}}}
+		if err := e.Validate(); (err == nil) != ok {
+			t.Errorf("restart %q: err = %v", restart, err)
+		}
+	}
+}
+
 func TestDerivedHelperAndLogs(t *testing.T) {
 	reg := mustLoadMachines(t)
 	svc := func(name string) *Service {

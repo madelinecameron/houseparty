@@ -118,7 +118,7 @@ func runDeploy(ctx *Context, args []string) error {
 	}
 
 	var runs []*watched
-	restarts, restartErr := loadGuardedRestarts(ctx.Cfg.RegistryPath)
+	restarts, restartErr := loadRestartPolicy(ctx.Cfg.RegistryPath)
 	if restartErr != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn(restartErr.Error()))
 	}
@@ -126,7 +126,7 @@ func runDeploy(ctx *Context, args []string) error {
 	for i, svc := range targets {
 		start := now(ctx)
 		lock := newBoxLock(m.Env, svc, deployID(m.Env, svc, start))
-		lock.restartUnit = restarts.unit(reg, m.Env, svc)
+		lock.setRestart(restarts.target(reg, m.Env, svc))
 		if a := plans[i].Archive; a != nil {
 			lock.revision = a.Rev
 		}

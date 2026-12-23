@@ -4,13 +4,16 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/shellquote"
 	"gopkg.in/yaml.v3"
@@ -23,15 +26,18 @@ const (
 
 var (
 	guardedUnit      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._:-]*\.service$`)
+	composeService   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	guardedSSHUser   = regexp.MustCompile(`^[a-z_][a-z_0-9-]*$`)
 	expectedDeployID = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	operatorActionID = regexp.MustCompile(`^operator:[1-9][0-9]{0,18}/[1-9][0-9]{0,18}$`)
 )
 
 var cmdRestartService = &Command{
-	Name: "restart-service", Args: "<project> <env> <service> <expected-deploy-id> <action-id> [--status | --guard --expect-unit <unit>]",
-	Short: "Restart one opted-in internal service",
-	Long: `Requires an exact service, a passed deploy watch and a systemd unit in failed state.
+	Name: "restart-service", Args: "<project> <env> <service> <expected-deploy-id> <action-id> [--unhealthy http|tcp|cmd] [--status | --guard --expect-unit <unit>]",
+	Short: "Restart one internal service",
+	Long: `Restarts the systemd unit or compose service of an internal service.
+Requires an exact service and a passed deploy watch. The unit or container must
+have failed, or with --unhealthy the named health check must fail on the box.
 --status reads the action receipt without restarting the service.
 --guard with --json and --expect-unit opens a lock session for up to five
 minutes. Send check, apply or status, and release on separate lines.
@@ -42,15 +48,23 @@ Repeating an action ID returns its receipt. An unfinished receipt blocks replay.
 	Run: runRestartService,
 }
 
+// guardedRestart overrides the systemd unit of one service.
 type guardedRestart struct {
 	Machine string `yaml:"machine"`
 	User    string `yaml:"user"`
 	Unit    string `yaml:"unit"`
 }
 
-type guardedRestarts map[string]guardedRestart
+// restartPolicy is the part of ops/review-policy.yaml restart-service reads:
+// the stage of each repo and the unit overrides.
+type restartPolicy struct {
+	Repos map[string]struct {
+		Stage string `yaml:"stage"`
+	} `yaml:"repos"`
+	Restarts map[string]guardedRestart `yaml:"guarded_restarts"`
+}
 
-func loadGuardedRestarts(root string) (guardedRestarts, error) {
+func loadRestartPolicy(root string) (*restartPolicy, error) {
 	data, err := os.ReadFile(filepath.Join(root, "ops", "review-policy.yaml"))
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -58,35 +72,119 @@ func loadGuardedRestarts(root string) (guardedRestarts, error) {
 	if err != nil {
 		return nil, err
 	}
-	var policy struct {
-		Restarts guardedRestarts `yaml:"guarded_restarts"`
+	var p restartPolicy
+	if err := yaml.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("read restart policy from review policy: %w", err)
 	}
-	if err := yaml.Unmarshal(data, &policy); err != nil {
-		return nil, fmt.Errorf("read guarded restarts from review policy: %w", err)
-	}
-	return policy.Restarts, nil
+	return &p, nil
 }
 
-func (r guardedRestarts) unit(reg *registry.Registry, env *registry.Env, svc *registry.Service) string {
-	ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
-	scope, ok := r[ref]
-	if !ok {
-		return ""
-	}
-	m := reg.Machine(svc.Machine)
-	if m == nil || m.Class != "internal" || scope.Machine != m.Name || svc.Host != m.Name ||
-		!guardedSSHUser.MatchString(scope.User) || scope.User != svc.User || svc.SSHJump != "" || (svc.SSHPort != 0 && svc.SSHPort != 22) ||
-		(svc.Connect != registry.ConnectSSH && svc.Connect != registry.ConnectTailscaleSSH) ||
-		svc.StatusOrDefault() != registry.StatusActive || svc.Deploy == nil || svc.Deploy.Method != "files" ||
-		!guardedUnit.MatchString(scope.Unit) {
-		return ""
-	}
-	for other, target := range r {
-		if other != ref && target.Machine == scope.Machine && target.Unit == scope.Unit {
-			return ""
+// restartTarget is what restart-service restarts: a systemd unit, or a
+// compose service in dir. unit names it in markers and receipts.
+type restartTarget struct {
+	unit string
+	dir  string
+}
+
+// neverRestarted are the infra/prod machines no restart may touch: Vault and
+// the Proxmox host.
+var neverRestarted = []string{"vault", "proxmox"}
+
+func protectedHost(reg *registry.Registry, svc *registry.Service) bool {
+	for _, mr := range reg.Machines() {
+		if mr.Env.Project == "infra" && mr.Env.Env == "prod" && slices.Contains(neverRestarted, mr.Machine.Name) &&
+			(svc.Machine == mr.Machine.Name || svc.Host == mr.Machine.Name) {
+			return true
 		}
 	}
-	return scope.Unit
+	return false
+}
+
+// target returns what restart-service may restart for svc, or a zero target.
+// The service's repo must be at stage internal and its machine of class
+// internal. A guarded_restarts entry overrides the unit of a files deploy.
+func (p *restartPolicy) target(reg *registry.Registry, env *registry.Env, svc *registry.Service) restartTarget {
+	if p == nil || reg == nil || svc.Restart == "never" || protectedHost(reg, svc) || svc.Source == nil {
+		return restartTarget{}
+	}
+	repo, ok := leadtime.GitHubRepo(svc.Source.Repo)
+	if !ok || p.Repos[repo].Stage != "internal" {
+		return restartTarget{}
+	}
+	m := reg.Machine(svc.Machine)
+	if m == nil || m.Class != "internal" || svc.Host != m.Name ||
+		!guardedSSHUser.MatchString(svc.User) || svc.SSHJump != "" || (svc.SSHPort != 0 && svc.SSHPort != 22) ||
+		(svc.Connect != registry.ConnectSSH && svc.Connect != registry.ConnectTailscaleSSH) ||
+		svc.StatusOrDefault() != registry.StatusActive || svc.Deploy == nil {
+		return restartTarget{}
+	}
+	ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
+	if o, ok := p.Restarts[ref]; ok && (o.Machine != m.Name || o.User != svc.User) {
+		return restartTarget{}
+	}
+	t := p.unitOf(ref, svc)
+	if t.unit == "" {
+		return t
+	}
+	for _, e := range reg.Envs {
+		for _, other := range e.Services {
+			oref := registry.Ref{Project: e.Project, Env: e.Env, Service: other.Name}.String()
+			if oref != ref && other.Machine == svc.Machine && p.unitOf(oref, other) == t {
+				return restartTarget{}
+			}
+		}
+	}
+	return t
+}
+
+// unitOf reads the unit from the registry entry: the override or logs.unit
+// of a files deploy, or the one compose service a compose deploy names.
+func (p *restartPolicy) unitOf(ref string, svc *registry.Service) restartTarget {
+	d := svc.Deploy
+	switch {
+	case d == nil:
+		return restartTarget{}
+	case d.Method == "compose" && composeService.MatchString(d.Service) && d.Path != "":
+		return restartTarget{unit: "compose:" + d.Service, dir: d.Path}
+	case d.Method == "files":
+		unit := p.Restarts[ref].Unit
+		if unit == "" && svc.Logs != nil {
+			unit = svc.Logs.Unit
+		}
+		if guardedUnit.MatchString(unit) {
+			return restartTarget{unit: unit}
+		}
+	}
+	return restartTarget{}
+}
+
+// unhealthyCheck is a shell snippet that exits exitBeforeFailed unless the
+// named health check fails when run on the box.
+func unhealthyCheck(h *registry.Health, kind string) (string, error) {
+	fail := func(tool string, probe []string) string {
+		var b strings.Builder
+		if tool != "" {
+			fmt.Fprintf(&b, "command -v %s >/dev/null 2>&1 || exit %d; ", tool, exitBeforeFailed)
+		}
+		fmt.Fprintf(&b, "if %s </dev/null >/dev/null 2>&1 9>&-; then exit %d; fi; ", shellquote.Join(probe), exitBeforeFailed)
+		return b.String()
+	}
+	if h == nil {
+		h = &registry.Health{}
+	}
+	switch {
+	case kind == "http" && h.HTTP != "":
+		return fail("curl", []string{"curl", "-fsS", "-m", "5", "-o", "/dev/null", "--", h.HTTP}), nil
+	case kind == "tcp" && h.TCP != "":
+		host, port, err := net.SplitHostPort(h.TCP)
+		if err != nil {
+			return "", fmt.Errorf("health.tcp %q: %w", h.TCP, err)
+		}
+		return fail("nc", []string{"nc", "-z", "-w", "5", host, port}), nil
+	case kind == "cmd" && h.Cmd != "":
+		return fail("", []string{"sh", "-c", h.Cmd}), nil
+	}
+	return "", fmt.Errorf("the service declares no %s health check", kind)
 }
 
 type restartReceipt struct {
@@ -95,16 +193,49 @@ type restartReceipt struct {
 	Service          string     `json:"service"`
 	ExpectedDeployID string     `json:"expected_deploy_id"`
 	Unit             string     `json:"unit"`
+	Unhealthy        string     `json:"unhealthy,omitempty"`
 	AppliedAt        *time.Time `json:"applied_at,omitempty"`
 }
 
-func runRestartService(ctx *Context, args []string) error {
-	status := len(args) == 6 && args[5] == "--status"
-	guard := len(args) == 8 && args[5] == "--guard" && args[6] == "--expect-unit"
-	if !status && !guard && len(args) != 5 {
-		return errors.New("need <project> <env> <service> <expected-deploy-id> <action-id> [--status | --guard --expect-unit <unit>]")
+type restartRequest struct {
+	status, guard     bool
+	expect, unhealthy string
+}
+
+func parseRestartFlags(flags []string) (restartRequest, error) {
+	var r restartRequest
+	for i := 0; i < len(flags); i++ {
+		switch f := flags[i]; {
+		case f == "--status":
+			r.status = true
+		case f == "--guard":
+			r.guard = true
+		case (f == "--expect-unit" || f == "--unhealthy") && i+1 < len(flags):
+			i++
+			if f == "--expect-unit" {
+				r.expect = flags[i]
+			} else {
+				r.unhealthy = flags[i]
+			}
+		default:
+			return r, fmt.Errorf("unknown or incomplete flag %q", f)
+		}
 	}
-	if guard && (!ctx.JSON || ctx.DryRun) {
+	if (r.status && (r.guard || r.unhealthy != "")) || r.guard != (r.expect != "") {
+		return r, errors.New("use --status alone, and --guard with --expect-unit")
+	}
+	return r, nil
+}
+
+func runRestartService(ctx *Context, args []string) error {
+	if len(args) < 5 {
+		return errors.New("need <project> <env> <service> <expected-deploy-id> <action-id> [--unhealthy http|tcp|cmd] [--status | --guard --expect-unit <unit>]")
+	}
+	req, err := parseRestartFlags(args[5:])
+	if err != nil {
+		return err
+	}
+	if req.guard && (!ctx.JSON || ctx.DryRun) {
 		return errors.New("--guard requires --json and a live connection to the configured service")
 	}
 	if args[2] == "" || !expectedDeployID.MatchString(args[3]) || !operatorActionID.MatchString(args[4]) {
@@ -121,28 +252,33 @@ func runRestartService(ctx *Context, args []string) error {
 	if m.Env.Project != args[0] || m.Env.Env != args[1] || m.Service.Name != args[2] {
 		return errors.New("restart-service requires exact project, environment and service names")
 	}
-	restarts, err := loadGuardedRestarts(ctx.Cfg.RegistryPath)
+	policy, err := loadRestartPolicy(ctx.Cfg.RegistryPath)
 	if err != nil {
 		return err
 	}
 	lock := newBoxLock(m.Env, m.Service, args[3])
-	lock.restartUnit = restarts.unit(reg, m.Env, m.Service)
+	lock.setRestart(policy.target(reg, m.Env, m.Service))
 	if lock.restartUnit == "" {
-		return fmt.Errorf("%s has no matching guarded restart in review policy", lock.service)
+		return fmt.Errorf("%s is not an internal service restart-service may restart", lock.service)
 	}
-	if guard && args[7] != lock.restartUnit {
-		return fmt.Errorf("%s expected unit differs from the review policy", lock.service)
+	if req.unhealthy != "" {
+		if lock.restartCheck, err = unhealthyCheck(m.Service.Health, req.unhealthy); err != nil {
+			return fmt.Errorf("%s: %w", lock.service, err)
+		}
 	}
-	r := restartReceipt{State: "planned", ActionID: args[4], Service: lock.service, ExpectedDeployID: lock.deployID, Unit: lock.restartUnit}
-	if guard {
+	if req.guard && req.expect != lock.restartUnit {
+		return fmt.Errorf("%s expected unit differs from the registry", lock.service)
+	}
+	r := restartReceipt{State: "planned", ActionID: args[4], Service: lock.service, ExpectedDeployID: lock.deployID, Unit: lock.restartUnit, Unhealthy: req.unhealthy}
+	if req.guard {
 		return ctx.runRestartGuard(m.Service, lock, r)
 	}
 	if !ctx.DryRun {
-		out, err := ctx.onBox(m.Service, lock.restart(r.ActionID, status))
+		out, err := ctx.onBox(m.Service, lock.restart(r.ActionID, req.status))
 		if err != nil {
 			return restartError(err)
 		}
-		r.State, r.AppliedAt, err = parseRestartReceipt(out, status)
+		r.State, r.AppliedAt, err = parseRestartReceipt(out, req.status)
 		if err != nil {
 			return err
 		}
@@ -175,7 +311,7 @@ func restartError(err error) error {
 			exitLockTimeout:     "canonical box lock could not be acquired",
 			exitSuperseded:      "box marker names a different service or deploy attempt",
 			exitWatchIncomplete: "box marker lacks a passed watch for this unit",
-			exitBeforeFailed:    "systemd unit could not be confirmed failed",
+			exitBeforeFailed:    "service could not be confirmed failed or unhealthy",
 			exitReceiptUnknown:  "restart receipt is incomplete, mismatched or unknown",
 		}
 		if why, ok := reasons[ee.ExitCode()]; ok {
@@ -209,14 +345,41 @@ func (l *boxLock) restartOperation(status bool) string {
 		b.WriteString(`printf 'not_applied\n'`)
 		return b.String()
 	}
-	check := shellquote.Join([]string{"systemctl", "show", "--property=ActiveState", "--value", "--", l.restartUnit})
-	apply := shellquote.Join([]string{"systemctl", "--job-mode=fail", "restart", "--", l.restartUnit})
-	fmt.Fprintf(&b, `state=$(%s </dev/null 9>&-) && [ "$state" = failed ] || exit %d
+	b.WriteString(l.restartPrecheck())
+	fmt.Fprintf(&b, `
 	umask 077
 	(set -C; printf '%%s\n' "$expected" >"$receipt") && sync -f "$receipt" || exit %d
 	%s </dev/null 9>&- >/dev/null || exit %d
 	at=$(date -u '+%%Y-%%m-%%dT%%H:%%M:%%S.%%NZ') || exit %d
 	printf 'applied %%s\n' "$at" >>"$receipt" && sync -f "$receipt" || exit %d
-	printf 'applied %%s\n' "$at"`, check, exitBeforeFailed, exitReceiptUnknown, apply, exitReceiptUnknown, exitReceiptUnknown, exitReceiptUnknown)
+	printf 'applied %%s\n' "$at"`, exitReceiptUnknown, l.restartApply(), exitReceiptUnknown, exitReceiptUnknown, exitReceiptUnknown)
 	return b.String()
+}
+
+func (l *boxLock) setRestart(t restartTarget) {
+	l.restartUnit, l.restartDir = t.unit, t.dir
+}
+
+// restartPrecheck exits exitBeforeFailed unless the requested health check
+// fails, or, with no check requested, the unit or container has failed.
+func (l *boxLock) restartPrecheck() string {
+	if l.restartCheck != "" {
+		return l.restartCheck
+	}
+	if l.restartDir == "" {
+		check := shellquote.Join([]string{"systemctl", "show", "--property=ActiveState", "--value", "--", l.restartUnit})
+		return fmt.Sprintf(`state=$(%s </dev/null 9>&-) && [ "$state" = failed ] || exit %d; `, check, exitBeforeFailed)
+	}
+	read := fmt.Sprintf(`cd %s && id=$(docker compose ps -a -q %s | head -n 1) && [ -n "$id" ] && docker inspect -f '{{.State.Status}}' "$id"`,
+		shellquote.Quote(l.restartDir), shellquote.Quote(strings.TrimPrefix(l.restartUnit, "compose:")))
+	return fmt.Sprintf(`state=$( (%s) </dev/null 9>&-) || exit %d; case "$state" in exited|dead) ;; *) exit %d;; esac; `,
+		read, exitBeforeFailed, exitBeforeFailed)
+}
+
+func (l *boxLock) restartApply() string {
+	if l.restartDir == "" {
+		return shellquote.Join([]string{"systemctl", "--job-mode=fail", "restart", "--", l.restartUnit})
+	}
+	return fmt.Sprintf("(cd %s && docker compose restart %s)", shellquote.Quote(l.restartDir),
+		shellquote.Quote(strings.TrimPrefix(l.restartUnit, "compose:")))
 }

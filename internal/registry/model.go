@@ -189,6 +189,8 @@ type Service struct {
 	// Logs names where the service's log lines come from when that cannot be
 	// derived from the deploy.
 	Logs *Logs `yaml:"logs,omitempty" json:"logs"`
+	// Restart "never" keeps restart-service from restarting this service.
+	Restart string `yaml:"restart,omitempty" json:"restart,omitempty"`
 
 	// composeName is the name: of the compose file the deploy ships, when the
 	// registry holds that file. The loader fills it in.

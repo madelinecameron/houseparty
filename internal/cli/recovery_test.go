@@ -214,14 +214,7 @@ func TestRollbackFailedWatchAttestsTheExactPublishedAttempt(t *testing.T) {
 func TestGuardedFilesDeployPreservesPredecessorWhenRollbackCommandFails(t *testing.T) {
 	f := newWatchFixture(t)
 	installRestartFixtures(t)
-	f.setManifest(t, "services:", "machines:\n  - {name: box, class: internal, provider: physical}\nservices:")
-	f.setManifest(t, "    host: box", "    host: box\n    machine: box")
-	ops := filepath.Join(f.ctx.Cfg.RegistryPath, "ops")
-	if err := os.Mkdir(ops, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fixtureWrite(t, filepath.Join(ops, "review-policy.yaml"),
-		"guarded_restarts:\n  proj/prod/job: {machine: box, user: me, unit: job.service}\n")
+	allowRestarts(t, f, "internal")
 	f.probeSequence(nil, nil)
 	if err := f.deploy(t, "--watch=250ms"); err != nil {
 		t.Fatalf("predecessor watch: %v\n%s", err, f.out)

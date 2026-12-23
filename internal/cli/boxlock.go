@@ -34,8 +34,11 @@ type boxLock struct {
 	service     string
 	deployID    string
 	revision    string
-	restartUnit string
-	recovery    *recoverySource
+	restartUnit string // systemd unit, or compose:<service> with restartDir
+	restartDir  string
+	// restartCheck, when set, is the health check a restart must see fail.
+	restartCheck string
+	recovery     *recoverySource
 	// guard makes the shell refuse, with exitSuperseded, unless the marker
 	// still names deployID. A rollback sets it, so it re-reads the box while
 	// holding the lock and never reverts a newer deploy.
