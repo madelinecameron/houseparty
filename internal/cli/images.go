@@ -33,7 +33,7 @@ func cleansImages(svc *registry.Service, watch bool) bool {
 
 // printImageCleanupPlan is what --dry-run shows for the clean-up.
 func (ctx *Context) printImageCleanupPlan(svc *registry.Service) {
-	fmt.Fprintf(ctx.Out, "%s then, once healthy, removes old images of %s's repository on %s, keeping those in use and the newest %d\n",
+	fmt.Fprintf(ctx.Out, "%s then, once healthy, removes old images of the repositories in %s's compose project on %s, keeping those in use and the newest %d\n",
 		ui.Dim("#"), svc.Name, boxName(svc), imagesKept)
 }
 

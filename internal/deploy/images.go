@@ -13,15 +13,23 @@ import (
 // leaving a registry port.
 const repositoryOfRef = `sed -e 's/@.*//' -e 's/:[^:/]*$//'`
 
+// imageKey prints what ties an untagged image to the image a container uses:
+// the source label that docker/metadata-action writes, the entrypoint and the
+// command. One repo can build several images, so the label alone is not
+// enough. An image without the label prints a key that starts with "|".
+const imageKey = `{{index .Config.Labels "org.opencontainers.image.source"}}|{{json .Config.Entrypoint}}|{{json .Config.Cmd}}`
+
 // BuildImageCleanup returns the plan that removes a compose service's old
-// images from its box after a healthy deploy. It looks at the repository of
-// each container the deploy started (deploy.service's, or the whole
-// project's), the ref's tag and digest cut off, and lists that repository's
-// images, untagged ones that still carry its digest included. Each image a
-// container on the box uses, running or stopped, stays, and so do the newest
-// keep others. The rest are removed by id with a plain `docker rmi`, so
-// Docker refuses one that is in use. It never prunes and never touches
-// volumes.
+// images from its box after a healthy deploy. It looks at each container of
+// the compose project (with deploy.service set, the other services' too): the
+// repository of its ref, the tag and digest cut off, and the imageKey of the
+// image it uses. A repository's candidates are the images `docker images`
+// lists for it and the untagged (dangling) images with the same imageKey as
+// one of its containers' images; an untagged image without the source label
+// is never one. Each image a container on the box uses, running or stopped,
+// stays, and so do the newest keep other candidates. The rest are removed by
+// id with a plain `docker rmi`, so Docker refuses one that is in use. It never
+// prunes and never touches volumes.
 //
 // The plan prints one line per repository, "<repository> <removed>", and
 // exits non-zero when a read or a removal failed.
@@ -30,23 +38,26 @@ func BuildImageCleanup(svc *registry.Service, keep int) (*Plan, error) {
 	if d == nil || d.Method != "compose" {
 		return nil, fmt.Errorf("service %q: only a compose deploy has images to clean up", svc.Name)
 	}
-	target := ""
-	if d.Service != "" {
-		target = " " + shellquote.Quote(d.Service)
-	}
 	cmd := fmt.Sprintf(`cd %s || exit 1; `+
-		`cids=$(docker compose ps -a -q%s) || exit 1; [ -n "$cids" ] || exit 0; `+
-		`repos=$(docker inspect -f '{{.Config.Image}}' $cids | `+repositoryOfRef+` | sort -u) || exit 1; `+
+		`cids=$(docker compose ps -a -q) || exit 1; [ -n "$cids" ] || exit 0; `+
+		`pairs=$(docker inspect -f '{{.Config.Image}} {{.Image}}' $cids | while read -r ref img; do `+
+		`key=$(docker image inspect -f '`+imageKey+`' "$img") || exit 1; `+
+		`echo "$(printf '%%s\n' "$ref" | `+repositoryOfRef+`) $key"; done) || exit 1; `+
+		`repos=$(printf '%%s\n' "$pairs" | cut -d' ' -f1 | sort -u); `+
 		`all=$(docker ps -a -q) || exit 1; `+
 		`used=$(for c in $all; do docker inspect -f '{{.Image}}' "$c"; done) || exit 1; `+
+		`dangling=$(docker images --filter dangling=true --no-trunc -q | sort -u) || exit 1; `+
+		`dkeys=; [ -z "$dangling" ] || dkeys=$(docker image inspect -f '{{.Id}} `+imageKey+`' $dangling) || exit 1; `+
 		`rc=0; for repo in $repos; do `+
-		`ids=$(docker images --no-trunc -q "$repo" | sort -u) || { rc=1; continue; }; `+
+		`ids=$({ docker images --no-trunc -q "$repo"; `+
+		`printf '%%s\n' "$dkeys" | while read -r id key; do case $key in ""|"|"*) continue ;; esac; `+
+		`printf '%%s\n' "$pairs" | grep -qxF "$repo $key" && echo "$id"; done; } | sort -u) || { rc=1; continue; }; `+
 		`[ -n "$ids" ] || continue; `+
 		`old=$(docker image inspect -f '{{.Created}} {{.Id}}' $ids | sort -r | `+
 		`while read -r _ id; do printf '%%s\n' "$used" | grep -qxF "$id" || echo "$id"; done | tail -n +%d); `+
 		`n=0; for id in $old; do docker rmi "$id" >/dev/null && n=$((n+1)) || rc=1; done; `+
 		`echo "$repo $n"; done; exit "$rc"`,
-		shellquote.Quote(d.Path), target, keep+1)
+		shellquote.Quote(d.Path), keep+1)
 	return &Plan{
 		Argv:   []string{"sh", "-c", cmd},
 		Dir:    d.Path,

@@ -19,11 +19,19 @@ import (
 // cleanupImg is the id of image n in the clean-up fixture; a higher n is newer.
 func cleanupImg(n int) string { return fmt.Sprintf("sha256:%064d", n) }
 
+// appKey is what the fake docker prints for the source label, entrypoint
+// and command of the images of ghcr.io/acme/app.
+const appKey = `https://github.com/acme/app|null|["serve"]`
+
 // cleanupFixture is a box running one compose service, app, whose container
 // uses image 3 of ghcr.io/acme/app. That repository has images 1 to 6
 // (6 the newest), and ghcr.io/acme/db, used by no container,
-// has images 7 and 8. Its fake docker logs every call to calls and removes
-// an image from the lists on rmi; with fail-rmi present, rmi fails.
+// has images 7 and 8. The fake docker reads its state from files: project
+// (the compose project's containers), containers/<cid> ("<ref> <image>"),
+// repo/<name> (tagged images), dangling (untagged images), created/<id> and
+// key/<id> (label, entrypoint and command; none means no label). It logs
+// every call to calls and removes an image from the lists on rmi; with
+// fail-rmi present, rmi fails.
 type cleanupFixture struct {
 	ctx   *Context
 	out   *bytes.Buffer
@@ -40,28 +48,46 @@ func newCleanupFixture(t *testing.T, health string) *cleanupFixture {
 		if n > 6 {
 			repo = "db"
 		}
-		f.write(t, "repo/"+repo, cleanupImg(n), true)
-		f.write(t, "created/"+cleanupImg(n), fmt.Sprintf("2026-12-%02dT10:00:00Z", n), false)
+		f.image(t, n, repo, appKey)
 	}
+	f.container(t, "cid-app", "ghcr.io/acme/app:main", 3, true)
 	bin := t.TempDir()
 	fake := `#!/bin/sh
 S=` + f.state + `
 echo "$*" >>"$S/calls"
 case "$1 $2" in
-"compose ps") echo cid-app ;;
+"compose ps") cat "$S/project" ;;
 "compose "*) ;;
-"ps -a") echo cid-app ;;
+"ps -a") ls "$S/containers" ;;
 "inspect -f")
-  case "$3" in
-  "{{.Config.Image}}") echo ghcr.io/acme/app:main ;;
-  "{{.Image}}") echo ` + cleanupImg(3) + ` ;;
-  *) echo "app ` + cleanupImg(3) + `" ;;
-  esac ;;
-"images --no-trunc") cat "$S/repo/${4#ghcr.io/acme/}" ;;
-"image inspect") shift 4; for id; do echo "$(cat "$S/created/$id") $id"; done ;;
+  f=$3; shift 3
+  for c; do
+    read -r ref img <"$S/containers/$c"
+    case "$f" in
+    "{{.Config.Image}} {{.Image}}") echo "$ref $img" ;;
+    "{{.Config.Image}}") echo "$ref" ;;
+    "{{.Image}}") echo "$img" ;;
+    *) echo "app $img" ;;
+    esac
+  done ;;
+"images --filter") cat "$S/dangling" 2>/dev/null ;;
+"images --no-trunc") cat "$S/repo/${4#ghcr.io/acme/}" 2>/dev/null ;;
+"image inspect")
+  f=$4; shift 4
+  for id; do
+    k=$(cat "$S/key/$id" 2>/dev/null || echo '|null|null')
+    case "$f" in
+    "{{.Created}}"*) echo "$(cat "$S/created/$id") $id" ;;
+    "{{.Id}} {{index"*) echo "$id $k" ;;
+    "{{index"*) echo "$k" ;;
+    esac
+  done ;;
 "rmi "*)
   [ ! -f "$S/fail-rmi" ] || { echo "Error response from daemon: conflict: unable to delete $2" >&2; exit 1; }
-  grep -vxF "$2" "$S/repo/app" >"$S/tmp"; mv "$S/tmp" "$S/repo/app" ;;
+  for l in "$S"/repo/* "$S/dangling"; do
+    [ -f "$l" ] || continue
+    grep -vxF "$2" "$l" >"$S/tmp"; mv "$S/tmp" "$l"
+  done ;;
 esac
 exit 0
 `
@@ -97,6 +123,32 @@ services:
 		PushMetrics: func(history.Record, *leadtime.Report) error { return nil },
 	}
 	return f
+}
+
+// image adds image n to repository repo, or to the untagged images when repo
+// is "", with key as its label, entrypoint and command ("" for no label).
+// Image n is created at minute n.
+func (f *cleanupFixture) image(t *testing.T, n int, repo, key string) {
+	t.Helper()
+	list := "dangling"
+	if repo != "" {
+		list = "repo/" + repo
+	}
+	f.write(t, list, cleanupImg(n), true)
+	f.write(t, "created/"+cleanupImg(n), fmt.Sprintf("2026-12-01T10:%02d:00Z", n), false)
+	if key != "" {
+		f.write(t, "key/"+cleanupImg(n), key, false)
+	}
+}
+
+// container adds container cid of ref, using image n, to the box and, with
+// inProject, to the compose project.
+func (f *cleanupFixture) container(t *testing.T, cid, ref string, n int, inProject bool) {
+	t.Helper()
+	f.write(t, "containers/"+cid, ref+" "+cleanupImg(n), false)
+	if inProject {
+		f.write(t, "project", cid, true)
+	}
 }
 
 func (f *cleanupFixture) write(t *testing.T, name, v string, appendTo bool) {
@@ -249,10 +301,93 @@ func TestDryRunNamesImageCleanup(t *testing.T) {
 	if err := runDeploy(f.ctx, []string{"proj", "prod", "web"}); err != nil {
 		t.Fatalf("%v\n%s", err, f.out)
 	}
-	if !strings.Contains(f.out.String(), "removes old images of web's repository on example-host, keeping those in use and the newest 3") {
+	if !strings.Contains(f.out.String(), "removes old images of the repositories in web's compose project on example-host, keeping those in use and the newest 3") {
 		t.Errorf("dry run does not name the clean-up:\n%s", f.out)
 	}
 	if got := f.rmiCalls(t); len(got) != 0 {
 		t.Errorf("a dry run must not remove images, got %q", got)
+	}
+}
+
+// assertRemoved runs a healthy deploy and checks that rmi ran on exactly the
+// images want, oldest last as the clean-up removes them.
+func (f *cleanupFixture) assertRemoved(t *testing.T, want ...int) {
+	t.Helper()
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "web"}); err != nil {
+		t.Fatalf("%v\n%s", err, f.out)
+	}
+	var w []string
+	for _, n := range want {
+		w = append(w, "rmi "+cleanupImg(n))
+	}
+	if got := f.rmiCalls(t); strings.Join(got, "\n") != strings.Join(w, "\n") {
+		t.Errorf("rmi calls = %q, want %q\n%s", got, w, f.out)
+	}
+}
+
+func TestUntaggedOldImagesAreRemoved(t *testing.T) {
+	f := newCleanupFixture(t, "true")
+	f.write(t, "repo/app", cleanupImg(3), false)
+	for n := 12; n <= 17; n++ {
+		f.image(t, n, "", appKey)
+	}
+	f.assertRemoved(t, 14, 13, 12)
+	if !strings.Contains(f.out.String(), "removed 3 old images of ghcr.io/acme/app on example-host") {
+		t.Errorf("output lacks the removed line:\n%s", f.out)
+	}
+}
+
+func TestUntaggedImagesOfAnotherBuildStay(t *testing.T) {
+	f := newCleanupFixture(t, "true")
+	f.write(t, "repo/app", cleanupImg(3), false)
+	f.image(t, 9, "", `https://github.com/acme/other|null|["serve"]`)
+	f.image(t, 10, "", `https://github.com/acme/app|null|["worker"]`)
+	f.image(t, 11, "", "")
+	for n := 12; n <= 17; n++ {
+		f.image(t, n, "", appKey)
+	}
+	f.assertRemoved(t, 14, 13, 12)
+}
+
+func TestUntaggedImageOfAStoppedContainerStays(t *testing.T) {
+	f := newCleanupFixture(t, "true")
+	f.write(t, "repo/app", cleanupImg(3), false)
+	for n := 12; n <= 17; n++ {
+		f.image(t, n, "", appKey)
+	}
+	f.container(t, "cid-stopped", "ghcr.io/acme/app:old", 12, false)
+	f.assertRemoved(t, 14, 13)
+}
+
+func TestCleanupCoversTheWholeComposeProject(t *testing.T) {
+	f := newCleanupFixture(t, "true")
+	const connKey = `https://github.com/acme/conn|null|["run"]`
+	f.image(t, 20, "conn", connKey)
+	for n := 21; n <= 26; n++ {
+		f.image(t, n, "", connKey)
+	}
+	f.container(t, "cid-conn", "ghcr.io/acme/conn:latest", 26, true)
+	f.assertRemoved(t, 2, 1, 22, 21, 20)
+	for _, line := range []string{"removed 2 old images of ghcr.io/acme/app on example-host",
+		"removed 3 old images of ghcr.io/acme/conn on example-host"} {
+		if !strings.Contains(f.out.String(), line) {
+			t.Errorf("output lacks %q:\n%s", line, f.out)
+		}
+	}
+}
+
+func TestTaggedAndUntaggedImagesCountTogether(t *testing.T) {
+	f := newCleanupFixture(t, "true")
+	f.image(t, 9, "", appKey)
+	f.image(t, 10, "", appKey)
+	f.assertRemoved(t, 5, 4, 2, 1)
+	if !strings.Contains(f.out.String(), "removed 4 old images of ghcr.io/acme/app on example-host") {
+		t.Errorf("output lacks the removed line:\n%s", f.out)
+	}
+	left := f.read(t, "repo/app") + f.read(t, "dangling")
+	for _, n := range []int{3, 6, 9, 10} {
+		if !strings.Contains(left, cleanupImg(n)) {
+			t.Errorf("image %d must stay, left:\n%s", n, left)
+		}
 	}
 }

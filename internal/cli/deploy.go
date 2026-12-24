@@ -49,9 +49,11 @@ probe that fails while the box is unreachable over ssh does not count. With
 --watch, deploy.retire, the removal of old images and SHIPPED wait until the
 watch passes.
 
-After a healthy compose deploy, the old images of the deployed containers'
-repository are removed from the box, keeping each one a container uses and
-the newest 3 others. A failure there is only a warning.
+After a healthy compose deploy, the old images of the repositories of the
+compose project's containers are removed from the box, tagged ones and
+untagged ones with the same source label, entrypoint and command as a
+container's image. Each one a container uses stays, and so do the newest 3
+others. A failure there is only a warning.
 
   houseparty deploy acme prod web --watch --notify agent:<session>
 

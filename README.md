@@ -353,9 +353,15 @@ files inside `path` of a files deploy.
 
 After a healthy `compose` deploy (a passed `--watch`, or with no watch the
 health check that `rollback` runs), houseparty removes the old images of the
-deployed containers' repository (`ghcr.io/example-org/api`, say)
-from the box. It keeps each image a container uses, running or stopped, and
-the newest 3 others, and removes the rest by id with a plain `docker rmi`. It
+repositories of the compose project's containers
+(`ghcr.io/example-org/api`, say) from the box, with
+`deploy.service` set too. An untagged image (a moving tag such as `:latest`
+left it behind) counts as one of a repository's images when its
+`org.opencontainers.image.source` label, entrypoint and command match the
+image a container of that repository uses; an untagged image without that
+label is never removed. Tagged and untagged images count together: it keeps
+each image a container uses, running or stopped, and the newest 3 others, and
+removes the rest by id with a plain `docker rmi`. It
 never prunes and never touches volumes. A failure is a warning and does not
 change the deploy's result. `--dry-run` names the step. See
 `deploy.BuildImageCleanup`.
