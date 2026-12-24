@@ -1,9 +1,11 @@
 package deploy
 
 import (
+	"encoding/json"
 	"os/exec"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
 )
@@ -48,6 +50,34 @@ func TestImageCleanupRepository(t *testing.T) {
 		}
 		if got := strings.TrimSpace(string(out)); got != want {
 			t.Errorf("%s: repository %q, want %q", ref, got, want)
+		}
+	}
+}
+
+// Docker runs a format on the image's raw JSON with missingkey=error, and
+// leaves empty fields out of that JSON.
+func TestImageKeyReadsImagesWithMissingFields(t *testing.T) {
+	const source = `"Labels":{"org.opencontainers.image.source":"https://github.com/acme/app"}`
+	tmpl := template.Must(template.New("").Option("missingkey=error").Funcs(template.FuncMap{
+		"json": func(v any) (string, error) { b, err := json.Marshal(v); return string(b), err },
+	}).Parse(imageKey))
+	for name, tc := range map[string]struct{ image, want string }{
+		"all fields":      {`{"Config":{` + source + `,"Entrypoint":["app"],"Cmd":["serve"]}}`, `https://github.com/acme/app|["app"]|["serve"]`},
+		"no command":      {`{"Config":{` + source + `,"Entrypoint":["app"]}}`, `https://github.com/acme/app|["app"]|null`},
+		"no entrypoint":   {`{"Config":{` + source + `,"Cmd":["serve"]}}`, `https://github.com/acme/app|null|["serve"]`},
+		"no labels":       {`{"Config":{"Cmd":["sh"]}}`, `|null|["sh"]`},
+		"no source label": {`{"Config":{"Labels":{"a":"b"},"Cmd":["sh"]}}`, `|null|["sh"]`},
+		"no config":       {`{"Id":"sha256:abc"}`, ``},
+	} {
+		var image map[string]any
+		if err := json.Unmarshal([]byte(tc.image), &image); err != nil {
+			t.Fatal(err)
+		}
+		var got strings.Builder
+		if err := tmpl.Execute(&got, image); err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if got.String() != tc.want {
+			t.Errorf("%s: key %q, want %q", name, got.String(), tc.want)
 		}
 	}
 }

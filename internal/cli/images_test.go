@@ -78,8 +78,8 @@ case "$1 $2" in
     k=$(cat "$S/key/$id" 2>/dev/null || echo '|null|null')
     case "$f" in
     "{{.Created}}"*) echo "$(cat "$S/created/$id") $id" ;;
-    "{{.Id}} {{index"*) echo "$id $k" ;;
-    "{{index"*) echo "$k" ;;
+    "{{.Id}} {{with index"*) echo "$id $k" ;;
+    "{{with index"*) echo "$k" ;;
     esac
   done ;;
 "rmi "*)

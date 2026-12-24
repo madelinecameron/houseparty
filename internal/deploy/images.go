@@ -16,8 +16,12 @@ const repositoryOfRef = `sed -e 's/@.*//' -e 's/:[^:/]*$//'`
 // imageKey prints what ties an untagged image to the image a container uses:
 // the source label that docker/metadata-action writes, the entrypoint and the
 // command. One repo can build several images, so the label alone is not
-// enough. An image without the label prints a key that starts with "|".
-const imageKey = `{{index .Config.Labels "org.opencontainers.image.source"}}|{{json .Config.Entrypoint}}|{{json .Config.Cmd}}`
+// enough. An image without the label prints a key that starts with "|", or
+// nothing. Docker leaves an empty field out of an image and then fails a
+// template that names it, so every field is read with index.
+const imageKey = `{{with index . "Config"}}` +
+	`{{with index . "Labels"}}{{with index . "org.opencontainers.image.source"}}{{.}}{{end}}{{end}}` +
+	`|{{json (index . "Entrypoint")}}|{{json (index . "Cmd")}}{{end}}`
 
 // BuildImageCleanup returns the plan that removes a compose service's old
 // images from its box after a healthy deploy. It looks at each container of
@@ -50,7 +54,7 @@ func BuildImageCleanup(svc *registry.Service, keep int) (*Plan, error) {
 		`dkeys=; [ -z "$dangling" ] || dkeys=$(docker image inspect -f '{{.Id}} `+imageKey+`' $dangling) || exit 1; `+
 		`rc=0; for repo in $repos; do `+
 		`ids=$({ docker images --no-trunc -q "$repo"; `+
-		`printf '%%s\n' "$dkeys" | while read -r id key; do case $key in ""|"|"*) continue ;; esac; `+
+		`printf '%%s\n' "$dkeys" | while read -r id key; do case $key in (""|"|"*) continue ;; esac; `+
 		`printf '%%s\n' "$pairs" | grep -qxF "$repo $key" && echo "$id"; done; } | sort -u) || { rc=1; continue; }; `+
 		`[ -n "$ids" ] || continue; `+
 		`old=$(docker image inspect -f '{{.Created}} {{.Id}}' $ids | sort -r | `+
