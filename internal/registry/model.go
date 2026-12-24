@@ -231,6 +231,9 @@ type Source struct {
 	Repo string `yaml:"repo,omitempty" json:"repo,omitempty"`
 	// Branch is the branch prod tracks; defaults to "main".
 	Branch string `yaml:"branch,omitempty" json:"branch,omitempty"`
+	// Revision pins the 40-character commit a files deploy ships instead of
+	// the branch tip; it must be on Branch. provenance compares against it.
+	Revision string `yaml:"revision,omitempty" json:"revision,omitempty"`
 	// RevisionFrom selects how the deployed revision is read:
 	// image-label | render-api | file.
 	RevisionFrom string `yaml:"revision_from,omitempty" json:"revision_from,omitempty"`

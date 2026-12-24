@@ -25,8 +25,8 @@ import (
 type Drift string
 
 const (
-	DriftInSync   Drift = "in-sync"   // deployed SHA matches the branch tip
-	DriftDrifted  Drift = "drifted"   // deployed SHA differs from the tip
+	DriftInSync   Drift = "in-sync"   // deployed SHA matches the branch tip, or the pin
+	DriftDrifted  Drift = "drifted"   // deployed SHA differs from the tip, or the pin
 	DriftUnknown  Drift = "unknown"   // a revision could not be read
 	DriftNoSource Drift = "no-source" // the service declares no readable source
 )
@@ -39,6 +39,7 @@ type Result struct {
 	Method   string `json:"method,omitempty"`
 	Deployed string `json:"deployed,omitempty"` // running SHA (short), "" if unread
 	RepoTip  string `json:"repo_tip,omitempty"` // branch tip SHA (short), "" if unread
+	Pinned   string `json:"pinned,omitempty"`   // source.revision (short), compared instead of the tip
 	Drift    Drift  `json:"drift"`
 	Note     string `json:"note,omitempty"` // error or extra context (e.g. why unknown)
 

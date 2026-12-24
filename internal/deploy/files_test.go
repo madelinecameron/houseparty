@@ -179,6 +179,120 @@ func TestFilesDeployShipsOriginTipEndToEnd(t *testing.T) {
 	}
 }
 
+// pinnedClone makes an origin with commits one and two on trunk and a third
+// on a side branch, and a clone of it taken at one. It returns the clone and
+// the three commits.
+func pinnedClone(t *testing.T, root string) (clone, one, two, side string) {
+	t.Helper()
+	origin := filepath.Join(root, "origin")
+	clone = filepath.Join(root, "clone")
+	git(t, root, "init", "-q", "-b", "trunk", origin)
+	write(t, filepath.Join(origin, "job.py"), "v1\n")
+	git(t, origin, "add", ".")
+	git(t, origin, "commit", "-q", "-m", "one")
+	one = git(t, origin, "rev-parse", "HEAD")
+	git(t, root, "clone", "-q", origin, clone)
+	write(t, filepath.Join(origin, "job.py"), "v2\n")
+	git(t, origin, "commit", "-q", "-am", "two")
+	two = git(t, origin, "rev-parse", "HEAD")
+	write(t, filepath.Join(origin, "job.py"), "v3\n")
+	git(t, origin, "commit", "-q", "-am", "three")
+	git(t, origin, "checkout", "-q", "-b", "side", one)
+	write(t, filepath.Join(origin, "job.py"), "side\n")
+	git(t, origin, "commit", "-q", "-am", "side")
+	side = git(t, origin, "rev-parse", "HEAD")
+	git(t, origin, "checkout", "-q", "trunk")
+	return clone, one, two, side
+}
+
+// A pin behind the branch tip ships that commit, and writes it to REVISION,
+// even though the clone has not fetched it yet.
+func TestFilesDeployShipsThePinnedRevision(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	clone, _, two, _ := pinnedClone(t, root)
+	dest := filepath.Join(root, "dest")
+	svc := filesService(dest, "", "")
+	svc.Deploy.Checkout = clone
+	svc.Deploy.Paths = nil
+	svc.Source.Revision = two
+	p, err := Build(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.Note, two[:12]+" from origin/trunk") {
+		t.Errorf("note = %q, want it to name the pin", p.Note)
+	}
+	if err := p.Archive.Fetch(runGitForTest); err != nil {
+		t.Fatal(err)
+	}
+	if p.Archive.Rev != two {
+		t.Fatalf("Rev = %s, want the pin %s", p.Archive.Rev, two)
+	}
+	stdin, err := p.RenderStdin(nil, os.ReadFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(p.Argv[0], p.Argv[1:]...)
+	c.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+	c.Stdin = bytes.NewReader(stdin)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("remote script: %v\n%s", err, out)
+	}
+	for name, want := range map[string]string{"job.py": "v2\n", "REVISION": two + "\n"} {
+		if b, err := os.ReadFile(filepath.Join(dest, name)); err != nil || string(b) != want {
+			t.Errorf("%s = %q (%v), want %q", name, b, err, want)
+		}
+	}
+}
+
+// A pin that is not on the branch is refused by Fetch, which runs before the
+// deploy touches the box, so nothing is archived to send.
+func TestFilesDeployRefusesAPinOffTheBranch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	clone, _, _, side := pinnedClone(t, root)
+	git(t, clone, "fetch", "-q", "origin", "side")
+	svc := filesService(filepath.Join(root, "dest"), "", "")
+	svc.Deploy.Checkout = clone
+	svc.Source.Revision = side
+	p, err := Build(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.Archive.Fetch(runGitForTest)
+	if err == nil || !strings.Contains(err.Error(), "is not on origin/trunk") {
+		t.Fatalf("err = %v, want the pin refused", err)
+	}
+	if p.Archive.Tar != nil {
+		t.Error("a refused pin must not be archived")
+	}
+	if _, err := p.RenderStdin(nil, os.ReadFile); err == nil {
+		t.Error("a refused pin must leave nothing to send")
+	}
+}
+
+// A rollback of a pinned service ships what ran before, wherever it is.
+func TestFilesRollbackOfAPinnedService(t *testing.T) {
+	svc := filesService("/x", "", "")
+	svc.Source.Revision = strings.Repeat("a", 40)
+	previous := strings.Repeat("b", 40)
+	p, err := BuildRollback(svc, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Archive.Pin != previous || p.Archive.OnBranch {
+		t.Errorf("archive = %+v, want the previous commit with no branch check", p.Archive)
+	}
+	if !strings.HasPrefix(p.Note, "roll back: unpack "+previous[:12]+" into") {
+		t.Errorf("note = %q", p.Note)
+	}
+}
+
 func TestFilesDeployRejectsAShortTar(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "dest")
 	p, _ := Build(filesService(dest, "", ""))

@@ -483,7 +483,7 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 				paths = strings.Join(a.Paths, " ")
 			}
 			fmt.Fprintf(ctx.Out, "%s fetches %s in %s and sends git archive of %s via stdin\n",
-				ui.Dim("#"), a.Ref(), a.Checkout, paths)
+				ui.Dim("#"), a.Shipping(), a.Checkout, paths)
 		}
 		if l := plan.Login; l != nil {
 			fmt.Fprintf(ctx.Out, "%s docker login %s -u %s, password via stdin (redacted)\n",

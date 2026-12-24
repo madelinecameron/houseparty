@@ -285,6 +285,22 @@ func TestValidateSourceValid(t *testing.T) {
 	}
 }
 
+func TestValidateSourceRevisionIsAFullCommit(t *testing.T) {
+	for rev, ok := range map[string]bool{
+		"0123456789abcdef0123456789abcdef01234567": true,
+		"0123456789ab": false,
+		"main":         false,
+	} {
+		e := &Env{Project: "p", Env: "e", Services: []*Service{{
+			Name: "web", Role: RoleApp, Connect: ConnectTailscaleSSH, Host: "h",
+			Source: &Source{Repo: "r", Revision: rev},
+		}}}
+		if err := e.Validate(); (err == nil) != ok {
+			t.Errorf("revision %q: err = %v, want ok=%v", rev, err, ok)
+		}
+	}
+}
+
 func TestDuplicateEnvDetected(t *testing.T) {
 	root := t.TempDir()
 	writeManifest(t, root, "a/prod.yaml", "project: dup\nenv: prod\nservices:\n  - {name: w, role: app, connect: ssh, host: h}\n")

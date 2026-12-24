@@ -314,6 +314,12 @@ later on the deploying machine.
 With `source.revision_from: file`, provenance reads `<path>/REVISION`, through
 `sudo -n -u <run_as>` when `run_as` is set.
 
+To ship one reviewed commit instead of the tip, set `source.revision` to its
+full 40-character id. The deploy fetches `origin/<branch>`, refuses the commit
+before the box is touched unless the branch contains it, and ships it with it
+as `REVISION`. provenance then compares the running revision with the pin, not
+the tip. A rollback still ships what ran before.
+
 #### Retiring old paths
 
 When a service moves to a new way of running, the old one leaves files outside
@@ -649,7 +655,7 @@ another project's resources are never mistaken for untracked or orphaned.
 | `validate` | manifests | the schema (use in CI) |
 | `status [p] [e]` | services | Tailscale nodes + provider inventory |
 | `cost [p] [e]` | spend | provider inventory, priced; flags orphans (`--orphans`) |
-| `provenance [p] [e] [svc]` | deployed revision | the repo tip; flags at-risk source via poppy (`--dry-run`, `--no-poppy`) |
+| `provenance [p] [e] [svc]` | deployed revision | the repo tip, or `source.revision` when set; flags at-risk source via poppy (`--dry-run`, `--no-poppy`) |
 | `fleet` | machine toolchains | what poppy reports installed (`--json`). |
 | `previews [--expired]` | preview lifecycle | declared expiry and automatic-reaping policy (`--json`) |
 

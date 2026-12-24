@@ -139,8 +139,9 @@ func BuildRollback(svc *registry.Service, previous string) (*Plan, error) {
 		if err != nil {
 			return nil, err
 		}
-		p.Archive.Pin = previous
-		p.Note = "roll back: " + strings.Replace(p.Note, "origin/"+p.Archive.Branch, previous[:12], 1)
+		shipping := p.Archive.Shipping()
+		p.Archive.Pin, p.Archive.OnBranch = previous, false
+		p.Note = "roll back: " + strings.Replace(p.Note, shipping, previous[:12], 1)
 		return p, nil
 	case "compose":
 		if d.Service == "" {

@@ -11,17 +11,19 @@ import (
 )
 
 // Archive is what a files deploy ships: the tip of origin/<Branch> in a local
-// clone, limited to Paths. Fetch fills Rev and Tar.
+// clone, or the pinned commit, limited to Paths. Fetch fills Rev and Tar.
 type Archive struct {
 	Checkout string
 	Branch   string
 	Paths    []string
 	Dest     string // where it unpacks on the box
-	// Pin, when set, is the commit to ship instead of the branch tip: a
-	// rollback to what ran before.
+	// Pin, when set, is the commit to ship instead of the branch tip: the
+	// service's source.revision, or a rollback to what ran before.
 	Pin string
-	Rev string
-	Tar []byte
+	// OnBranch refuses a Pin that is not on origin/<Branch>.
+	OnBranch bool
+	Rev      string
+	Tar      []byte
 }
 
 // Git runs git with args in dir and returns its stdout.
@@ -30,14 +32,31 @@ type Git func(dir string, args ...string) ([]byte, error)
 // Ref is the remote-tracking ref the archive is taken from.
 func (a *Archive) Ref() string { return "origin/" + a.Branch }
 
+// Shipping names what the archive ships: the pinned commit, or the branch.
+func (a *Archive) Shipping() string {
+	if a.Pin != "" {
+		return a.Pin[:min(12, len(a.Pin))] + " from " + a.Ref()
+	}
+	return a.Ref()
+}
+
 // Fetch updates the clone's view of origin and archives the branch tip, with
 // the commit added as REVISION. The working tree is never read, so local edits
 // and the checked-out branch do not matter. It needs git 2.40 or later.
 //
 // With Pin set it archives that commit, fetching only when the clone does not
-// have it yet.
+// have it yet. With OnBranch also set it always fetches, and refuses a Pin
+// that origin/<Branch> does not contain.
 func (a *Archive) Fetch(git Git) error {
-	if a.Pin != "" {
+	if a.Pin != "" && a.OnBranch {
+		if _, err := git(a.Checkout, "fetch", "--quiet", "origin", a.Branch); err != nil {
+			return fmt.Errorf("git fetch origin %s in %s: %w", a.Branch, a.Checkout, err)
+		}
+		if _, err := git(a.Checkout, "merge-base", "--is-ancestor", a.Pin, "refs/remotes/"+a.Ref()); err != nil {
+			return fmt.Errorf("source.revision %s is not on %s in %s", a.Pin, a.Ref(), a.Checkout)
+		}
+		a.Rev = a.Pin
+	} else if a.Pin != "" {
 		if _, err := git(a.Checkout, "cat-file", "-e", a.Pin+"^{commit}"); err != nil {
 			if _, err := git(a.Checkout, "fetch", "--quiet", "origin", a.Branch); err != nil {
 				return fmt.Errorf("git fetch origin %s in %s: %w", a.Branch, a.Checkout, err)
@@ -82,11 +101,21 @@ func buildFiles(svc *registry.Service) (*Plan, error) {
 	if svc.Source != nil && svc.Source.Branch != "" {
 		branch = svc.Source.Branch
 	}
+	archive := &Archive{
+		Checkout: checkout,
+		Branch:   branch,
+		Paths:    d.Paths,
+		Dest:     d.Path,
+	}
+	if svc.Source != nil && svc.Source.Revision != "" {
+		archive.Pin = svc.Source.Revision
+		archive.OnBranch = true
+	}
 	who := "the ssh user"
 	if d.RunAs != "" {
 		who = d.RunAs
 	}
-	note := fmt.Sprintf("unpack origin/%s into %s on %s as %s", branch, d.Path, svc.Host, who)
+	note := fmt.Sprintf("unpack %s into %s on %s as %s", archive.Shipping(), d.Path, svc.Host, who)
 	if len(d.Prune) > 0 {
 		note = fmt.Sprintf("delete %s in %s, then %s", strings.Join(d.Prune, " "), d.Path, note)
 	}
@@ -102,12 +131,7 @@ func buildFiles(svc *registry.Service) (*Plan, error) {
 		Note:        note,
 		AppEnv:      svc.Secrets,
 		AppEnvPlain: svc.Env,
-		Archive: &Archive{
-			Checkout: checkout,
-			Branch:   branch,
-			Paths:    d.Paths,
-			Dest:     d.Path,
-		},
+		Archive:     archive,
 	}, nil
 }
 

@@ -153,6 +153,12 @@ func (ctx *Context) provenanceOf(env *registry.Env, svc *registry.Service, fleet
 		res.Note = "read deployed revision: " + err.Error()
 		return res
 	}
+	if pin := svc.Source.Revision; pin != "" {
+		res.Deployed = provenance.Short(deployed)
+		res.Pinned = provenance.Short(pin)
+		res.Drift = provenance.Classify(deployed, pin)
+		return res
+	}
 	tip, err := readRepoTip(res.Repo, res.Branch)
 	if err != nil {
 		res.Deployed = provenance.Short(deployed)
@@ -249,7 +255,11 @@ func printProvenance(ctx *Context, results []provenance.Result) {
 	}
 	t := ui.NewTable("SERVICE", "DEPLOYED", "REPO TIP", "STATUS")
 	for _, r := range results {
-		t.Row(r.Ref, dashIfEmpty(r.Deployed), dashIfEmpty(r.RepoTip), driftLabel(r.Drift))
+		want := dashIfEmpty(r.RepoTip)
+		if r.Pinned != "" {
+			want = r.Pinned + " (pinned)"
+		}
+		t.Row(r.Ref, dashIfEmpty(r.Deployed), want, driftLabel(r.Drift))
 	}
 	t.Render(w)
 

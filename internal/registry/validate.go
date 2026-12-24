@@ -20,6 +20,9 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // writes it to the box as an environment variable of that name.
 var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// fullSHA is a full commit id, as source.revision must be.
+var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
 var validConnect = map[ConnectMethod]bool{
 	ConnectTailscaleSSH: true,
 	ConnectSSH:          true,
@@ -424,6 +427,9 @@ func validateSource(add func(string, ...any), s *Service, where string) {
 		if p == "" || path.IsAbs(p) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 			add("%s: source.paths[%d] %q: must be a path inside the repository (relative, no '..', not '.')", where, i, p)
 		}
+	}
+	if src.Revision != "" && !fullSHA.MatchString(src.Revision) {
+		add("%s: source.revision %q: must be a full 40-character commit", where, src.Revision)
 	}
 	if src.RevisionFrom == "" {
 		return // repo/branch documented, but no drift-reading configured — allowed
