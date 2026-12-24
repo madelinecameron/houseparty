@@ -121,6 +121,106 @@ func TestRenderComposeIsItsOwnArtifact(t *testing.T) {
 	}
 }
 
+// devbox is the compose-less case: a box that hosts nothing still has to render
+// a bootstrap and a manifest, and callers key on an empty Compose to decide
+// whether to write a compose artifact at all.
+func TestDevboxRendersWithoutCompose(t *testing.T) {
+	st, err := Load("devbox", "")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	r, err := st.Render(Vars{
+		Project: "acme", Env: "dev", Hostname: "acme-dev-machine",
+		TSAuthKey: "tskey-abc", TSTags: "tag:dev-vm",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Compose != "" {
+		t.Fatalf("devbox should declare no compose file, got:\n%s", r.Compose)
+	}
+	if strings.Contains(r.Bootstrap, "${compose}") {
+		t.Fatal("bootstrap references ${compose} but the stack declares none")
+	}
+	for _, marker := range []string{"${project}", "${env}", "${hostname}", "${tsauthkey}", "${tstags}"} {
+		if strings.Contains(r.Bootstrap, marker) {
+			t.Fatalf("bootstrap still contains %s", marker)
+		}
+	}
+	if err := r.Env.Validate(); err != nil {
+		t.Fatalf("scaffolded devbox manifest is invalid: %v", err)
+	}
+
+	box := r.Env.Find("box")
+	if box == nil {
+		t.Fatalf("no box service in %+v", r.Env.Services)
+	}
+	if box.Role != registry.RoleMachine {
+		t.Fatalf("box role = %q, want machine", box.Role)
+	}
+	// A stack pinned to one hypervisor keeps that fact through rendering, so a
+	// manifest scaffolded without --provision still says where the box lives.
+	if box.Provider != "proxmox" {
+		t.Fatalf("box provider = %q, want proxmox", box.Provider)
+	}
+	if primary := r.Env.Primary(); primary == nil || primary.Name != "box" {
+		t.Fatalf("primary = %+v, want the box", primary)
+	}
+	// tag:dev-vm is the only tag a dev box's join key may carry; any other tag
+	// makes the join fail.
+	if len(box.Tags) != 1 || box.Tags[0] != "tag:dev-vm" {
+		t.Fatalf("tags = %v, want only tag:dev-vm", box.Tags)
+	}
+}
+
+func TestDevboxBootstrapGuardsTheKnownFailures(t *testing.T) {
+	st, _ := Load("devbox", "")
+	r, err := st.Render(Vars{Project: "acme", Env: "dev", Hostname: "acme-dev-machine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"--accept-routes=false",
+		"--advertise-tags=",
+		"--ssh",
+		"enable-linger",
+		"-p Linger --value",
+	} {
+		if !strings.Contains(r.Bootstrap, want) {
+			t.Fatalf("bootstrap is missing %q", want)
+		}
+	}
+}
+
+func TestDevboxBootstrapCanRunAgain(t *testing.T) {
+	st, _ := Load("devbox", "")
+	r, err := st.Render(Vars{Project: "acme", Env: "dev", Hostname: "acme-dev-machine", TSAuthKey: "${TS_AUTHKEY:-}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := r.Bootstrap
+	joined := strings.Index(b, `.BackendState == "Running"`)
+	noKey := strings.Index(b, "Set TS_AUTHKEY")
+	up := strings.Index(b, "tailscale up")
+	if joined < 0 || noKey < joined || up < joined {
+		t.Fatal("the already-joined check must come before the key check and tailscale up")
+	}
+	if !strings.Contains(b[joined:], "\n  fi\n") {
+		t.Fatal("the key check and tailscale up must sit inside the already-joined branch")
+	}
+
+	cmd := exec.Command("bash", "-n")
+	cmd.Stdin = strings.NewReader(b)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, bad := range []string{"BEGIN CERTIFICATE", "update-ca-certificates", "git clone", "auth/approle", "vault-token"} {
+		if strings.Contains(b, bad) {
+			t.Errorf("unexpected bootstrap operation %q", bad)
+		}
+	}
+}
+
 func TestSpliceComposeReindents(t *testing.T) {
 	got := spliceCompose("  cat <<'C'\n    ${compose}\n  C\n", "services:\n  db:\n    image: postgres:16\n")
 	want := "  cat <<'C'\n    services:\n      db:\n        image: postgres:16\n  C\n"
@@ -366,5 +466,16 @@ func TestStandardWebBackupScriptFailsCleanly(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Join(srv, "backups")); len(entries) != 0 {
 		t.Errorf("failed run left files: %v", entries)
+	}
+}
+
+func TestDevboxHasNoBackup(t *testing.T) {
+	st, _ := Load("devbox", "")
+	r, err := st.Render(Vars{Project: "c", Env: "dev", Hostname: "c-dev-machine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Backup != "" || strings.Contains(r.Bootstrap, "${backup}") {
+		t.Fatalf("devbox should have no backup installer")
 	}
 }
