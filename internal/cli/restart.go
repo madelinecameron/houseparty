@@ -33,7 +33,7 @@ var (
 )
 
 var cmdRestartService = &Command{
-	Name: "restart-service", Args: "<project> <env> <service> <expected-deploy-id> <action-id> [--unhealthy http|tcp|cmd] [--status | --guard --expect-unit <unit>]",
+	Name: "restart-service", Args: "<project> <env> <service> <expected-deploy-id> <action-id> [--unhealthy http|tcp|cmd] [--status | --guard --expect-unit <unit>] [--on-box]",
 	Short: "Restart one internal service",
 	Long: `Restarts the systemd unit or compose service of an internal service.
 Requires an exact service and a passed deploy watch. The unit or container must
@@ -45,6 +45,8 @@ it is ready or restart.wait ends.
 minutes plus the drain's wait. Send check, apply or status, and release on separate lines.
 The session starts with a JSON receipt. Each check and operation returns one
 more receipt. Release closes the session.
+--on-box runs the box commands here instead of over ssh. It is refused unless
+this host's name is the service's machine.
 --dry-run prints the planned request without connecting to the box.
 Repeating an action ID returns its receipt. An unfinished receipt blocks replay.`,
 	Run: runRestartService,
@@ -92,6 +94,22 @@ type restartTarget struct {
 // the Proxmox host.
 var neverRestarted = []string{"vault", "proxmox"}
 
+// onMachine reports whether svc's host is its machine: the machine's name, or
+// the host of the machine's own shell entry.
+func onMachine(reg *registry.Registry, svc *registry.Service) bool {
+	if svc.Host == svc.Machine {
+		return true
+	}
+	for _, e := range reg.Envs {
+		for _, s := range e.Services {
+			if s.Role == registry.RoleMachine && s.Machine == svc.Machine && s.Host != "" && s.Host == svc.Host {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func protectedHost(reg *registry.Registry, svc *registry.Service) bool {
 	for _, mr := range reg.Machines() {
 		if mr.Env.Project == "infra" && mr.Env.Env == "prod" && slices.Contains(neverRestarted, mr.Machine.Name) &&
@@ -114,7 +132,7 @@ func (p *restartPolicy) target(reg *registry.Registry, env *registry.Env, svc *r
 		return restartTarget{}
 	}
 	m := reg.Machine(svc.Machine)
-	if m == nil || m.Class != "internal" || svc.Host != m.Name ||
+	if m == nil || m.Class != "internal" || !onMachine(reg, svc) ||
 		!guardedSSHUser.MatchString(svc.User) || svc.SSHJump != "" || (svc.SSHPort != 0 && svc.SSHPort != 22) ||
 		(svc.Connect != registry.ConnectSSH && svc.Connect != registry.ConnectTailscaleSSH) ||
 		svc.StatusOrDefault() != registry.StatusActive || svc.Deploy == nil {
@@ -205,6 +223,7 @@ type restartReceipt struct {
 
 type restartRequest struct {
 	status, guard     bool
+	onBox             bool
 	expect, unhealthy string
 }
 
@@ -216,6 +235,8 @@ func parseRestartFlags(flags []string) (restartRequest, error) {
 			r.status = true
 		case f == "--guard":
 			r.guard = true
+		case f == "--on-box":
+			r.onBox = true
 		case (f == "--expect-unit" || f == "--unhealthy") && i+1 < len(flags):
 			i++
 			if f == "--expect-unit" {
@@ -235,7 +256,7 @@ func parseRestartFlags(flags []string) (restartRequest, error) {
 
 func runRestartService(ctx *Context, args []string) error {
 	if len(args) < 5 {
-		return errors.New("need <project> <env> <service> <expected-deploy-id> <action-id> [--unhealthy http|tcp|cmd] [--status | --guard --expect-unit <unit>]")
+		return errors.New("need <project> <env> <service> <expected-deploy-id> <action-id> [--unhealthy http|tcp|cmd] [--status | --guard --expect-unit <unit>] [--on-box]")
 	}
 	req, err := parseRestartFlags(args[5:])
 	if err != nil {
@@ -247,7 +268,7 @@ func runRestartService(ctx *Context, args []string) error {
 	if args[2] == "" || !expectedDeployID.MatchString(args[3]) || !operatorActionID.MatchString(args[4]) {
 		return errors.New("need an exact service, a 16-digit deploy ID and an Operator action ID")
 	}
-	reg, err := registry.Load(ctx.Cfg.RegistryPath)
+	reg, err := ctx.Registry()
 	if err != nil {
 		return err
 	}
@@ -257,6 +278,16 @@ func runRestartService(ctx *Context, args []string) error {
 	}
 	if m.Env.Project != args[0] || m.Env.Env != args[1] || m.Service.Name != args[2] {
 		return errors.New("restart-service requires exact project, environment and service names")
+	}
+	if req.onBox {
+		here, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		if here != m.Service.Machine {
+			return fmt.Errorf("--on-box: this host is %s, but %s runs on %s", here, m.Service.Name, m.Service.Machine)
+		}
+		ctx.onBoxHost = true
 	}
 	policy, err := loadRestartPolicy(ctx.Cfg.RegistryPath)
 	if err != nil {

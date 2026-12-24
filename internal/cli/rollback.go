@@ -67,6 +67,9 @@ func (ctx *Context) onBox(svc *registry.Service, argv []string) (string, error) 
 }
 
 func (ctx *Context) boxCommand(svc *registry.Service, argv []string) ([]string, error) {
+	if ctx.onBoxHost {
+		return argv, nil
+	}
 	plan, err := connect.Build(svc, connect.Options{
 		DefaultUser: ctx.Cfg.DefaultSSHUser,
 		Tailnet:     ctx.Cfg.Tailnet,

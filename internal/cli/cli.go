@@ -75,6 +75,8 @@ type Context struct {
 	HealthEvery  time.Duration
 
 	reg *registry.Registry // lazily loaded
+	// onBoxHost makes boxCommand run on this host instead of over ssh.
+	onBoxHost bool
 }
 
 // Registry loads (once) and returns the parsed registry. A load error that

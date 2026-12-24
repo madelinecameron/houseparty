@@ -210,7 +210,9 @@ func restartScopeFixture() (*registry.Registry, *registry.Env, *registry.Service
 	s := &registry.Service{Name: "job", Machine: "box", Host: "box", User: "deploy", Connect: registry.ConnectSSH,
 		Source: &registry.Source{Repo: "https://github.com/o/job"}, Logs: &registry.Logs{Unit: guardUnit},
 		Deploy: &registry.Deploy{Method: "files"}}
-	env := &registry.Env{Project: "proj", Env: "prod", Machines: []*registry.Machine{m}, Services: []*registry.Service{s}}
+	env := &registry.Env{Project: "proj", Env: "prod", Machines: []*registry.Machine{m}, Services: []*registry.Service{s,
+		{Name: "machine", Role: registry.RoleMachine, Machine: "box", Host: "100.64.0.7"},
+		{Name: "machine2", Role: registry.RoleMachine, Machine: "box2", Host: "100.64.0.8"}}}
 	infra := &registry.Env{Project: "infra", Env: "prod", Machines: []*registry.Machine{
 		{Name: "vault", Class: "internal"}, {Name: "proxmox", Class: "internal"}}}
 	reg := &registry.Registry{Envs: []*registry.Env{env, infra}}
@@ -234,6 +236,7 @@ func TestRestartScopeAllowsInternalServicesByDefault(t *testing.T) {
 		{"compose service", func(s *registry.Service, _ *restartPolicy) {
 			s.Logs, s.Deploy = nil, &registry.Deploy{Method: "compose", Path: "/srv/app", Service: "web"}
 		}, restartTarget{unit: "compose:web", dir: "/srv/app"}},
+		{"host of the machine entry", func(s *registry.Service, _ *restartPolicy) { s.Host = "100.64.0.7" }, restartTarget{unit: guardUnit}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg, env, s, p := restartScopeFixture()
@@ -274,6 +277,7 @@ func TestRestartScopeRefusals(t *testing.T) {
 			r.Envs[0].Machines[0].Class = "production"
 		}},
 		{"changed host", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Host = "other-box" }},
+		{"host of another machine", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Host = "100.64.0.8" }},
 		{"suspended service", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Status = registry.StatusSuspended }},
 		{"script deploy", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Deploy.Method = "script" }},
 		{"files deploy without a unit", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Logs = nil }},
@@ -482,5 +486,45 @@ func TestGuardedRestartCLIRequiresProtectedScopeAndCompletedWatch(t *testing.T) 
 	if err := json.Unmarshal(f.out.Bytes(), &r); err != nil || r.State != "applied" || r.ActionID != guardAction ||
 		r.ExpectedDeployID != attempt || r.Unit != guardUnit || r.AppliedAt == nil || effects(t) != 1 {
 		t.Fatalf("unexpected receipt %q: %v", f.out, err)
+	}
+}
+
+func TestRestartOnBoxRunsWithoutSSHOnTheServiceMachineOnly(t *testing.T) {
+	here, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, machine, refusal string }{
+		{"the service's machine", here, ""},
+		{"another machine", "other-box", "runs on other-box"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWatchFixture(t)
+			installRestartFixtures(t)
+			allowRestarts(t, f, "internal")
+			f.setManifest(t, "{name: box, class: internal", "{name: "+tc.machine+", class: internal")
+			f.setManifest(t, "    host: box\n    machine: box", "    host: "+tc.machine+"\n    machine: "+tc.machine)
+			fixtureWrite(t, filepath.Join(f.ctx.Cfg.RegistryPath, "broken.yaml"), "project: broken\nenv: dev\n")
+			t.Setenv("HOME", t.TempDir())
+			guardedBoxMark(t, "")
+			marker := filepath.Join(os.Getenv("HOME"), ".houseparty", "deploys", "proj.prod.job.marker")
+			fixtureWrite(t, marker, "proj/prod/job rev1 "+guardDeploy+" passed:job.service\n")
+			ssh := filepath.Join(t.TempDir(), "ssh")
+			if err := os.WriteFile(ssh, []byte("#!/bin/sh\nexit 97\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", filepath.Dir(ssh)+string(os.PathListSeparator)+os.Getenv("PATH"))
+			f.ctx.Err = io.Discard
+			err := runRestartService(f.ctx, []string{"proj", "prod", "job", guardDeploy, guardAction, "--on-box"})
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) || effects(t) != 0 {
+					t.Fatalf("got %v with %d effects, want a refusal", err, effects(t))
+				}
+				return
+			}
+			if err != nil || effects(t) != 1 {
+				t.Fatalf("got %v with %d effects, want one restart", err, effects(t))
+			}
+		})
 	}
 }

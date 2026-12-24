@@ -480,7 +480,8 @@ is `drainStep.shell` in `internal/cli/drain.go`.
 restarts one internal service through its existing deploy SSH account. Use the
 trusted registry checkout. By default a service may be restarted when its
 repository is marked internal in the registry policy, its machine
-has class `internal`, and it is active. The command restarts the systemd unit
+has class `internal`, and it is active. Its `host` must be the machine's name
+or the `host` of the machine's `role: machine` entry. The command restarts the systemd unit
 in `logs.unit` of a files deploy, or the one compose service `deploy.service`
 of a Compose deployment names. Services can opt out with `restart: never`.
 The rules are in
@@ -527,6 +528,12 @@ binding. Send at most one `apply` or `status` for the action receipt, and send
 `release` to close the session. This lets the client obtain evidence and
 verify the effect while the lock is held. If the result is uncertain, look up
 the action receipt before attempting another restart.
+
+Append `--on-box` when the command already runs on the service's machine, such
+as from a root-owned wrapper. It runs the same box commands there without ssh,
+and refuses when the host's name is not the service's `machine`. The lock,
+marker and receipts are read from the `HOME` of the account that deploys the
+service, so set `HOME` to that directory.
 
 ### Guarded rollback evidence
 
