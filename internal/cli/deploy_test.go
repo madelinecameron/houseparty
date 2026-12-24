@@ -196,7 +196,8 @@ func TestDeployDeliversFilesAndLoginOverOneSession(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(argv)), "\n")
 	box1 := asShellSees(t, []string{lines[len(lines)-1]})
 	c := exec.Command(box1[0], box1[1:]...)
-	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The box script takes its deploy lock under $HOME; keep it off this machine's home.
+	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "HOME="+t.TempDir())
 	c.Stdin = bytes.NewReader(stdin)
 	if o, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("remote script: %v\n%s", err, o)
