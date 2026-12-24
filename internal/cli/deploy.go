@@ -46,7 +46,12 @@ positional argument). 3 unhealthy answers in a row fail the watch. A service
 with deploy.rollback: true is then rolled back, unless the box no longer runs
 what this deploy shipped; any other service is reported, not reverted. A
 probe that fails while the box is unreachable over ssh does not count. With
---watch, deploy.retire and SHIPPED wait until the watch passes.
+--watch, deploy.retire, the removal of old images and SHIPPED wait until the
+watch passes.
+
+After a healthy compose deploy, the old images of the deployed containers'
+repository are removed from the box, keeping each one a container uses and
+the newest 3 others. A failure there is only a warning.
 
   houseparty deploy acme prod web --watch --notify agent:<session>
 
@@ -174,6 +179,9 @@ func runDeploy(ctx *Context, args []string) error {
 			if err := ctx.retire(svc); err != nil {
 				return err
 			}
+			if cleansImages(svc, wo.enabled) {
+				ctx.printImageCleanupPlan(svc)
+			}
 			continue
 		}
 		opts := recordOpts{
@@ -195,6 +203,9 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 		if err := ctx.retire(svc); err != nil {
 			return fmt.Errorf("deploy %s: deployed, but could not delete its retired paths: %w", svc.Name, err)
+		}
+		if cleansImages(svc, false) {
+			ctx.cleanImages(svc)
 		}
 	}
 	if ctx.DryRun && wo.enabled && len(wo.notify) > 0 {

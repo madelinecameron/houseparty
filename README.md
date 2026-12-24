@@ -349,6 +349,17 @@ the like, anything under `/proc`, `/sys`, `/dev` or `/boot`, anything in a
 `.ssh` directory, and `path` itself or a directory above it. Use `prune` for
 files inside `path` of a files deploy.
 
+#### Old images
+
+After a healthy `compose` deploy (a passed `--watch`, or with no watch the
+health check that `rollback` runs), houseparty removes the old images of the
+deployed containers' repository (`ghcr.io/example-org/api`, say)
+from the box. It keeps each image a container uses, running or stopped, and
+the newest 3 others, and removes the rest by id with a plain `docker rmi`. It
+never prunes and never touches volumes. A failure is a warning and does not
+change the deploy's result. `--dry-run` names the step. See
+`deploy.BuildImageCleanup`.
+
 #### Rollback
 
 Rollback is opt-in per service with `deploy.rollback: true`. It works for
@@ -427,7 +438,8 @@ job runs it after a merge.
   (`~/.houseparty/deploys/<project>.<env>.<service>.marker`); a newer deploy
   ends the older watch. Deploys and rollbacks take a per-service `flock`
   next to it, and a rollback re-reads the marker while holding it.
-- `deploy.retire` and SHIPPED wait until the watch passes.
+- `deploy.retire`, the removal of old images and SHIPPED wait until the
+  watch passes.
 - `--notify <address>` (repeatable) sends one `DEPLOY_RESULT`
   message per service when the watch ends: `result`, `reason`, `service`,
   `revision`, `rolled_back_to`, `health_excerpt`, `history_id`, `pr_url`

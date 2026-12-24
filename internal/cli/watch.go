@@ -361,8 +361,8 @@ func (ctx *Context) watchFailed(w *watched) {
 }
 
 // finishWatch records a watch's result and relays it. A passed watch then
-// deletes the service's retired paths and sends SHIPPED, which a deploy with
-// --watch holds back until now.
+// deletes the service's retired paths, removes a compose service's old
+// images and sends SHIPPED, which a deploy with --watch holds back until now.
 func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 	guarded := w.lock != nil && w.lock.restartUnit != ""
 	if guarded && w.result == history.ResultPassed {
@@ -389,6 +389,9 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 		if err := ctx.retire(w.svc); err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s passed its watch, but its retired paths could not be deleted: %v", w.svc.Name, err)))
 		}
+	}
+	if cleansImages(w.svc, true) {
+		ctx.cleanImages(w.svc)
 	}
 	announceShipped(ctx, w.svc, w.rec)
 }
