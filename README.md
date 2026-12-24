@@ -361,8 +361,9 @@ left it behind) counts as one of a repository's images when its
 image a container of that repository uses; an untagged image without that
 label is never removed. Tagged and untagged images count together: it keeps
 each image a container uses, running or stopped, and the newest 3 others, and
-removes the rest by id with a plain `docker rmi`. It
-never prunes and never touches volumes. A failure is a warning and does not
+removes the rest with a plain `docker rmi`: a tagged image by its tags in the
+repository, an untagged one by id. An image also tagged in another repository
+keeps those tags and stays. It never prunes and never touches volumes. A failure is a warning and does not
 change the deploy's result. `--dry-run` names the step. See
 `deploy.BuildImageCleanup`.
 

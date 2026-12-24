@@ -23,8 +23,8 @@ func TestImageCleanupNeverPrunesForcesOrTouchesVolumes(t *testing.T) {
 				t.Errorf("service %q: the clean-up has %q:\n%s", service, bad, cmd)
 			}
 		}
-		if !strings.Contains(cmd, `docker rmi "$id"`) || !strings.Contains(cmd, "tail -n +4") {
-			t.Errorf("want a plain rmi by id after the 3 newest:\n%s", cmd)
+		if !strings.Contains(cmd, `docker rmi ${refs:-"$id"}`) || !strings.Contains(cmd, "tail -n +4") {
+			t.Errorf("want a plain rmi by tags or id after the 3 newest:\n%s", cmd)
 		}
 	}
 }
@@ -38,11 +38,11 @@ func TestImageCleanupOnlyForCompose(t *testing.T) {
 
 func TestImageCleanupRepository(t *testing.T) {
 	for ref, want := range map[string]string{
-		"ghcr.io/example-org/ops:main":          "ghcr.io/example-org/ops",
-		"ghcr.io/example-org/ops@sha256:abc":    "ghcr.io/example-org/ops",
-		"ghcr.io/example-org/ops:v1@sha256:abc": "ghcr.io/example-org/ops",
-		"registry.local:5000/app":               "registry.local:5000/app",
-		"postgres":                              "postgres",
+		"ghcr.io/example-org/dashboard:main":          "ghcr.io/example-org/dashboard",
+		"ghcr.io/example-org/dashboard@sha256:abc":    "ghcr.io/example-org/dashboard",
+		"ghcr.io/example-org/dashboard:v1@sha256:abc": "ghcr.io/example-org/dashboard",
+		"registry.local:5000/app":                     "registry.local:5000/app",
+		"postgres":                                    "postgres",
 	} {
 		out, err := exec.Command("sh", "-c", `echo "$1" | `+repositoryOfRef, "sh", ref).Output()
 		if err != nil {
@@ -78,6 +78,26 @@ func TestImageKeyReadsImagesWithMissingFields(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		} else if got.String() != tc.want {
 			t.Errorf("%s: key %q, want %q", name, got.String(), tc.want)
+		}
+	}
+}
+
+func TestRepoTagsReadsImagesWithoutTags(t *testing.T) {
+	tmpl := template.Must(template.New("").Option("missingkey=error").Parse(repoTags))
+	for image, want := range map[string]string{
+		`{"RepoTags":["ghcr.io/a/app:v1","ghcr.io/b/app:v1"]}`: "ghcr.io/a/app:v1\nghcr.io/b/app:v1\n",
+		`{"RepoTags":[]}`:     "",
+		`{"Id":"sha256:abc"}`: "",
+	} {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(image), &m); err != nil {
+			t.Fatal(err)
+		}
+		var got strings.Builder
+		if err := tmpl.Execute(&got, m); err != nil {
+			t.Errorf("%s: %v", image, err)
+		} else if got.String() != want {
+			t.Errorf("%s: tags %q, want %q", image, got.String(), want)
 		}
 	}
 }

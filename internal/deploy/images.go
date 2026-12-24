@@ -23,6 +23,10 @@ const imageKey = `{{with index . "Config"}}` +
 	`{{with index . "Labels"}}{{with index . "org.opencontainers.image.source"}}{{.}}{{end}}{{end}}` +
 	`|{{json (index . "Entrypoint")}}|{{json (index . "Cmd")}}{{end}}`
 
+// repoTags prints each tag of an image, one per line, and nothing for an image
+// without tags.
+const repoTags = `{{range index . "RepoTags"}}{{println .}}{{end}}`
+
 // BuildImageCleanup returns the plan that removes a compose service's old
 // images from its box after a healthy deploy. It looks at each container of
 // the compose project (with deploy.service set, the other services' too): the
@@ -31,9 +35,12 @@ const imageKey = `{{with index . "Config"}}` +
 // lists for it and the untagged (dangling) images with the same imageKey as
 // one of its containers' images; an untagged image without the source label
 // is never one. Each image a container on the box uses, running or stopped,
-// stays, and so do the newest keep other candidates. The rest are removed by
-// id with a plain `docker rmi`, so Docker refuses one that is in use. It never
-// prunes and never touches volumes.
+// stays, and so do the newest keep other candidates. The rest are removed with
+// a plain `docker rmi`, so Docker refuses one that is in use: a tagged image by
+// its tags in the repository, since Docker refuses to remove an image by id
+// while it has several tags, and an untagged one by id. An image also tagged
+// in another repository keeps those tags and stays. It never prunes and never
+// touches volumes.
 //
 // The plan prints one line per repository, "<repository> <removed>", and
 // exits non-zero when a read or a removal failed.
@@ -59,7 +66,9 @@ func BuildImageCleanup(svc *registry.Service, keep int) (*Plan, error) {
 		`[ -n "$ids" ] || continue; `+
 		`old=$(docker image inspect -f '{{.Created}} {{.Id}}' $ids | sort -r | `+
 		`while read -r _ id; do printf '%%s\n' "$used" | grep -qxF "$id" || echo "$id"; done | tail -n +%d); `+
-		`n=0; for id in $old; do docker rmi "$id" >/dev/null && n=$((n+1)) || rc=1; done; `+
+		`n=0; for id in $old; do `+
+		`refs=$(docker image inspect -f '`+repoTags+`' "$id" | while read -r t; do [ "${t%%:*}" = "$repo" ] && echo "$t"; done); `+
+		`docker rmi ${refs:-"$id"} >/dev/null && n=$((n+1)) || rc=1; done; `+
 		`echo "$repo $n"; done; exit "$rc"`,
 		shellquote.Quote(d.Path), keep+1)
 	return &Plan{
