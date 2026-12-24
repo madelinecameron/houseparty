@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,6 +51,105 @@ func TestComposePlanTargetsNamedService(t *testing.T) {
 	got := strings.Join(p.Argv, " ")
 	if !strings.Contains(got, "docker compose pull db") || !strings.Contains(got, "docker compose up -d db") {
 		t.Fatalf("argv should target only the db compose service: %v", p.Argv)
+	}
+}
+
+// runCompose runs a compose deploy's command against a fake docker that
+// records each call and fails the ones that contain failOn.
+func runCompose(t *testing.T, d registry.Deploy, failOn string) (calls []string, stderr string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	fake := "#!/bin/sh\necho \"$*\" >>" + log + "\ncase \"$*\" in *\"" + failOn + "\"*) exit 1 ;; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.Method, d.Path = "compose", dir
+	p, err := Build(&registry.Service{Name: "api", Host: "box", Connect: registry.ConnectSSH, Deploy: &d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(p.Argv[0], p.Argv[1:]...)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	var errOut strings.Builder
+	cmd.Stderr = &errOut
+	err = cmd.Run()
+	out, readErr := os.ReadFile(log)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return strings.Split(strings.TrimSpace(string(out)), "\n"), errOut.String(), err
+}
+
+func TestComposeMigratesBeforeUp(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deploy registry.Deploy
+		want   []string
+	}{
+		{"one service", registry.Deploy{Service: "api", Migrate: "migrate"}, []string{
+			"compose up --dry-run --no-recreate --no-deps -d api",
+			"compose pull api",
+			"compose pull migrate",
+			"compose run --rm -T migrate",
+			"compose up -d api",
+		}},
+		{"whole stack", registry.Deploy{Migrate: "migrate"}, []string{
+			"compose config --quiet",
+			"compose pull",
+			"compose pull migrate",
+			"compose run --rm -T migrate",
+			"compose up -d",
+		}},
+		{"no migrate", registry.Deploy{Service: "api"}, []string{
+			"compose up --dry-run --no-recreate --no-deps -d api",
+			"compose pull api",
+			"compose up -d api",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, stderr, err := runCompose(t, tc.deploy, "nothing")
+			if err != nil {
+				t.Fatalf("%v: %s", err, stderr)
+			}
+			if !slices.Equal(calls, tc.want) {
+				t.Fatalf("docker calls = %q, want %q", calls, tc.want)
+			}
+		})
+	}
+}
+
+func TestComposeFailedMigrationLeavesTheRunningVersion(t *testing.T) {
+	calls, stderr, err := runCompose(t, registry.Deploy{Service: "api", Migrate: "migrate"}, "compose run")
+	if err == nil {
+		t.Fatal("a failed migration must fail the deploy")
+	}
+	if slices.Contains(calls, "compose up -d api") {
+		t.Fatalf("up ran after a failed migration: %q", calls)
+	}
+	if !strings.Contains(stderr, "the running version was not changed") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+func TestRollbackNeverMigrates(t *testing.T) {
+	image := "sha256:" + strings.Repeat("a", 64)
+	for name, tc := range map[string]struct {
+		deploy   registry.Deploy
+		previous string
+	}{
+		"one service": {registry.Deploy{Method: "compose", Path: "/srv/api", Service: "api", Migrate: "migrate"}, image},
+		"whole stack": {registry.Deploy{Method: "compose", Path: "/srv/api", Migrate: "migrate"}, "api=" + image},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, err := BuildRollback(&registry.Service{Name: "api", Host: "box", Deploy: &tc.deploy}, tc.previous)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(p.Argv, " "); strings.Contains(got, "migrate") {
+				t.Fatalf("rollback runs the migration: %s", got)
+			}
+		})
 	}
 }
 
@@ -499,7 +599,7 @@ func TestRenderAppEnvSortsEnvAndSecretsTogether(t *testing.T) {
 
 func TestRenderAppEnvSameBytesWhenKeyMovesToEnv(t *testing.T) {
 	values := map[string]string{
-		"plain":   "http://records.example:8080",
+		"plain":   "http://backend:8080",
 		"special": `a "b" $c \d #e `,
 		"empty":   "",
 	}

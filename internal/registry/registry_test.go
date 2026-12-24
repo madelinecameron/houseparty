@@ -494,7 +494,7 @@ func TestLoadSkipsOpsAndTestsYAML(t *testing.T) {
 	root := t.TempDir()
 	writeManifest(t, root, "p/prod.yaml", globexDev)
 	writeManifest(t, root, "ops/review-policy.yaml", "rules: []\n")
-	writeManifest(t, root, "p/metrics/tests/app.test.yml", "rule_files: []\n")
+	writeManifest(t, root, "p/metrics/tests/queue.test.yml", "rule_files: []\n")
 	if _, err := Load(root); err != nil {
 		t.Fatalf("err = %v, want ops/ and tests/ skipped", err)
 	}
@@ -511,7 +511,7 @@ func TestLoadSkipsOpsAndTestsYAML(t *testing.T) {
 func filesEnv(d *Deploy) *Env {
 	d.Method = "files"
 	return &Env{Project: "p", Env: "prod", Services: []*Service{{
-		Name: "scripts", Role: RoleCron, Connect: ConnectSSH, Host: "vm", SSHJump: "root@bastion", Deploy: d,
+		Name: "scripts", Role: RoleCron, Connect: ConnectSSH, Host: "vm", SSHJump: "operator@jump.example.net", Deploy: d,
 	}}}
 }
 
@@ -541,7 +541,7 @@ func TestValidateFilesDeploy(t *testing.T) {
 }
 
 func TestValidateRetire(t *testing.T) {
-	ok := []string{"/etc/example-ops/core.env", "/etc/systemd/system/render-env.service", "/opt/render-env", "/root/.vault-token"}
+	ok := []string{"/etc/example/core.env", "/etc/systemd/system/example.service", "/opt/example", "/root/.vault-token"}
 	if err := composeService(&Deploy{Retire: ok}).Validate(); err != nil {
 		t.Fatalf("valid retire rejected on compose: %v", err)
 	}
@@ -549,15 +549,15 @@ func TestValidateRetire(t *testing.T) {
 		t.Fatalf("valid retire rejected on files: %v", err)
 	}
 	cases := map[string]string{
-		"relative":        "etc/example-ops/core.env",
-		"dot dot":         "/etc/example-ops/../shadow",
-		"trailing slash":  "/etc/example-ops/",
+		"relative":        "etc/example/core.env",
+		"dot dot":         "/etc/example/../shadow",
+		"trailing slash":  "/etc/example/",
 		"root":            "/",
 		"top level":       "/etc",
 		"too broad":       "/etc/systemd",
 		"a home":          "/home/bot",
 		"under proc":      "/proc/1/mem",
-		"glob":            "/etc/example-ops/*.env",
+		"glob":            "/etc/example/*.env",
 		"ssh":             "/root/.ssh/authorized_keys",
 		"the deploy path": "/srv/p",
 		"above the path":  "/srv",
@@ -666,7 +666,7 @@ func TestValidateServiceEnv(t *testing.T) {
 		return e
 	}
 	ok := withEnv(
-		map[string]string{"LISTEN": ":8080", "BACKEND_URL": "http://records.example:8080", "FLAG": "", "MODEL": "gpt-4o@2026"},
+		map[string]string{"LISTEN": ":8080", "RECORDS_URL": "http://backend:8080", "FLAG": "", "MODEL": "gpt-4o@2026"},
 		map[string]string{"DATABASE_URL": "vault://secret/p/prod#database_url"},
 	)
 	if err := ok.Validate(); err != nil {
@@ -683,7 +683,7 @@ func TestValidateServiceEnv(t *testing.T) {
 		"pointer":      {map[string]string{"TOKEN": "vault://secret/p/prod#token"}, nil, `env "TOKEN" is a secret pointer`},
 		"env pointer":  {map[string]string{"TOKEN": "env://T"}, nil, "literal config goes in env, credentials go in secrets as pointers"},
 		"raw secret":   {map[string]string{"DB": "postgres://u:hunter2@db:5432/app"}, nil, `env "DB" looks like a raw secret`},
-		"bad key":      {map[string]string{"backend-url": "http://records.example"}, nil, `env name "backend-url" must be an environment variable name`},
+		"bad key":      {map[string]string{"records-url": "http://backend"}, nil, `env name "records-url" must be an environment variable name`},
 		"empty key":    {map[string]string{"": "x"}, nil, `env name "" must be an environment variable name`},
 		"newline":      {map[string]string{"MOTD": "a\nb"}, nil, `env "MOTD" must be a single line`},
 		"carriage ret": {map[string]string{"MOTD": "a\rb"}, nil, `env "MOTD" must be a single line`},
@@ -710,20 +710,42 @@ func TestValidateEnvFilesTakeEnvKeys(t *testing.T) {
 	}
 }
 
+func TestValidateMigrate(t *testing.T) {
+	if err := composeService(&Deploy{Service: "app", Migrate: "migrate"}).Validate(); err != nil {
+		t.Fatalf("valid migrate rejected: %v", err)
+	}
+	for name, c := range map[string]struct {
+		method, migrate, want string
+	}{
+		"not compose":        {"script", "migrate", "applies only to method compose"},
+		"not a service name": {"compose", "migrate; id", "must be a compose service name"},
+		"the app itself":     {"compose", "app", "not deploy.service"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := composeService(&Deploy{Service: "app", Command: "x", Migrate: c.migrate})
+			e.Services[0].Deploy.Method = c.method
+			err := e.Validate()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
 func TestLoadReadsServiceEnv(t *testing.T) {
 	root := t.TempDir()
 	manifest := `project: p
 env: prod
 services:
-  - name: notifications
+  - name: api
     role: app
     connect: ssh
     host: box
     env:
-      NOTIFICATIONS_LISTEN: ":8080"
-      NOTIFICATIONS_BACKEND_URL: "http://records.example:8080"
+      APP_LISTEN: ":8080"
+      APP_BACKEND_URL: "http://backend:8080"
     secrets:
-      NOTIFICATIONS_DATABASE_URL: vault://secret/example-ops/notifications#database_url
+      APP_DATABASE_URL: vault://secret/acme/backend#database_url
 `
 	if err := os.WriteFile(filepath.Join(root, "p.yaml"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
@@ -733,7 +755,7 @@ services:
 		t.Fatal(err)
 	}
 	got := reg.Envs[0].Services[0].Env
-	if len(got) != 2 || got["NOTIFICATIONS_LISTEN"] != ":8080" || got["NOTIFICATIONS_BACKEND_URL"] != "http://records.example:8080" {
+	if len(got) != 2 || got["APP_LISTEN"] != ":8080" || got["APP_BACKEND_URL"] != "http://backend:8080" {
 		t.Errorf("Env = %v", got)
 	}
 }

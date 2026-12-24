@@ -275,6 +275,10 @@ type Deploy struct {
 	// each named by its key and holding only the listed keys of the
 	// service's secrets, so a container can get a subset of them.
 	EnvFiles map[string][]string `yaml:"env_files,omitempty" json:"env_files,omitempty"`
+	// Migrate names the one-shot compose service that applies the service's
+	// database migrations. A compose deploy runs it after the pull and before
+	// it touches the running containers; a rollback never runs it.
+	Migrate string `yaml:"migrate,omitempty" json:"migrate,omitempty"`
 
 	// Checkout is the local git clone a files deploy ships from. It ships the
 	// tip of origin/<source.branch> after a fetch, never the working tree.

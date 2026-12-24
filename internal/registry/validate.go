@@ -243,6 +243,7 @@ func validateDeploy(add func(string, ...any), s *Service, where, manifestDir str
 		}
 	}
 	validateEnvFiles(add, s, where, dests)
+	validateMigrate(add, s, where)
 	validateFilesDeploy(add, s, where)
 	validateRollback(add, s, where)
 	validateRetire(add, s, where)
@@ -336,6 +337,23 @@ func validateEnvFiles(add func(string, ...any), s *Service, where string, dests 
 			}
 			seen[k] = true
 		}
+	}
+}
+
+var composeServiceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// validateMigrate checks deploy.migrate: compose only, and a compose service
+// other than the one the deploy starts.
+func validateMigrate(add func(string, ...any), s *Service, where string) {
+	d := s.Deploy
+	switch {
+	case d.Migrate == "":
+	case d.Method != "compose":
+		add("%s: deploy.migrate applies only to method compose, not %q", where, d.Method)
+	case !composeServiceRe.MatchString(d.Migrate):
+		add("%s: deploy.migrate %q: must be a compose service name", where, d.Migrate)
+	case d.Migrate == d.Service:
+		add("%s: deploy.migrate %q: must be a one-shot service, not deploy.service", where, d.Migrate)
 	}
 }
 

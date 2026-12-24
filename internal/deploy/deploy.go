@@ -63,6 +63,9 @@ func Build(svc *registry.Service) (*Plan, error) {
 			target = " " + d.Service
 			note = fmt.Sprintf("compose service %s", d.Service)
 		}
+		if d.Migrate != "" {
+			note += ", after " + d.Migrate
+		}
 		// The steps run in the order RenderStdin writes their frames: app.env
 		// and the files first, so the pre-flight reads them; the login before
 		// the pre-flight, which already resolves private images.
@@ -85,7 +88,7 @@ func Build(svc *registry.Service) (*Plan, error) {
 		if r := d.Registry; r != nil {
 			cmd.WriteString(loginCommand(r.Host, r.Username))
 		}
-		cmd.WriteString(composeCommand(target, d.Path))
+		cmd.WriteString(composeCommand(target, d.Migrate, d.Path))
 		return &Plan{
 			Argv:        []string{"sh", "-c", cmd.String()},
 			Dir:         d.Path,
@@ -176,7 +179,7 @@ func Build(svc *registry.Service) (*Plan, error) {
 //
 // Deliberately generic: it never assumes the stack, only that a compose project
 // which will not load cannot be deployed.
-func composeCommand(target, dir string) string {
+func composeCommand(target, migrate, dir string) string {
 	envPath := ".env"
 	if dir != "" {
 		envPath = dir + "/.env"
@@ -192,8 +195,30 @@ func composeCommand(target, dir string) string {
 			"echo \"deploy aborted: compose cannot start %s (error above)\" >&2; "+
 			"echo \"a variable it needs is read from %s — check that it is set\" >&2; "+
 			"exit 1; }; "+
-			"docker compose pull%s && docker compose up -d%s",
-		check, subject, envPath, target, target)
+			"docker compose pull%s && %sdocker compose up -d%s",
+		check, subject, envPath, target, migrateCommand(migrate), target)
+}
+
+// migrateCommand runs the one-shot migrate service on the image the deploy is
+// about to start, or is empty without one.
+//
+// It is a step of its own, not a depends_on of the app, because `up` removes
+// the app's old container before it starts what the app depends on: a failed
+// migration would then leave nothing running. Here the old version still
+// serves while the migration runs, and keeps serving when it fails.
+//
+// The explicit pull is for a migrate service behind a profile, which a
+// whole-stack pull skips.
+func migrateCommand(service string) string {
+	if service == "" {
+		return ""
+	}
+	return fmt.Sprintf(
+		"docker compose pull %[1]s && "+
+			"{ docker compose run --rm -T %[1]s </dev/null || { "+
+			"echo \"deploy aborted: %[1]s failed (error above); the running version was not changed\" >&2; "+
+			"exit 1; }; } && ",
+		service)
 }
 
 // joinDir is name as it appears on the box, for messages.

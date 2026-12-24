@@ -207,6 +207,39 @@ loads the subset with `env_file: mcp.env` on that service. Validation checks
 that every key is in `env:` or `secrets:`, that each name is a plain file name, and that
 none is `app.env` or a `deploy.files` destination.
 
+#### Database migrations
+
+`deploy.migrate` names a one-shot compose service that applies the database
+migrations:
+
+```yaml
+    deploy:
+      method: compose
+      path: /srv/api
+      service: api
+      migrate: migrate
+```
+
+A deploy pulls the images, runs `docker compose run --rm migrate`, and only
+then starts the new version. The old version serves until the migration is
+done. If the migration fails, the deploy fails and the old version keeps
+running.
+
+A rollback never runs `migrate`: it starts the previous version on the new
+schema. So a migration must work with the version before it. To drop a column,
+stop using it in one release and drop it in the next.
+
+Put the compose service behind a profile, so that `up` does not start it:
+
+```yaml
+services:
+  migrate:
+    profiles: [migrate]
+    image: ${APP_IMAGE}
+    command: ["migrate"]
+    env_file: app.env
+```
+
 #### Private registries and extra files
 
 A compose deploy can also log in to a private registry and ship files that
