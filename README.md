@@ -383,7 +383,14 @@ otherwise. If the service never passes, houseparty redeploys what ran before:
   `docker compose up -d --pull never <service>`, then the tag is pointed back
   at the image it named before. The container runs the previous image by id,
   and the tag still names the version that was deployed, so an `up` run by
-  hand afterwards starts that version again.
+  hand afterwards starts that version again. `up` of one service also
+  recreates the services it depends on whose image changed, so houseparty
+  reads every service's image id (profiled ones included) before the deploy
+  and again right after it. Each other service whose id changed goes back
+  with the named one: its previous image is tagged as its image the same way,
+  then one `docker compose up -d --pull never <service>` recreates them all.
+  A service the deploy did not replace (a database, say) is left alone. If the
+  second read fails, houseparty warns and puts back the named service alone.
 - **compose, whole stack**: each service's previous image id is tagged as its
   current image ref (read from its container), then `docker compose up -d
   --pull never` brings the stack up and each tag is pointed back at the image
@@ -785,7 +792,7 @@ SHAs, shortened here:
 | `revision` | the commit the service runs after a successful deploy |
 | `previous_revision` | the revision of the service's last successful deploy before this one that was not rolled back; left out for a first deploy and for a deploy that failed, including one rolled back at deploy time |
 | `commits` | the commits this deploy ships that `previous_revision` did not, oldest first, from GitHub's compare; left out when `previous_revision` is, and for a source not on GitHub |
-| `rolled_back`, `rolled_back_to`, `rolled_back_at` | the deploy was replaced by what ran before, with that revision or image id, at that time; set by a rollback at deploy time or by its watch, and left out otherwise |
+| `rolled_back`, `rolled_back_to`, `rolled_back_at` | the deploy was replaced by what ran before, with that revision, image id or `svc=sha256:...,...` list of image ids, at that time; set by a rollback at deploy time or by its watch, and left out otherwise |
 | `health_check` | whether the service declared a `health` check (`http`, `tcp` or `cmd`) when deployed; always present, `false` when it had none |
 
 ## The idealized stack (`init`)

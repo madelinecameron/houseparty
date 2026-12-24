@@ -301,3 +301,77 @@ exit 0
 		t.Errorf("a service with no container is skipped, not fatal:\n%s", out)
 	}
 }
+
+const oldPostgres = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+
+// The services an `up app` replaced are the ones whose image id changed;
+// postgres kept its image and stays out of the target.
+func TestReplacedTarget(t *testing.T) {
+	svc := composeRollbackService()
+	before := map[string]string{"app": oldImage, "connectors": oldImage2, "postgres": oldPostgres}
+	both := map[string]string{"app": newImage, "connectors": newImage2, "postgres": oldPostgres}
+	if got := ReplacedTarget(svc, oldImage, before, both); got != "app="+oldImage+",connectors="+oldImage2 {
+		t.Errorf("app and connectors replaced: %q", got)
+	}
+	onlyApp := map[string]string{"app": newImage, "connectors": oldImage2, "postgres": oldPostgres}
+	if got := ReplacedTarget(svc, oldImage, before, onlyApp); got != oldImage {
+		t.Errorf("only app replaced: %q, want the bare id", got)
+	}
+	if got := ReplacedTarget(svc, "", before, both); got != "" {
+		t.Errorf("nothing to roll back to: %q", got)
+	}
+	got, err := ParsePrevious(svc, "app="+oldImage+",connectors="+oldImage2)
+	if err != nil || got != "app="+oldImage+",connectors="+oldImage2 {
+		t.Errorf("ParsePrevious of a several-service target = %q, %v", got, err)
+	}
+	images, err := ParseImages(svc, "app "+oldImage+"\nconnectors "+oldImage2+"\n")
+	if err != nil || len(images) != 2 || images["connectors"] != oldImage2 {
+		t.Errorf("ParseImages = %v, %v", images, err)
+	}
+	if cmd := ImagesCommand(svc)[2]; strings.Contains(cmd, "config --services") {
+		t.Errorf("the read must keep profiled services:\n%s", cmd)
+	}
+}
+
+// app and the connectors it depends on go back: both images tagged under
+// their own refs, then one `up` of app without a pull, then both tags put
+// back.
+func TestComposeRollbackOfAppAndItsReplacedDependency(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	fake := `#!/bin/sh
+echo "$*" >>"` + bin + `/calls"
+case "$*" in
+  "compose ps -a -q app") echo appcid ;;
+  "compose ps -a -q connectors") echo concid ;;
+  "inspect -f {{.Config.Image}} appcid") echo acme/app:main ;;
+  "inspect -f {{.Config.Image}} concid") echo acme/connectors:main ;;
+  "image inspect -f {{.Id}} acme/app:main") echo ` + newImage + ` ;;
+  "image inspect -f {{.Id}} acme/connectors:main") echo ` + newImage2 + ` ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, err := BuildRollback(composeRollbackService(), "app="+oldImage+",connectors="+oldImage2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.Note, "compose service app") || !strings.Contains(p.Note, "2 services' previous images") {
+		t.Errorf("note = %q", p.Note)
+	}
+	c := exec.Command(p.Argv[0], p.Argv[1:]...)
+	c.Dir = dir
+	c.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("rollback: %v\n%s", err, out)
+	}
+	calls, _ := os.ReadFile(filepath.Join(bin, "calls"))
+	if strings.Count(string(calls), "compose up") != 1 {
+		t.Errorf("want exactly one up:\n%s", calls)
+	}
+	assertOrder(t, string(calls),
+		"tag "+oldImage+" acme/app:main\n", "tag "+oldImage2+" acme/connectors:main\n",
+		"compose up -d --pull never app\n",
+		"tag "+newImage+" acme/app:main\n", "tag "+newImage2+" acme/connectors:main\n")
+}

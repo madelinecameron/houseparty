@@ -143,8 +143,12 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 		rollback := svc.Deploy.Rollback && !ctx.DryRun
 		previous := ""
+		var before map[string]string
 		if rollback {
 			previous = ctx.readPrevious(svc)
+			if replacesDependencies(svc) {
+				before = ctx.readImagesBefore(svc)
+			}
 			if wo.enabled {
 				lock.prepareRecovery(svc, previous)
 			}
@@ -157,6 +161,7 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 		rolledBackTo, rolledBack := "", false
 		if rollback {
+			previous = ctx.withReplaced(svc, previous, before)
 			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous, err, lock)
 		}
 		if ctx.DryRun {

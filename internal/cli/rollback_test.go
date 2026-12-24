@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/metrics"
+	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
@@ -287,4 +289,285 @@ func (f *rollbackFixture) setAfter(t *testing.T, after string) {
 		t.Fatal(err)
 	}
 	f.ctx.reg = nil
+}
+
+// Image ids in the compose fixture: a = what ran before, b = a new image whose
+// service is unhealthy, c = a new image that works.
+const (
+	imgA = "sha256:a000000000000000000000000000000000000000000000000000000000000000"
+	imgC = "sha256:a00000000000000000000000000000000000000000000000000000000000000c"
+	imgP = "sha256:a00000000000000000000000000000000000000000000000000000000000000f"
+	imgB = "sha256:b000000000000000000000000000000000000000000000000000000000000000"
+	imgD = "sha256:b00000000000000000000000000000000000000000000000000000000000000c"
+	imgG = "sha256:c000000000000000000000000000000000000000000000000000000000000000"
+	imgH = "sha256:c00000000000000000000000000000000000000000000000000000000000000c"
+)
+
+// composeFixture is a box shaped like iffnot: app depends on connectors
+// (same tag) and postgres. Its fake docker keeps each service's container
+// image and each tag in files under state, and its `up` recreates every
+// service whose tag now names another image, as compose does for the
+// dependencies of the service it starts. The health check fails while any
+// container runs a sha256:b... image.
+type composeFixture struct {
+	ctx   *Context
+	out   *bytes.Buffer
+	home  string
+	state string
+}
+
+func newComposeFixture(t *testing.T) *composeFixture {
+	t.Helper()
+	f := &composeFixture{home: isolatedHome(t), state: t.TempDir()}
+	localSSH(t)
+	bin := t.TempDir()
+	for dir, files := range map[string]map[string]string{
+		"img":  {"app": imgA, "connectors": imgC, "postgres": imgP},
+		"ref":  {"app": "acme/app:main", "connectors": "acme/connectors:main", "postgres": "postgres:16"},
+		"tags": {"acme_app_main": imgA, "acme_connectors_main": imgC, "postgres_16": imgP},
+	} {
+		for name, v := range files {
+			f.write(t, filepath.Join(dir, name), v)
+		}
+	}
+	fake := `#!/bin/sh
+S=` + f.state + `
+echo "$*" >>"$S/calls"
+enc() { printf '%s' "$1" | tr '/:' '__'; }
+case "$1" in
+compose)
+  case "$2 $3" in
+  "up --dry-run"|"config --quiet") exit 0 ;;
+  "pull "*) for s in app connectors; do [ ! -f "$S/new/$s" ] || cp "$S/new/$s" "$S/tags/$(enc "$(cat "$S/ref/$s")")"; done ;;
+  "up -d")
+    for s in app connectors postgres; do
+      t=$(cat "$S/tags/$(enc "$(cat "$S/ref/$s")")")
+      [ "$t" = "$(cat "$S/img/$s")" ] || { echo "$t" >"$S/img/$s"; echo "recreated $s" >>"$S/calls"; }
+    done
+    touch "$S/up-ran"
+    if [ -f "$S/fail-up" ] && grep -q '^sha256:b' "$S/img/connectors"; then echo "dependency connectors is unhealthy" >&2; exit 1; fi ;;
+  "ps -a")
+    if [ -n "$5" ]; then echo "cid-$5"; exit 0; fi
+    if [ -f "$S/fail-read" ] && [ -f "$S/up-ran" ]; then echo "cannot connect to the docker daemon" >&2; exit 1; fi
+    printf 'cid-app\ncid-connectors\ncid-postgres\n' ;;
+  esac ;;
+inspect)
+  s=${4#cid-}
+  case "$3" in
+  *com.docker.compose.service*) echo "$s $(cat "$S/img/$s")" ;;
+  "{{.Config.Image}}") cat "$S/ref/$s" ;;
+  "{{.Image}}") cat "$S/img/$s" ;;
+  esac ;;
+image) cat "$S/tags/$(enc "$5")" ;;
+tag) echo "$2" >"$S/tags/$(enc "$3")" ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	manifest := `project: proj
+env: prod
+services:
+  - name: web
+    role: app
+    connect: ssh
+    host: box
+    user: me
+    health:
+      cmd: "! grep -q '^sha256:b' ` + f.state + `/img/*"
+    deploy:
+      method: compose
+      path: ` + t.TempDir() + `
+      service: app
+      rollback: true
+`
+	reg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(reg, "prod.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.out = &bytes.Buffer{}
+	f.ctx = &Context{
+		Cfg: &config.Config{RegistryPath: reg}, Out: f.out, Err: f.out, Resolver: secrets.Default(),
+		HealthWithin: 200 * time.Millisecond, HealthEvery: 20 * time.Millisecond,
+		PushMetrics: func(history.Record, *leadtime.Report) error { return nil },
+	}
+	return f
+}
+
+func (f *composeFixture) write(t *testing.T, name, v string) {
+	t.Helper()
+	path := filepath.Join(f.state, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(v+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *composeFixture) read(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.state, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// rollbackCalls is what the fake docker saw from the first tag on: the
+// rollback's part of the calls.
+func (f *composeFixture) rollbackCalls(t *testing.T) string {
+	t.Helper()
+	calls := f.read(t, "calls")
+	if i := strings.Index(calls, "\ntag "); i >= 0 {
+		return calls[i+1:]
+	}
+	return ""
+}
+
+func (f *composeFixture) lastRecord(t *testing.T) history.Record {
+	t.Helper()
+	recs, _, _ := history.Read(history.Path(f.home))
+	if len(recs) == 0 {
+		t.Fatal("no history record")
+	}
+	return recs[len(recs)-1]
+}
+
+// assertBothBack checks the rollback of a deploy that replaced app and
+// connectors: both previous images tagged, then one `up` of app, and
+// postgres left alone.
+func (f *composeFixture) assertBothBack(t *testing.T) {
+	t.Helper()
+	calls := f.rollbackCalls(t)
+	for _, want := range []string{"tag " + imgA + " acme/app:main", "tag " + imgC + " acme/connectors:main"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("rollback calls lack %q:\n%s", want, calls)
+		}
+	}
+	if n := strings.Count(calls, "compose up -d --pull never app\n"); n != 1 || strings.Count(calls, "compose up") != 1 {
+		t.Errorf("want one `up -d --pull never app`, calls:\n%s", calls)
+	}
+	if i, j := strings.Index(calls, "tag "+imgC), strings.Index(calls, "compose up"); i > j {
+		t.Errorf("every tag must come before the up:\n%s", calls)
+	}
+	if strings.Contains(calls, "postgres") {
+		t.Errorf("postgres kept its image; it must not be tagged or recreated:\n%s", calls)
+	}
+	for s, want := range map[string]string{"app": imgA, "connectors": imgC, "postgres": imgP} {
+		if got := f.read(t, "img/"+s); got != want {
+			t.Errorf("%s runs %s, want %s", s, got, want)
+		}
+	}
+	if got := f.read(t, "tags/acme_connectors_main"); got != imgD {
+		t.Errorf("the connectors tag names %s; it must go back to the deployed %s", got, imgD)
+	}
+	if r := f.lastRecord(t); r.Outcome() != "rolled_back" || r.RolledBackTo != "app="+imgA+",connectors="+imgC {
+		t.Errorf("record = %+v", r)
+	}
+}
+
+func TestComposeRollbackPutsBackReplacedDependencies(t *testing.T) {
+	f := newComposeFixture(t)
+	f.write(t, "new/app", imgB)
+	f.write(t, "new/connectors", imgD)
+	err := runDeploy(f.ctx, []string{"proj", "prod", "web"})
+	if err == nil || !strings.Contains(err.Error(), "rolled back to 2 services' previous images") {
+		t.Fatalf("err = %v\n%s", err, f.out)
+	}
+	f.assertBothBack(t)
+}
+
+// compose `up` stops with an error when a dependency is unhealthy, after it
+// has already recreated app; the deploy command fails and the same rollback
+// runs.
+func TestComposeRollbackAfterUpFailsOnAnUnhealthyDependency(t *testing.T) {
+	f := newComposeFixture(t)
+	f.write(t, "new/app", imgB)
+	f.write(t, "new/connectors", imgD)
+	f.write(t, "fail-up", "")
+	err := runDeploy(f.ctx, []string{"proj", "prod", "web"})
+	if err == nil || !strings.Contains(err.Error(), "and the health check failed after it") || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("err = %v\n%s", err, f.out)
+	}
+	f.assertBothBack(t)
+}
+
+// When the deploy replaced only app, the rollback is the one it was before
+// this change: app's bare image id, app alone tagged.
+func TestComposeRollbackOfOnlyTheNamedService(t *testing.T) {
+	f := newComposeFixture(t)
+	f.write(t, "new/app", imgB)
+	err := runDeploy(f.ctx, []string{"proj", "prod", "web"})
+	if err == nil || !strings.Contains(err.Error(), "rolled back to "+imgA[:19]) {
+		t.Fatalf("err = %v\n%s", err, f.out)
+	}
+	calls := f.rollbackCalls(t)
+	if strings.Contains(calls, "connectors") || strings.Contains(calls, "postgres") || strings.Count(calls, "compose up -d --pull never app\n") != 1 {
+		t.Errorf("only app goes back, calls:\n%s", calls)
+	}
+	if r := f.lastRecord(t); r.Outcome() != "rolled_back" || r.RolledBackTo != imgA {
+		t.Errorf("record = %+v", r)
+	}
+}
+
+// If the images cannot be read after the deploy, houseparty warns and rolls
+// back app alone, as it did before.
+func TestComposeRollbackWhenTheSecondReadFails(t *testing.T) {
+	f := newComposeFixture(t)
+	f.write(t, "new/app", imgB)
+	f.write(t, "new/connectors", imgD)
+	f.write(t, "fail-read", "")
+	err := runDeploy(f.ctx, []string{"proj", "prod", "web"})
+	if err == nil || !strings.Contains(err.Error(), "rolled back to "+imgA[:19]) {
+		t.Fatalf("err = %v\n%s", err, f.out)
+	}
+	if !strings.Contains(f.out.String(), "could not read which services the deploy of web replaced, so a rollback puts back app alone") {
+		t.Errorf("want a warning:\n%s", f.out)
+	}
+	calls := f.rollbackCalls(t)
+	if !strings.Contains(calls, "tag "+imgA+" acme/app:main") || strings.Contains(calls, "tag "+imgC) {
+		t.Errorf("only app is tagged, calls:\n%s", calls)
+	}
+	if r := f.lastRecord(t); r.RolledBackTo != imgA {
+		t.Errorf("record = %+v", r)
+	}
+}
+
+// A deploy that starts healthy and then fails its watch rolls back to the
+// same target: app and the connectors it replaced.
+func TestComposeWatchRollbackPutsBackReplacedDependencies(t *testing.T) {
+	f := newComposeFixture(t)
+	f.write(t, "new/app", imgG)
+	f.write(t, "new/connectors", imgH)
+	f.ctx.WatchEvery = 5 * time.Millisecond
+	f.ctx.BoxReachable = func(*registry.Service) bool { return true }
+	f.ctx.SendDeployResult = func(string, DeployResult) (string, error) { return "", nil }
+	probes := 0
+	f.ctx.WatchProbe = func(*registry.Service) error {
+		if probes++; probes <= 3 {
+			return errors.New("502 Bad Gateway")
+		}
+		return nil
+	}
+	err := runDeploy(f.ctx, []string{"proj", "prod", "web", "--watch=5s", "--notify", "agent:author"})
+	if code := exitCode(err); code != ExitRolledBack {
+		t.Fatalf("exit %d, err = %v\n%s", code, err, f.out)
+	}
+	calls := f.rollbackCalls(t)
+	for _, want := range []string{"tag " + imgA + " acme/app:main", "tag " + imgC + " acme/connectors:main", "compose up -d --pull never app"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("rollback calls lack %q:\n%s", want, calls)
+		}
+	}
+	if strings.Contains(calls, "postgres") {
+		t.Errorf("postgres must stay as it is:\n%s", calls)
+	}
+	recs, _, _ := history.Read(history.Path(f.home))
+	j := history.Join(recs, time.Now())
+	if r := j[len(j)-1]; r.Watch == nil || r.Watch.Result != history.ResultRolledBack || r.RolledBackTo != "app="+imgA+",connectors="+imgC {
+		t.Errorf("joined deploy = %+v, watch = %+v", r, r.Watch)
+	}
 }

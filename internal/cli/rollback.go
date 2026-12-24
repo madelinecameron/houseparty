@@ -57,6 +57,46 @@ func (ctx *Context) readPrevious(svc *registry.Service) string {
 	return ""
 }
 
+// replacesDependencies is a compose deploy of one deploy.service: its `up`
+// also recreates the dependencies whose image changed.
+func replacesDependencies(svc *registry.Service) bool {
+	return svc.Deploy.Method == "compose" && svc.Deploy.Service != ""
+}
+
+// readImages reads the image id of every service of the compose project.
+func (ctx *Context) readImages(svc *registry.Service) (map[string]string, error) {
+	out, err := ctx.onBox(svc, deploy.ImagesCommand(svc))
+	if err != nil {
+		return nil, err
+	}
+	return deploy.ParseImages(svc, out)
+}
+
+// readImagesBefore reads every service's image id before a deploy of one
+// compose service, or returns nil with a warning when it cannot.
+func (ctx *Context) readImagesBefore(svc *registry.Service) map[string]string {
+	images, err := ctx.readImages(svc)
+	if err != nil {
+		fmt.Fprintln(ctx.Err, ui.Warn("could not read the images of "+svc.Name+"'s compose project, so a rollback puts back "+svc.Deploy.Service+" alone: "+err.Error()))
+	}
+	return images
+}
+
+// withReplaced adds to previous the services the deploy replaced besides
+// the named one (deploy.ReplacedTarget), read again right after the deploy.
+// When that read fails, previous stays the named service alone.
+func (ctx *Context) withReplaced(svc *registry.Service, previous string, before map[string]string) string {
+	if previous == "" || before == nil {
+		return previous
+	}
+	after, err := ctx.readImages(svc)
+	if err != nil {
+		fmt.Fprintln(ctx.Err, ui.Warn("could not read which services the deploy of "+svc.Name+" replaced, so a rollback puts back "+svc.Deploy.Service+" alone: "+err.Error()))
+		return previous
+	}
+	return deploy.ReplacedTarget(svc, previous, before, after)
+}
+
 // onBox runs argv on the service's box and returns its stdout.
 func (ctx *Context) onBox(svc *registry.Service, argv []string) (string, error) {
 	command, err := ctx.boxCommand(svc, argv)
