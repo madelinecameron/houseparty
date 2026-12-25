@@ -835,8 +835,8 @@ also posts `houseparty_deploy_timestamp_seconds` (when the deploy started) and
 `houseparty_deploy_duration_seconds` to VictoriaMetrics, one sample per deploy
 labeled by project, env, service and outcome, with a 2s timeout. The store is
 `HOUSEPARTY_METRICS_URL`, or when that is unset the scheme and host of the
-`health.http` of the registry service named `metrics`. Neither series is a counter: count deploys with
-`count_over_time`, not `rate` or `increase`:
+`health.http` of the registry service named `metrics`. Neither series is a
+counter: count deploys with `count_over_time`, not `rate` or `increase`:
 
 ```promql
 sum by (project, env, service) (count_over_time(houseparty_deploy_timestamp_seconds[7d]))
