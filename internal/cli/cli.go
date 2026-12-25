@@ -133,6 +133,7 @@ var commands = []*Command{
 	cmdDev, cmdVerify,
 	cmdPreviews, cmdReap,
 	cmdRestartService,
+	cmdRestoreService,
 }
 
 // moved records commands that used to exist at the top level, so a stale

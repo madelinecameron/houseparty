@@ -303,8 +303,8 @@ const (
 	imgH = "sha256:c00000000000000000000000000000000000000000000000000000000000000c"
 )
 
-// composeFixture is a box shaped like iffnot: app depends on connectors
-// (same tag) and postgres. Its fake docker keeps each service's container
+// composeFixture has an app that depends on connectors and Postgres. The
+// app and connectors share a tag. Its fake Docker keeps each service's container
 // image and each tag in files under state, and its `up` recreates every
 // service whose tag now names another image, as compose does for the
 // dependencies of the service it starts. The health check fails while any
@@ -461,8 +461,8 @@ func (f *composeFixture) assertBothBack(t *testing.T) {
 			t.Errorf("%s runs %s, want %s", s, got, want)
 		}
 	}
-	if got := f.read(t, "tags/acme_connectors_main"); got != imgD {
-		t.Errorf("the connectors tag names %s; it must go back to the deployed %s", got, imgD)
+	if got := f.read(t, "tags/acme_connectors_main"); got != imgC {
+		t.Errorf("the connectors tag names %s; it must stay on the previous %s", got, imgC)
 	}
 	if r := f.lastRecord(t); r.Outcome() != "rolled_back" || r.RolledBackTo != "app="+imgA+",connectors="+imgC {
 		t.Errorf("record = %+v", r)

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/madelinecameron/houseparty/internal/deploy"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
@@ -39,6 +40,12 @@ type boxLock struct {
 	// restartCheck, when set, is the health check a restart must see fail.
 	restartCheck string
 	recovery     *recoverySource
+	// keep, when set, is the commit whose archive a files deploy keeps on the
+	// box for restore-service; replaces is the one it keeps beside it.
+	keep, replaces string
+	// image, when set, reads the image a compose service runs, which a passed
+	// watch writes to the marker as the deploy's revision.
+	image []string
 	// drain, when set, runs before the deploy or restart stops the service.
 	drain *drainStep
 	// guard makes the shell refuse, with exitSuperseded, unless the marker
@@ -93,11 +100,8 @@ func lockedShell(cmd []string, l *boxLock) []string {
 		if l.recovery != nil {
 			b.WriteString(l.captureRecovery())
 		}
-		rev := l.revision
-		if rev == "" {
-			rev = "-"
-		}
-		fields := []string{l.service, rev, l.deployID}
+		b.WriteString(l.dropArchives())
+		fields := []string{l.service, l.markerRevision(), l.deployID}
 		if l.restartUnit != "" {
 			fields = append(fields, "pending:"+l.restartUnit)
 		}
@@ -106,8 +110,20 @@ func lockedShell(cmd []string, l *boxLock) []string {
 			fmt.Fprintf(&b, `sync -f "%s" || exit %d; `, marker, exitLockUnavailable)
 		}
 	}
+	if l.keep != "" {
+		fmt.Fprintf(&b, `%s=%s `, deploy.KeepArchiveEnv, l.archive(l.keep))
+	}
 	fmt.Fprintf(&b, `sh -c %s 9>&-`, shellquote.Quote(inner))
 	return []string{"sh", "-c", b.String()}
+}
+
+// markerRevision is the revision a deploy writes to its marker. A compose
+// deploy does not know its image before it pulls.
+func (l *boxLock) markerRevision() string {
+	if l.revision == "" {
+		return "-"
+	}
+	return l.revision
 }
 
 func (l *boxLock) readMarkerFields() string {
@@ -131,6 +147,9 @@ func (l *boxLock) completeWatch(retire []string) []string {
 	cmd := l.acquire("-n", true) + l.checkMarker("pending")
 	if len(retire) > 0 {
 		cmd += shellquote.Join(retire) + " 9>&- || exit 1; "
+	}
+	if l.image != nil {
+		cmd += fmt.Sprintf(`image=$(%s </dev/null 2>/dev/null 9>&-); case "$image" in sha256:*) rev=$image;; esac; `, shellquote.Join(l.image))
 	}
 	cmd += fmt.Sprintf(`tmp=$(mktemp "$marker.XXXXXX") || exit 1
 		trap 'rm -f "$tmp"' 0

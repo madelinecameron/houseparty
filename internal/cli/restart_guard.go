@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os/exec"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -25,33 +28,44 @@ func (l *boxLock) restartGuard(actionID string, window time.Duration) []string {
 	session += fmt.Sprintf(`if [ -e "$receipt" ] || [ -L "$receipt" ]; then
 		[ -f "$receipt" ] && [ ! -L "$receipt" ] &&
 		IFS= read -r binding <"$receipt" && [ "$binding" = "$expected" ] || exit %d
-	fi
-	printf 'ready\n'
-	issued=0
+	fi; `, exitReceiptUnknown)
+	return guardSession(session, l.checkMarker("passed"), map[string]string{
+		"apply": l.restartOperation(false), "status": l.restartOperation(true),
+	}, window)
+}
+
+// guardSession is a remote shell that runs open, prints "ready" and answers
+// one request a line: check runs check again, release ends the session, and
+// each of operations runs its shell. A session runs one of apply and status,
+// and one undo.
+func guardSession(open, check string, operations map[string]string, window time.Duration) []string {
+	var arms strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(operations)) {
+		once := "issued"
+		if name == "undo" {
+			once = "undone"
+		}
+		fmt.Fprintf(&arms, `%s)
+				[ "$%s" = 0 ] || exit %d
+				%s=1
+				(
+					%s
+				) || exit $?;;
+			`, name, once, exitGuardProtocol, once, operations[name])
+	}
+	session := open + fmt.Sprintf(`printf 'ready\n'
+	issued=0; undone=0
 	while IFS= read -r request; do
 		case "$request" in
 			check) %s printf 'ready\n';;
 			release) printf 'released\n'; exit 0;;
-			apply|status)
-				[ "$issued" = 0 ] || exit %d
-				issued=1
-				if [ "$request" = apply ]; then
-					(
-						%s
-					) || exit $?
-				else
-					(
-						%s
-					) || exit $?
-				fi;;
-			*) exit %d;;
+			%s*) exit %d;;
 		esac
 	done
-	exit %d`, exitReceiptUnknown, l.checkMarker("passed"), exitGuardProtocol,
-		l.restartOperation(false), l.restartOperation(true), exitGuardProtocol, exitGuardProtocol)
+	exit %d`, check, arms.String(), exitGuardProtocol, exitGuardProtocol)
 	return []string{"sh", "-c", fmt.Sprintf(
 		`command -v timeout >/dev/null 2>&1 || { echo 'restart guard requires timeout on this box' >&2; exit %d; }
-		exec timeout -k 2s %.3fs sh -c %s`,
+	exec timeout -k 2s %.3fs sh -c %s`,
 		exitLockUnavailable, window.Seconds(), shellquote.Quote(session))}
 }
 
@@ -97,7 +111,7 @@ func streamRestartGuard(argv []string, in io.Reader, out, stderr io.Writer, bind
 	enc := json.NewEncoder(out)
 	scan := bufio.NewScanner(remote)
 	scan.Buffer(make([]byte, 128), 512)
-	ready, released, receipt := false, false, false
+	ready, released, receipts := false, false, 0
 	for scan.Scan() {
 		r := binding
 		line := scan.Text()
@@ -110,12 +124,12 @@ func streamRestartGuard(argv []string, in io.Reader, out, stderr io.Writer, bind
 		case line == "released" && ready:
 			released = true
 			continue
-		case ready && !receipt:
+		case ready && receipts < 2:
 			r.State, r.AppliedAt, err = parseRestartReceipt(line, true)
 			if err != nil {
 				return err
 			}
-			receipt = true
+			receipts++
 		default:
 			return guardProtocolError()
 		}
@@ -160,7 +174,7 @@ func relayGuardCommands(remote io.WriteCloser, client io.Reader) {
 			return
 		}
 		switch string(line) {
-		case "check\n", "apply\n", "status\n", "release\n":
+		case "check\n", "apply\n", "status\n", "undo\n", "release\n":
 			if _, err := remote.Write(line); err != nil || string(line) == "release\n" {
 				return
 			}

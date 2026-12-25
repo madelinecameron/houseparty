@@ -218,6 +218,8 @@ type restartReceipt struct {
 	Unit             string     `json:"unit"`
 	Unhealthy        string     `json:"unhealthy,omitempty"`
 	Drain            string     `json:"drain,omitempty"`
+	Revision         string     `json:"revision,omitempty"`
+	Replaced         string     `json:"replaced,omitempty"`
 	AppliedAt        *time.Time `json:"applied_at,omitempty"`
 }
 
@@ -265,38 +267,14 @@ func runRestartService(ctx *Context, args []string) error {
 	if req.guard && (!ctx.JSON || ctx.DryRun) {
 		return errors.New("--guard requires --json and a live connection to the configured service")
 	}
-	if args[2] == "" || !expectedDeployID.MatchString(args[3]) || !operatorActionID.MatchString(args[4]) {
-		return errors.New("need an exact service, a 16-digit deploy ID and an Operator action ID")
-	}
-	reg, err := ctx.Registry()
+	m, lock, err := ctx.guardedService("restart-service", args)
 	if err != nil {
 		return err
-	}
-	m, err := reg.Resolve(args[0], args[1], args[2])
-	if err != nil {
-		return err
-	}
-	if m.Env.Project != args[0] || m.Env.Env != args[1] || m.Service.Name != args[2] {
-		return errors.New("restart-service requires exact project, environment and service names")
 	}
 	if req.onBox {
-		here, err := os.Hostname()
-		if err != nil {
+		if err := ctx.useThisBox(m.Service); err != nil {
 			return err
 		}
-		if here != m.Service.Machine {
-			return fmt.Errorf("--on-box: this host is %s, but %s runs on %s", here, m.Service.Name, m.Service.Machine)
-		}
-		ctx.onBoxHost = true
-	}
-	policy, err := loadRestartPolicy(ctx.Cfg.RegistryPath)
-	if err != nil {
-		return err
-	}
-	lock := newBoxLock(m.Env, m.Service, args[3])
-	lock.setRestart(policy.target(reg, m.Env, m.Service))
-	if lock.restartUnit == "" {
-		return fmt.Errorf("%s is not an internal service restart-service may restart", lock.service)
 	}
 	if req.unhealthy != "" {
 		if lock.restartCheck, err = unhealthyCheck(m.Service.Health, req.unhealthy); err != nil {
@@ -339,12 +317,55 @@ func runRestartService(ctx *Context, args []string) error {
 	return nil
 }
 
+// useThisBox makes the box commands run here instead of over ssh, and refuses
+// on a host that is not the service's machine.
+func (ctx *Context) useThisBox(svc *registry.Service) error {
+	here, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	if here != svc.Machine {
+		return fmt.Errorf("--on-box: this host is %s, but %s runs on %s", here, svc.Name, svc.Machine)
+	}
+	ctx.onBoxHost = true
+	return nil
+}
+
+// guardedService resolves the exact service, deploy ID and action ID that
+// start args, and refuses a service outside restartPolicy.target.
+func (ctx *Context) guardedService(command string, args []string) (*registry.Match, *boxLock, error) {
+	if args[2] == "" || !expectedDeployID.MatchString(args[3]) || !operatorActionID.MatchString(args[4]) {
+		return nil, nil, errors.New("need an exact service, a 16-digit deploy ID and an Operator action ID")
+	}
+	reg, err := ctx.Registry()
+	if err != nil {
+		return nil, nil, err
+	}
+	m, err := reg.Resolve(args[0], args[1], args[2])
+	if err != nil {
+		return nil, nil, err
+	}
+	if m.Env.Project != args[0] || m.Env.Env != args[1] || m.Service.Name != args[2] {
+		return nil, nil, fmt.Errorf("%s requires exact project, environment and service names", command)
+	}
+	policy, err := loadRestartPolicy(ctx.Cfg.RegistryPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	lock := newBoxLock(m.Env, m.Service, args[3])
+	lock.setRestart(policy.target(reg, m.Env, m.Service))
+	if lock.restartUnit == "" {
+		return nil, nil, &ExitError{Code: exitNotGuarded, Err: fmt.Errorf("%s is not an internal service %s may act on", lock.service, command)}
+	}
+	return m, lock, nil
+}
+
 func parseRestartReceipt(out string, status bool) (string, *time.Time, error) {
 	f := strings.Fields(out)
 	if status && len(f) == 1 && f[0] == "not_applied" {
 		return f[0], nil, nil
 	}
-	if len(f) == 2 && f[0] == "applied" {
+	if len(f) == 2 && (f[0] == "applied" || f[0] == "undone") {
 		if at, err := time.Parse(time.RFC3339Nano, f[1]); err == nil {
 			return f[0], &at, nil
 		}
@@ -359,7 +380,8 @@ func restartError(err error) error {
 			exitLockUnavailable: "canonical box lock unavailable",
 			exitLockTimeout:     "canonical box lock could not be acquired",
 			exitSuperseded:      "box marker names a different service or deploy attempt",
-			exitWatchIncomplete: "box marker lacks a passed watch for this unit",
+			exitWatchIncomplete: "box marker or its evidence lacks the finished watch this needs",
+			exitNotRestorable:   "the box lacks the revision to put back, or changed since it was read",
 			exitBeforeFailed:    "service could not be confirmed failed or unhealthy",
 			exitReceiptUnknown:  "restart receipt is incomplete, mismatched or unknown",
 		}

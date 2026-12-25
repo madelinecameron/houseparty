@@ -187,6 +187,9 @@ func (ctx *Context) rollBack(svc *registry.Service, previous string, lock *boxLo
 			if err := a.Fetch(runGit); err != nil {
 				return err
 			}
+			if lock != nil && lock.keep != "" {
+				lock.keep = a.Rev
+			}
 		}
 		if stdin, err = plan.RenderStdin(ctx.Resolver, os.ReadFile); err != nil {
 			return err

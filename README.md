@@ -431,22 +431,21 @@ otherwise. If the service never passes, houseparty redeploys what ran before:
   same `secrets`, `prune` and `after`. The checkout must still have that
   commit.
 - **compose**: `docker tag <previous image id> <the service's image>`, then
-  `docker compose up -d --pull never <service>`, then the tag is pointed back
-  at the image it named before. The container runs the previous image by id,
-  and the tag still names the version that was deployed, so an `up` run by
-  hand afterwards starts that version again. `up` of one service also
-  recreates the services it depends on whose image changed, so houseparty
-  reads every service's image id (profiled ones included) before the deploy
-  and again right after it. Each other service whose id changed goes back
-  with the named one: its previous image is tagged as its image the same way,
-  then one `docker compose up -d --pull never <service>` recreates them all.
-  A service the deploy did not replace (a database, say) is left alone. If the
-  second read fails, houseparty warns and puts back the named service alone.
+  `docker compose up -d --pull never <service>`. The tag stays on the previous
+  image until the next deploy pulls, so an `up` or a timer's `docker compose
+  run` afterwards starts what the service was rolled back to. `up` of one
+  service also recreates the services it depends on whose image changed, so
+  houseparty reads every service's image id (profiled ones included) before
+  the deploy and again right after it. Each other service whose id changed goes
+  back with the named one: its previous image is tagged as its image the same
+  way, then one `docker compose up -d --pull never <service>` recreates them
+  all. A service the deploy did not replace (a database, say) is left alone. If
+  the second read fails, houseparty warns and puts back the named service alone.
 - **compose, whole stack**: each service's previous image id is tagged as its
   current image ref (read from its container), then `docker compose up -d
-  --pull never` brings the stack up and each tag is pointed back at the image
-  it named before. One-shot services go back too, so a gate or migration runs
-  again on its old image, and `up` waits for it the same way the deploy did.
+  --pull never` brings the stack up. The tags stay on the previous images here
+  too. One-shot services go back too, so a gate or migration runs again on its
+  old image, and `up` waits for it the same way the deploy did.
 
 The deploy is recorded as failed either way. When the rollback worked, the
 history record has `rolled_back: true`, `rolled_back_to` and `rolled_back_at`, `houseparty
@@ -596,8 +595,10 @@ service, so set `HOME` to that directory.
 
 ### Guarded rollback evidence
 
-For a files target restart-service may restart, a watched deploy with rollback enabled
-can capture its predecessor under the canonical deploy lock. The installed
+For a service restart-service may restart, a watched deploy with rollback enabled
+can capture its predecessor under the canonical deploy lock. The revision is
+the commit of a files deploy and the image id of a compose service, which a
+passed watch writes to the marker. The installed
 revision must match the preceding passed watch for the exact service and
 unit. Houseparty binds the full revision and predecessor attempt to the
 new deployment before replacing the marker.
@@ -606,7 +607,46 @@ If the new watch ends in a rollback failure, Houseparty finalizes the
 evidence under that lock and binds it to the original deploy and watch
 timestamp. The per-service record is private to the deploy account. A newer
 deploy takes precedence, and a pending record cannot establish a completed
-failure. This evidence is for a future guarded restore consumer.
+failure. `restore-service` reads it.
+
+A files deploy of such a service also keeps the archives it shipped, for the
+new revision and the one it replaces, in
+`~/.houseparty/deploys/<service key>.archives` on the box. They never hold
+`app.env`. A failure to keep one prints a warning and does not fail the deploy.
+
+#### Guarded restore
+
+`houseparty --json restore-service <project> <env> <service> <expected-deploy-id> <action-id>`
+puts a service back on the revision that ran before a failed deploy, when the
+deploy's own rollback failed. It covers the services `restart-service` covers,
+and needs `deploy.rollback: true`. It takes the revision from the box: the kept
+archive for files (`app.env` stays as it is, and `after` runs again), the image
+for compose. It needs no checkout and no secrets.
+
+It changes nothing and exits with:
+
+| code | when |
+|---|---|
+| 76 | the box names a newer deploy |
+| 84 | rollback is off; no finished rollback failure or last good revision is recorded for the deploy; the archive or image is gone; or the service no longer runs what was read before the lock |
+| 85 | the service is not internal |
+
+houseparty cannot see migrations. `deploy.rollback: true` is the statement
+that an old revision is safe to run again, so leave it off for a service whose
+migrations are not.
+
+`--undo` puts back the revision the same action replaced. `--status` reads the
+receipt: `not_applied`, `applied` or `undone`. Repeating an action returns its
+receipt. When the restore command itself fails, the replaced revision is put
+back at once, the receipt says `undone` and the exit code is 3. When that fails
+too, the receipt stays unfinished and every later call exits 80, for a person
+to look at. The marker stays as the failed deploy left it, so the next deploy
+has no recorded predecessor until a watched deploy passes.
+
+`--guard --expect-unit <unit>` holds the lock for a session of up to fifteen
+minutes, with the same lines as `restart-service --guard`, and `undo`, once.
+Receipts name the restored `revision` and the `replaced` one. `--on-box` works
+as it does for `restart-service`.
 
 ### Machines, status and dependencies
 

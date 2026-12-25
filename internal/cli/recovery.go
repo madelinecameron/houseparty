@@ -19,21 +19,47 @@ type recoverySource struct {
 }
 
 func (l *boxLock) prepareRecovery(svc *registry.Service, previous string) {
-	if l.restartUnit == "" || l.revision == previous || svc.Deploy == nil || svc.Deploy.Method != "files" || !svc.Deploy.Rollback {
+	if l.restartUnit == "" || svc.Deploy == nil || !svc.Deploy.Rollback {
+		return
+	}
+	probe, err := deploy.PreviousCommand(svc)
+	if err != nil {
+		return
+	}
+	if svc.Deploy.Method == "files" {
+		l.keep, l.replaces = l.revision, previous
+	} else {
+		l.image = probe
+	}
+	if l.revision == previous {
 		return
 	}
 	before, err := deploy.ParsePrevious(svc, previous)
 	if err != nil || before == "" {
 		return
 	}
-	revision, err := deploy.ParsePrevious(svc, l.revision)
-	if err != nil || revision == "" {
-		return
+	if svc.Deploy.Method == "files" {
+		if revision, err := deploy.ParsePrevious(svc, l.revision); err != nil || revision == "" {
+			return
+		}
 	}
-	probe, err := deploy.PreviousCommand(svc)
-	if err == nil {
-		l.recovery = &recoverySource{revision: before, probe: probe}
+	l.recovery = &recoverySource{revision: before, probe: probe}
+}
+
+// archive is where the box keeps the archive of a files deploy, as a shell
+// word.
+func (l *boxLock) archive(revision string) string {
+	return fmt.Sprintf(`"%s/%s.archives/%s.tar"`, boxStateDir, l.key, revision)
+}
+
+// dropArchives deletes the kept archives neither this deploy nor what it
+// replaces needs.
+func (l *boxLock) dropArchives() string {
+	if l.keep == "" || l.replaces == "" {
+		return ""
 	}
+	return fmt.Sprintf(`for old in "%s/%s.archives"/*.tar; do case "${old##*/}" in %s.tar|%s.tar) ;; *) rm -f "$old";; esac; done; `,
+		boxStateDir, l.key, l.keep, l.replaces)
 }
 
 func (l *boxLock) recoveryPath() string { return boxStateDir + "/" + l.key + ".recovery" }
@@ -64,7 +90,7 @@ func (l *boxLock) captureRecovery() string {
 		`, shellquote.Quote(l.service), shellquote.Quote("passed:"+l.restartUnit), previous, exitWatchIncomplete,
 		exitWatchIncomplete, shellquote.Quote(l.deployID), exitWatchIncomplete,
 		shellquote.Join(l.recovery.probe), previous, exitWatchIncomplete,
-		shellquote.Quote(l.deployID), shellquote.Quote(l.revision), shellquote.Quote(l.restartUnit)) +
+		shellquote.Quote(l.deployID), shellquote.Quote(l.markerRevision()), shellquote.Quote(l.restartUnit)) +
 		writeRecovery() + " ) >/dev/null 2>&1 || :; "
 }
 
@@ -81,7 +107,7 @@ func (l *boxLock) attestRollbackFailure(finished time.Time) []string {
 		[ "${#predecessor}" -eq 16 ] && [ "$predecessor" != "$attempt" ] || exit %d
 		binding=$(printf 'v1 %%s %%s %%s %%s %%s %%s' "$target" "$failed" "$current" "$predecessor" "$previous" "$unit")
 		state=%s
-		`, exitWatchIncomplete, shellquote.Quote(l.revision), shellquote.Quote(l.recovery.revision),
+		`, exitWatchIncomplete, shellquote.Quote(l.markerRevision()), shellquote.Quote(l.recovery.revision),
 		shellquote.Quote(l.restartUnit), exitWatchIncomplete, exitWatchIncomplete,
 		exitWatchIncomplete, shellquote.Quote("rollback_failed "+at)) + writeRecovery()
 	return []string{"sh", "-c", cmd}

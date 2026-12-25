@@ -74,9 +74,6 @@ func TestComposeRollbackTagsThePreviousImage(t *testing.T) {
 			t.Errorf("command lacks %q:\n%s", want, cmd)
 		}
 	}
-	if !strings.Contains(cmd, `docker tag "$cur" "$ref"`) {
-		t.Errorf("command must point the ref back at the image it named before:\n%s", cmd)
-	}
 	if p.Dir != "/srv/p" || p.Remote == nil || p.HasStdin() {
 		t.Errorf("plan = %+v", p)
 	}
@@ -116,7 +113,7 @@ func TestFilesRollbackShipsThePreviousCommit(t *testing.T) {
 	}
 }
 
-// A box shaped like widgets: app sits behind a profile and depends on db, so
+// The app uses a Compose profile and depends on db, so
 // `compose config --images app` would print postgres first. The rollback must
 // tag the app's own image ref, read from its container.
 func TestComposeRollbackTagsTheServicesOwnRef(t *testing.T) {
@@ -157,13 +154,12 @@ exit 0
 	if strings.Contains(string(out), "warning") {
 		t.Errorf("no warning expected:\n%s", out)
 	}
-	assertOrder(t, string(calls), "tag "+oldImage+" ghcr.io/acme/app:new\n", "compose up -d --pull never app\n", "tag "+newImage+" ghcr.io/acme/app:new\n")
+	assertOrder(t, string(calls), "tag "+oldImage+" ghcr.io/acme/app:new\n", "compose up -d --pull never app\n")
 }
 
-// The canary case: whoami's rollback must leave traefik/whoami:v1.10.3
-// naming the v1.10.3 image, not the one it rolled back to, even when the
-// rollback's `up` fails.
-func TestComposeRollbackPutsTheTagBack(t *testing.T) {
+// A timer's `docker compose run` starts whatever the ref names, so the ref
+// stays on the image the service was rolled back to.
+func TestComposeRollbackLeavesTheTagOnThePreviousImage(t *testing.T) {
 	for _, upFails := range []bool{false, true} {
 		bin, dir := t.TempDir(), t.TempDir()
 		up := "exit 0"
@@ -198,9 +194,8 @@ exit 0
 			t.Errorf("want the failure reported:\n%s", out)
 		}
 		calls, _ := os.ReadFile(filepath.Join(bin, "calls"))
-		lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
-		if last := lines[len(lines)-1]; last != "tag "+newImage+" traefik/whoami:v1.10.3" {
-			t.Errorf("up fails=%v: the last call must put the tag back, got %q; calls:\n%s", upFails, last, calls)
+		if got := string(calls); strings.Count(got, "\ntag ") != 1 || !strings.Contains(got, "\ntag "+oldImage+" traefik/whoami:v1.10.3\n") {
+			t.Errorf("up fails=%v: want one tag, of the previous image; calls:\n%s", upFails, got)
 		}
 	}
 }
@@ -296,7 +291,9 @@ exit 0
 	if i, j := strings.Index(string(calls), "tag "+oldImage2), strings.Index(string(calls), "compose up"); i > j {
 		t.Errorf("every tag must come before the up:\n%s", calls)
 	}
-	assertOrder(t, string(calls), "compose up -d --pull never\n", "tag "+newImage+" acme/app:main\n", "tag "+newImage2+" acme/app-preflight:main\n")
+	if strings.Contains(string(calls), "tag "+newImage) {
+		t.Errorf("a ref went back to the failed image:\n%s", calls)
+	}
 	if !strings.Contains(string(out), "gone has no container now; skipped") {
 		t.Errorf("a service with no container is skipped, not fatal:\n%s", out)
 	}
@@ -334,8 +331,7 @@ func TestReplacedTarget(t *testing.T) {
 }
 
 // app and the connectors it depends on go back: both images tagged under
-// their own refs, then one `up` of app without a pull, then both tags put
-// back.
+// their own refs, then one `up` of app without a pull. The tags stay there.
 func TestComposeRollbackOfAppAndItsReplacedDependency(t *testing.T) {
 	bin, dir := t.TempDir(), t.TempDir()
 	fake := `#!/bin/sh
@@ -372,6 +368,8 @@ exit 0
 	}
 	assertOrder(t, string(calls),
 		"tag "+oldImage+" acme/app:main\n", "tag "+oldImage2+" acme/connectors:main\n",
-		"compose up -d --pull never app\n",
-		"tag "+newImage+" acme/app:main\n", "tag "+newImage2+" acme/connectors:main\n")
+		"compose up -d --pull never app\n")
+	if n := strings.Count(string(calls), "tag sha256:"); n != 2 {
+		t.Errorf("want the two previous images tagged and no other tag:\n%s", calls)
+	}
 }
