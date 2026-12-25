@@ -84,7 +84,7 @@ func TestMailboxLooksUpTheURLWhenUnset(t *testing.T) {
 }
 
 func TestMailboxPostsTheMessage(t *testing.T) {
-	srv, got := recorder(t, http.StatusOK, `{"message_id":"00000000-0000-4000-8000-000000000007"}`)
+	srv, got := recorder(t, http.StatusOK, `{"message_id":"00000000-0000-4000-8000-000000000011"}`)
 	t.Setenv(URLEnv, srv.URL+"/")
 	t.Setenv(TokenEnv, "mbx_example")
 	n, err := Open(Config{}, noLookup)
@@ -96,7 +96,7 @@ func TestMailboxPostsTheMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id != "00000000-0000-4000-8000-000000000007" {
+	if id != "00000000-0000-4000-8000-000000000011" {
 		t.Errorf("id = %q", id)
 	}
 	if got.path != "/v1/messages" || got.auth != "Bearer mbx_example" || got.contentType != "application/json" {
@@ -170,5 +170,30 @@ func TestNoneSendsNothing(t *testing.T) {
 	}
 	if _, err := n.Send(context.Background(), Message{Type: "SHIPPED"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMailboxFindWorkReadsOneReference(t *testing.T) {
+	var method, query, auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, query, auth = r.Method, r.URL.Path+"?"+r.URL.RawQuery, r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"work":[{"correlationid":"work:1","links":[{"kind":"work_ref","ref":"https://github.com/a/b/issues/1"}]}]}`)
+	}))
+	defer srv.Close()
+	n := &MailboxNotifier{URL: srv.URL, Token: "k"}
+	var out struct {
+		Work []struct {
+			CorrelationID string `json:"correlationid"`
+		} `json:"work"`
+	}
+	if err := n.FindWork(context.Background(), "work_ref", "https://github.com/a/b/issues/1", &out); err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodGet || auth != "Bearer k" ||
+		query != "/v1/work?kind=work_ref&limit=100&ref=https%3A%2F%2Fgithub.com%2Fa%2Fb%2Fissues%2F1" {
+		t.Errorf("request = %s %s %s", method, query, auth)
+	}
+	if len(out.Work) != 1 || out.Work[0].CorrelationID != "work:1" {
+		t.Errorf("work = %+v", out)
 	}
 }

@@ -56,6 +56,9 @@ type Context struct {
 	// FleetDeploys lists deploys newer than since from every machine. Nil,
 	// or an error, means history reads only this machine's log.
 	FleetDeploys func(since time.Duration) ([]history.Record, error)
+	// FindWork lists the Mailbox objectives linked to one native reference.
+	// Nil means Mailbox is not configured.
+	FindWork func(kind, ref string) ([]history.Work, error)
 	// SendDeployResult sends one DEPLOY_RESULT message to address when a
 	// watch ends. It returns the message ID when available. Nil sends nothing.
 	SendDeployResult func(address string, m DeployResult) (string, error)
@@ -245,6 +248,25 @@ func Main(args []string) int {
 			}
 			return records, nil
 		}
+	}
+	// Mailbox is resolved on the first lookup, so commands that never look
+	// up work do not load the registry for its URL.
+	var mailbox *notify.MailboxNotifier
+	ctx.FindWork = func(kind, ref string) ([]history.Work, error) {
+		if mailbox == nil {
+			mb, err := notify.MailboxFromEnv(ctx.serviceURL("mailbox"))
+			if err != nil {
+				return nil, err
+			}
+			mailbox = mb
+		}
+		deadline, cancel := context.WithTimeout(context.Background(), shipTimeout)
+		defer cancel()
+		var out struct {
+			Work []history.Work `json:"work"`
+		}
+		err := mailbox.FindWork(deadline, kind, ref, &out)
+		return out.Work, err
 	}
 	ctx.PushMetrics = func(r history.Record, lt *leadtime.Report) error {
 		u, err := metrics.URL(ctx.serviceURL("metrics"))

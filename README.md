@@ -732,7 +732,7 @@ another project's resources are never mistaken for untracked or orphaned.
 | `join <p> <e> [svc]` | connect: ssh / render ssh / psql / redis-cli (`--dry-run`) |
 | `run <p> <e> <svc> -- <cmd>` | run a one-off command on a box (`join`, non-interactive) |
 | `deploy <p> <e> [svc]` | run the declared deploy (kamal/compose/render/script) and record it |
-| `history [p] [e] [svc]` | deploys across the fleet from `poppy deploys`, plus this machine's log, newest first (`--since`, `--failed`, `-n`, `--local`, `--json`) |
+| `history [p] [e] [svc]` | deploys across the fleet from `poppy deploys`, plus this machine's log, newest first (`--since`, `--failed`, `-n`, `--local`, `--json`); `--recovery <id>` shows one deploy's [recovery timeline](#the-recovery-timeline) |
 | `register …` | add/update a service (flag-driven, agent-friendly) |
 | `import [provider] [--apply]` | adopt live provider resources into the registry as manifests; dry-run by default |
 | `init <p> <e>` | scaffold + optionally provision the idealized stack |
@@ -846,6 +846,27 @@ SHAs, shortened here:
 | `commits` | the commits this deploy ships that `previous_revision` did not, oldest first, from GitHub's compare; left out when `previous_revision` is, and for a source not on GitHub |
 | `rolled_back`, `rolled_back_to`, `rolled_back_at` | the deploy was replaced by what ran before, with that revision, image id or `svc=sha256:...,...` list of image ids, at that time; set by a rollback at deploy time or by its watch, and left out otherwise |
 | `health_check` | whether the service declared a `health` check (`http`, `tcp` or `cmd`) when deployed; always present, `false` when it had none |
+
+### The recovery timeline
+
+`houseparty history <project> <env> <service> --recovery <deploy-id>` shows
+what happened after one exact deploy. It reads the deploy, its watch and
+rollback, the deploy before it and the later ones from the same history as
+above. It reads the issue and PR that Mailbox links to the deploy's
+`work_ref` and `pr_url` (`GET /v1/work` with `MAILBOX_TOKEN`). It also reads
+the Operator evidence in a report saved with `python3 -m ops.execution_report
+--action-id <id>` and passed as `--operator <file>`.
+
+Each event has a time, source, event, outcome and evidence reference.
+Service restoration and permanent repair are shown apart. The service is
+restored when its watch ends `rolled_back` or a verified Operator playbook
+restores it. An observation never restores it. A rollback at deploy time
+leaves restoration `unknown`, because the record does not say whether the old
+revision was healthy. The fix is the later deploy the Operator names.
+Otherwise it is the latest later deploy that carries a linked issue or PR and
+whose watch passed. The repair is verified once that deploy's watch passes. A source
+that could not be read is listed as unavailable. `--json` prints the same
+timeline ([internal/history/recovery.go](internal/history/recovery.go)).
 
 ## The idealized stack (`init`)
 

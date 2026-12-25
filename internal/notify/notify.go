@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -100,6 +101,22 @@ func (n *MailboxNotifier) Send(ctx context.Context, m Message) (string, error) {
 	return out.MessageID, nil
 }
 
+// FindWork reads the objectives linked to one native reference with GET
+// /v1/work. It only reads; the key needs no role beyond its own address.
+func (n *MailboxNotifier) FindWork(ctx context.Context, kind, ref string, out any) error {
+	q := url.Values{"kind": {kind}, "ref": {ref}, "limit": {"100"}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.URL+"/v1/work?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+n.Token)
+	if err := do(req, out); err != nil {
+		return fmt.Errorf("mailbox: %w", err)
+	}
+	return nil
+}
+
 // WebhookNotifier POSTs each message to URL as JSON.
 type WebhookNotifier struct {
 	URL string
@@ -131,6 +148,10 @@ func postJSON(ctx context.Context, url string, headers map[string]string, in, ou
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	return do(req, out)
+}
+
+func do(req *http.Request, out any) error {
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err

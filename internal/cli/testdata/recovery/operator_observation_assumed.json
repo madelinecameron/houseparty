@@ -1,0 +1,6 @@
+{"version":1,"observed_at":"2026-10-31T11:30:00Z","actions":1,"action":{
+ "action_id":"operator:482/1","correlationid":"work:7d0c5e2a-1111-4c3b-9f00-000000000001","problem_id":482,"revision":1,
+ "action_type":"deploy.playbook.restore_last_good","kind":"playbook","state":"unknown","reason":"unsubstantiated",
+ "transitions":[{"transition":"observed","actor":"operator","evidence_ref":"ops:observation/9001","event_ref":"ops:event/77","receipt_at":"2026-10-31T09:15:00Z"}],
+ "run":null,"proposal":null,"cards":[],"interventions":[],"promotion":null,"deploy":null,"verified_stage":null,
+ "work_links":[{"work_ref":"https://github.com/acme/web/issues/41","pr_url":null,"deploy_id":"d100000000000001"}]}}
