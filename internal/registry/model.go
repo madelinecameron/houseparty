@@ -305,6 +305,9 @@ type Deploy struct {
 	// before: the previous image of one compose service, or of every service
 	// for a whole-stack deploy, or the previous REVISION's archive.
 	Rollback bool `yaml:"rollback,omitempty" json:"rollback,omitempty"`
+	// Migrations names the files in the repo that change the database, or
+	// none. restore-service on a production machine needs it.
+	Migrations *Migrations `yaml:"migrations,omitempty" json:"migrations,omitempty"`
 }
 
 // RegistryLogin names a container registry and the account to log in as.

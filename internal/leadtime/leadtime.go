@@ -216,3 +216,32 @@ func sameCommit(a, b string) bool {
 	}
 	return len(a) >= 7 && strings.HasPrefix(b, a)
 }
+
+// maxCompareFiles is the most files one GitHub compare lists; a compare that
+// lists this many may have left some out.
+const maxCompareFiles = 300
+
+// ChangedFiles lists the paths, old and new, of the files GitHub's compare
+// of base...head changed. It fails when the list may be cut short.
+func ChangedFiles(ctx context.Context, get Getter, repo, base, head string) ([]string, error) {
+	var c struct {
+		Files []struct {
+			Filename         string `json:"filename"`
+			PreviousFilename string `json:"previous_filename"`
+		} `json:"files"`
+	}
+	if err := getJSON(ctx, get, comparePath(repo, base, head)+"?per_page=1", &c); err != nil {
+		return nil, err
+	}
+	if len(c.Files) >= maxCompareFiles {
+		return nil, fmt.Errorf("github compare %s...%s lists %d files, which may be cut short", base, head, len(c.Files))
+	}
+	var files []string
+	for _, f := range c.Files {
+		files = append(files, f.Filename)
+		if f.PreviousFilename != "" {
+			files = append(files, f.PreviousFilename)
+		}
+	}
+	return files, nil
+}

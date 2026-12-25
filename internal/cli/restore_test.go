@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,8 +14,10 @@ import (
 )
 
 var (
-	imageGood = "sha256:" + strings.Repeat("a", 64)
-	imageBad  = "sha256:" + strings.Repeat("b", 64)
+	imageGood  = "sha256:" + strings.Repeat("a", 64)
+	imageBad   = "sha256:" + strings.Repeat("b", 64)
+	commitGood = strings.Repeat("1", 40)
+	commitBad  = strings.Repeat("2", 40)
 )
 
 // restoreFixture is a box whose newest deploy failed its watch and could not
@@ -51,17 +54,22 @@ func (f *restoreFixture) failDeploy(t *testing.T, breakRollback func()) {
 	t.Helper()
 	f.probes = 0
 	f.probeSequence([]bool{false, false, false}, map[int]func(){3: breakRollback})
-	if err := f.deploy(t, "--watch=250ms"); exitCode(err) != ExitRollbackFailed {
+	// Three failed probes end the watch early. Give their subprocesses time
+	// to run when the suite is under load.
+	if err := f.deploy(t, "--watch=5s"); exitCode(err) != ExitRollbackFailed {
 		t.Fatalf("watch = %v\n%s", err, f.out)
 	}
 	f.failed = f.joined(t)
 }
 
-func filesRestoreFixture(t *testing.T) *restoreFixture {
+// filesRestoreFixture and composeRestoreFixture apply edits, pairs of old and
+// new manifest text, before the deploys.
+func filesRestoreFixture(t *testing.T, edits ...string) *restoreFixture {
 	t.Helper()
 	f := &restoreFixture{watchFixture: newWatchFixture(t), unit: guardUnit}
 	installRestartFixtures(t)
-	allowRestarts(t, f.watchFixture, "internal")
+	allowRestarts(t, f.watchFixture)
+	f.edit(t, edits)
 	f.probeSequence(nil, nil)
 	if err := f.deploy(t, "--watch=30ms"); err != nil {
 		t.Fatalf("predecessor watch: %v\n%s", err, f.out)
@@ -87,7 +95,8 @@ case "$*" in
 	'compose up -d web'|'compose up -d --pull never web')
 		[ ! -e "$s/refuse-$(cat "$s/ref")" ] || exit 1
 		cat "$s/ref" >"$s/running";;
-	'compose ps -a -q web') echo cid;;
+	'compose ps -a -q web'|'compose ps -q web') echo cid;;
+	'inspect --format '*' cid') printf '%s app:main\n' "$(cat "$s/label-$(cat "$s/running")" 2>/dev/null)";;
 	'inspect -f {{.Image}} cid') cat "$s/running";;
 	'inspect -f {{.Config.Image}} cid') echo app:main;;
 	'image inspect -f {{.Id}} app:main') cat "$s/ref";;
@@ -97,7 +106,14 @@ case "$*" in
 esac
 `
 
-func composeRestoreFixture(t *testing.T) *restoreFixture {
+func (f *restoreFixture) edit(t *testing.T, edits []string) {
+	t.Helper()
+	for i := 0; i+1 < len(edits); i += 2 {
+		f.setManifest(t, edits[i], edits[i+1])
+	}
+}
+
+func composeRestoreFixture(t *testing.T, edits ...string) *restoreFixture {
 	t.Helper()
 	f := &restoreFixture{watchFixture: newWatchFixture(t), unit: "compose:web", good: imageGood, bad: imageBad}
 	installRestartFixtures(t)
@@ -108,6 +124,16 @@ func composeRestoreFixture(t *testing.T) *restoreFixture {
 	t.Setenv("PATH", docker+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err := os.MkdirAll(f.docker(""), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	// The images carry their source commits, and GitHub says the good one to
+	// the bad one changed app/main.go.
+	fixtureWrite(t, f.docker("label-"+imageGood), commitGood+"\n")
+	fixtureWrite(t, f.docker("label-"+imageBad), commitBad+"\n")
+	f.ctx.ChangedFiles = func(repo, base, head string) ([]string, error) {
+		if repo != "o/job" || base != commitGood || head != commitBad {
+			return nil, fmt.Errorf("unexpected compare %s %s...%s", repo, base, head)
+		}
+		return []string{"app/main.go"}, nil
 	}
 	fixtureWrite(t, filepath.Join(f.ctx.Cfg.RegistryPath, "prod.yaml"), `project: proj
 env: prod
@@ -125,7 +151,7 @@ services:
     deploy: {method: compose, path: `+t.TempDir()+`, service: web, rollback: true}
 `)
 	f.ctx.reg = nil
-	restartStage(t, f.watchFixture, "internal")
+	f.edit(t, edits)
 	f.probeSequence(nil, nil)
 	fixtureWrite(t, f.docker("next"), imageGood+"\n")
 	if err := f.deploy(t, "--watch=30ms"); err != nil {
@@ -147,7 +173,7 @@ func (f *restoreFixture) docker(name string) string {
 	return filepath.Join(os.Getenv("HOME"), "docker", name)
 }
 
-var restoreFixtures = map[string]func(*testing.T) *restoreFixture{
+var restoreFixtures = map[string]func(*testing.T, ...string) *restoreFixture{
 	"files": filesRestoreFixture, "compose": composeRestoreFixture,
 }
 
@@ -197,7 +223,9 @@ func TestRestoreRefusals(t *testing.T) {
 		code int
 		edit func(*testing.T, *restoreFixture)
 	}{
-		{"not internal", exitNotGuarded, func(t *testing.T, f *restoreFixture) { restartStage(t, f.watchFixture, "live") }},
+		{"machine not active", exitNotGuarded, func(t *testing.T, f *restoreFixture) {
+			f.setManifest(t, "provider: physical}", "provider: physical, status: suspended, status_reason: repair}")
+		}},
 		{"rollback off", exitNotRestorable, func(t *testing.T, f *restoreFixture) {
 			path := filepath.Join(f.ctx.Cfg.RegistryPath, "prod.yaml")
 			fixtureWrite(t, path, strings.Replace(fixtureRead(t, path), "rollback: true", "rollback: false", 1))
@@ -366,5 +394,68 @@ func TestRestoreDryRunAndUsage(t *testing.T) {
 		if _, err := f.restore(t, guardAction, flags...); err == nil {
 			t.Errorf("%v accepted", flags)
 		}
+	}
+}
+
+// production puts the fixture's machine in class production, with
+// deploy.migrations set to migrations unless it is "".
+func production(method, migrations string) []string {
+	edits := []string{"class: internal", "class: production"}
+	switch {
+	case migrations == "":
+	case method == "files":
+		edits = append(edits, "      rollback: true", "      rollback: true\n      migrations: "+migrations)
+	default:
+		edits = append(edits, "rollback: true}", "rollback: true, migrations: "+migrations+"}")
+	}
+	return edits
+}
+
+func TestRestoreOnProductionNeedsUnchangedMigrations(t *testing.T) {
+	for _, c := range []struct {
+		name, method, migrations, marker string
+		code                             int
+	}{
+		{"no deploy.migrations", "files", "", migrationsUnknown, exitMigrations},
+		{"no deploy.migrations", "compose", "", migrationsUnknown, exitMigrations},
+		{"the failed deploy changed a migration", "files", "[state.txt]", migrationsChanged, exitMigrations},
+		{"the failed deploy changed none", "files", "['db/migrations/*']", migrationsUnchanged, 0},
+		{"the failed deploy changed a migration", "compose", "['app/*']", migrationsChanged, exitMigrations},
+		{"the failed deploy changed none", "compose", "['db/*']", migrationsUnchanged, 0},
+		{"none", "files", "none", migrationsUnknown, 0},
+		{"none", "compose", "none", migrationsUnknown, 0},
+	} {
+		t.Run(c.name+"/"+c.method, func(t *testing.T) {
+			f := restoreFixtures[c.method](t, production(c.method, c.migrations)...)
+			if marker := strings.Fields(fixtureRead(t, f.box("marker"))); marker[len(marker)-1] != c.marker {
+				t.Fatalf("marker = %v, want %s", marker, c.marker)
+			}
+			before := f.state(t)
+			r, err := f.restore(t, guardAction)
+			if c.code != 0 {
+				if exitCode(err) != c.code || r.State != "" || f.state(t) != before {
+					t.Fatalf("restore = %+v, %v, want exit %d and no change", r, err, c.code)
+				}
+				return
+			}
+			if err != nil || r.State != "applied" || !strings.HasPrefix(f.state(t), f.good) {
+				t.Fatalf("restore = %+v, %v; state %q", r, err, f.state(t))
+			}
+		})
+	}
+}
+
+// A compose deploy whose source commit cannot be read records unknown, and a
+// production restore refuses it.
+func TestRestoreOnProductionRefusesAnUnknownComposeCommit(t *testing.T) {
+	edits := append(production("compose", "['db/*']"),
+		"source: {repo: https://github.com/o/job}", "source: {repo: https://github.com/o/job, revision_from: file, revision_path: /nonexistent/REVISION}")
+	f := composeRestoreFixture(t, edits...)
+	if marker := strings.Fields(fixtureRead(t, f.box("marker"))); marker[len(marker)-1] != migrationsUnknown {
+		t.Fatalf("marker = %v, want %s", marker, migrationsUnknown)
+	}
+	before := f.state(t)
+	if r, err := f.restore(t, guardAction); exitCode(err) != exitMigrations || r.State != "" || f.state(t) != before {
+		t.Fatalf("restore = %+v, %v, want exit %d and no change", r, err, exitMigrations)
 	}
 }

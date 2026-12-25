@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -14,7 +15,6 @@ import (
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/shellquote"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -202,9 +202,8 @@ func TestGuardedRestartReceiptsFenceReplay(t *testing.T) {
 	}
 }
 
-// restartScopeFixture is an internal files service on an internal machine,
-// with no guarded_restarts entry, plus the infra machines that are never
-// restarted.
+// restartScopeFixture is a files service on an internal machine, with no
+// guarded_restarts entry, plus the infra machines that are never restarted.
 func restartScopeFixture() (*registry.Registry, *registry.Env, *registry.Service, *restartPolicy) {
 	m := &registry.Machine{Name: "box", Class: "internal"}
 	s := &registry.Service{Name: "job", Machine: "box", Host: "box", User: "deploy", Connect: registry.ConnectSSH,
@@ -216,14 +215,10 @@ func restartScopeFixture() (*registry.Registry, *registry.Env, *registry.Service
 	infra := &registry.Env{Project: "infra", Env: "prod", Machines: []*registry.Machine{
 		{Name: "vault", Class: "internal"}, {Name: "proxmox", Class: "internal"}}}
 	reg := &registry.Registry{Envs: []*registry.Env{env, infra}}
-	p := &restartPolicy{}
-	if err := yaml.Unmarshal([]byte("repos:\n  o/job: {stage: internal}\n  o/shop: {stage: prelaunch}\n  o/live: {stage: live}\n"), p); err != nil {
-		panic(err)
-	}
-	return reg, env, s, p
+	return reg, env, s, &restartPolicy{}
 }
 
-func TestRestartScopeAllowsInternalServicesByDefault(t *testing.T) {
+func TestRestartScopeAllowsServicesOnActiveRegisteredMachines(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*registry.Service, *restartPolicy)
@@ -237,6 +232,9 @@ func TestRestartScopeAllowsInternalServicesByDefault(t *testing.T) {
 			s.Logs, s.Deploy = nil, &registry.Deploy{Method: "compose", Path: "/srv/app", Service: "web"}
 		}, restartTarget{unit: "compose:web", dir: "/srv/app"}},
 		{"host of the machine entry", func(s *registry.Service, _ *restartPolicy) { s.Host = "100.64.0.7" }, restartTarget{unit: guardUnit}},
+		{"compose service with no source", func(s *registry.Service, _ *restartPolicy) {
+			s.Source, s.Logs, s.Deploy = nil, nil, &registry.Deploy{Method: "compose", Path: "/srv/app", Service: "web"}
+		}, restartTarget{unit: "compose:web", dir: "/srv/app"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg, env, s, p := restartScopeFixture()
@@ -245,6 +243,14 @@ func TestRestartScopeAllowsInternalServicesByDefault(t *testing.T) {
 				t.Fatalf("target = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRestartScopeNeedsNoReviewPolicy(t *testing.T) {
+	reg, env, s, _ := restartScopeFixture()
+	var p *restartPolicy
+	if got := p.target(reg, env, s); got.unit != guardUnit {
+		t.Fatalf("target = %+v without a review policy", got)
 	}
 }
 
@@ -260,21 +266,17 @@ func TestRestartScopeRefusals(t *testing.T) {
 		{"Proxmox host", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) {
 			s.Machine, s.Host = "proxmox", "proxmox"
 		}},
-		{"prelaunch product", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) {
-			s.Source.Repo = "git@github.com:o/shop.git"
+		{"unregistered machine", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) {
+			s.Machine, s.Host = "unknown-box", "unknown-box"
 		}},
-		{"live product", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) {
-			s.Source.Repo = "https://github.com/o/live"
+		{"suspended machine", func(r *registry.Registry, _ *registry.Service, _ *restartPolicy) {
+			r.Envs[0].Machines[0].Status = registry.StatusSuspended
 		}},
-		{"repo missing from policy", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) {
-			s.Source.Repo = "https://github.com/o/new"
+		{"retired machine", func(r *registry.Registry, _ *registry.Service, _ *restartPolicy) {
+			r.Envs[0].Machines[0].Status = registry.StatusRetired
 		}},
-		{"no source repo", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Source = nil }},
 		{"restart never", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) {
 			s.Restart = &registry.Restart{Never: true}
-		}},
-		{"production machine", func(r *registry.Registry, _ *registry.Service, _ *restartPolicy) {
-			r.Envs[0].Machines[0].Class = "production"
 		}},
 		{"changed host", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Host = "other-box" }},
 		{"host of another machine", func(_ *registry.Registry, s *registry.Service, _ *restartPolicy) { s.Host = "100.64.0.8" }},
@@ -399,34 +401,25 @@ func TestGuardedWatchDoesNotPublishSuccessWhenFinalizationRefuses(t *testing.T) 
 	}
 }
 
-// allowRestarts makes the fixture's job an internal service on an internal
-// machine, with its unit in logs.unit and no guarded_restarts entry.
-func allowRestarts(t *testing.T, f *watchFixture, stage string) {
+// allowRestarts puts the fixture's job on an internal machine, with its unit
+// in logs.unit and no guarded_restarts entry.
+func allowRestarts(t *testing.T, f *watchFixture) {
 	t.Helper()
 	f.setManifest(t, "services:", "machines:\n  - {name: box, class: internal, provider: physical}\nservices:")
 	f.setManifest(t, "    host: box", "    host: box\n    machine: box\n    logs: {unit: job.service}")
 	f.setManifest(t, "      repo: "+f.repo, "      repo: https://github.com/o/job")
-	restartStage(t, f, stage)
-}
-
-func restartStage(t *testing.T, f *watchFixture, stage string) {
-	t.Helper()
-	ops := filepath.Join(f.ctx.Cfg.RegistryPath, "ops")
-	if err := os.MkdirAll(ops, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fixtureWrite(t, filepath.Join(ops, "review-policy.yaml"), "repos:\n  o/job: {stage: "+stage+"}\n")
 }
 
 func TestGuardedRestartCLIRequiresProtectedScopeAndCompletedWatch(t *testing.T) {
 	f := newWatchFixture(t)
 	installRestartFixtures(t)
-	allowRestarts(t, f, "live")
+	allowRestarts(t, f)
+	f.setManifest(t, "provider: physical}", "provider: physical, status: retired, status_reason: gone}")
 	args := []string{"proj", "prod", "job", guardDeploy, guardAction}
-	if err := runRestartService(f.ctx, args); err == nil || !strings.Contains(err.Error(), "not an internal service") {
-		t.Fatalf("live product allowed: %v", err)
+	if err := runRestartService(f.ctx, args); exitCode(err) != exitNotGuarded {
+		t.Fatalf("retired machine allowed: %v", err)
 	}
-	restartStage(t, f, "internal")
+	f.setManifest(t, ", status: retired, status_reason: gone}", "}")
 	if err := runRestartService(f.ctx, append(args, "--unhealthy", "http")); err == nil || !strings.Contains(err.Error(), "no http health check") {
 		t.Fatalf("undeclared check allowed: %v", err)
 	}
@@ -501,7 +494,7 @@ func TestRestartOnBoxRunsWithoutSSHOnTheServiceMachineOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newWatchFixture(t)
 			installRestartFixtures(t)
-			allowRestarts(t, f, "internal")
+			allowRestarts(t, f)
 			f.setManifest(t, "{name: box, class: internal", "{name: "+tc.machine+", class: internal")
 			f.setManifest(t, "    host: box\n    machine: box", "    host: "+tc.machine+"\n    machine: "+tc.machine)
 			fixtureWrite(t, filepath.Join(f.ctx.Cfg.RegistryPath, "broken.yaml"), "project: broken\nenv: dev\n")
@@ -526,5 +519,111 @@ func TestRestartOnBoxRunsWithoutSSHOnTheServiceMachineOnly(t *testing.T) {
 				t.Fatalf("got %v with %d effects, want one restart", err, effects(t))
 			}
 		})
+	}
+}
+
+// A service of a live repo on a production machine restarts only when its
+// health check fails, and exits 87 without a change when it passes.
+func TestRestartOnProductionRefusesAHealthyService(t *testing.T) {
+	for _, tc := range []struct {
+		name, health string
+		flags        []string
+		code, effect int
+	}{
+		{"failed unit, failing check", "fail", nil, 0, 1},
+		{"failed unit, passing check", "ok", nil, exitStillHealthy, 0},
+		{"unhealthy, failing check", "fail", []string{"--unhealthy", "cmd"}, 0, 1},
+		{"unhealthy, passing check", "ok", []string{"--unhealthy", "cmd"}, exitStillHealthy, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWatchFixture(t)
+			installRestartFixtures(t)
+			allowRestarts(t, f)
+			f.setManifest(t, "class: internal", "class: production")
+			f.setManifest(t, "      repo: https://github.com/o/job", "      repo: https://github.com/o/live")
+			f.setManifest(t, "      cmd: grep -q good "+f.dest+"/state.txt", "      cmd: probe")
+			ops := filepath.Join(f.ctx.Cfg.RegistryPath, "ops")
+			if err := os.MkdirAll(ops, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			fixtureWrite(t, filepath.Join(ops, "review-policy.yaml"), "repos:\n  o/live: {stage: live}\n")
+			guardedBoxMark(t, guardDeploy+" passed:job.service")
+			t.Setenv("GUARD_FIXTURE_HEALTH", tc.health)
+			f.ctx.Err = io.Discard
+			err := runRestartService(f.ctx, append([]string{"proj", "prod", "job", guardDeploy, guardAction}, tc.flags...))
+			if (tc.code == 0) != (err == nil) || (err != nil && exitCode(err) != tc.code) || effects(t) != tc.effect {
+				t.Fatalf("got %v with %d effects, want exit %d and %d", err, effects(t), tc.code, tc.effect)
+			}
+		})
+	}
+}
+
+func TestRestartOnProductionNeedsAHealthCheck(t *testing.T) {
+	lock := &boxLock{production: true}
+	if err := lock.setHealthChecks(nil, ""); err == nil {
+		t.Fatal("a production service without a health check may be restarted")
+	}
+	internal := &boxLock{}
+	if err := internal.setHealthChecks(nil, ""); err != nil || internal.healthyCheck != "" || internal.restartCheck != "" {
+		t.Fatalf("an internal service changed: %v", err)
+	}
+}
+
+// On a production machine the restart is refused only when every declared
+// check passes, as the deploy watch judges health.
+func TestRestartOnProductionNeedsEveryCheckToPass(t *testing.T) {
+	for _, tc := range []struct {
+		name, http, cmd string
+		code            int
+	}{
+		{"http passes, cmd fails", "ok", "fail", 0},
+		{"http fails, cmd passes", "fail", "ok", 0},
+		{"both pass", "ok", "ok", exitStillHealthy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			installRestartFixtures(t)
+			curl := t.TempDir()
+			fixtureWrite(t, filepath.Join(curl, "curl"), "#!/bin/sh\n[ \"$GUARD_FIXTURE_HTTP\" = ok ]\n")
+			if err := os.Chmod(filepath.Join(curl, "curl"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", curl+string(os.PathListSeparator)+os.Getenv("PATH"))
+			guardedBoxMark(t, guardDeploy+" passed:job.service")
+			t.Setenv("GUARD_FIXTURE_HTTP", tc.http)
+			t.Setenv("GUARD_FIXTURE_HEALTH", tc.cmd)
+			lock := &boxLock{key: "proj.prod.job", service: "proj/prod/job", deployID: guardDeploy, restartUnit: guardUnit, production: true}
+			if err := lock.setHealthChecks(&registry.Health{HTTP: "http://127.0.0.1:1/health", Cmd: "probe"}, ""); err != nil {
+				t.Fatal(err)
+			}
+			restarts := 0
+			if tc.code == 0 {
+				restarts = 1
+			}
+			_, err := runRestartFixture(lock, guardAction, false)
+			if (tc.code == 0) != (err == nil) || (err != nil && exitCode(err) != tc.code) || effects(t) != restarts {
+				t.Fatalf("got %v with %d effects, want exit %d", err, effects(t), tc.code)
+			}
+		})
+	}
+}
+
+// A box without the probe's tool confirmed nothing: exit 79, never 87.
+func TestHealthCheckWithoutItsToolIsUnconfirmed(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"http", "tcp"} {
+		check, err := healthCheck(&registry.Health{HTTP: "http://127.0.0.1:1/", TCP: "127.0.0.1:1"}, []string{kind}, exitStillHealthy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command(sh, "-c", check+"exit 0")
+		c.Env = []string{"PATH=" + t.TempDir()}
+		var ee *exec.ExitError
+		if err := c.Run(); !errors.As(err, &ee) || ee.ExitCode() != exitBeforeFailed {
+			t.Fatalf("%s without its tool: %v, want exit %d", kind, err, exitBeforeFailed)
+		}
 	}
 }

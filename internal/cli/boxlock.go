@@ -39,7 +39,15 @@ type boxLock struct {
 	restartDir  string
 	// restartCheck, when set, is the health check a restart must see fail.
 	restartCheck string
-	recovery     *recoverySource
+	// healthyCheck, when set, exits exitStillHealthy when the health check of
+	// a production service passes; it runs before the unit's state is read.
+	healthyCheck string
+	// production is set for a service on a machine of class production.
+	production bool
+	// migrations is what the deploy records in the marker about
+	// deploy.migrations: migrations:changed, :unchanged or :unknown.
+	migrations string
+	recovery   *recoverySource
 	// keep, when set, is the commit whose archive a files deploy keeps on the
 	// box for restore-service; replaces is the one it keeps beside it.
 	keep, replaces string
@@ -104,6 +112,9 @@ func lockedShell(cmd []string, l *boxLock) []string {
 		fields := []string{l.service, l.markerRevision(), l.deployID}
 		if l.restartUnit != "" {
 			fields = append(fields, "pending:"+l.restartUnit)
+			if l.migrations != "" {
+				fields = append(fields, l.migrations)
+			}
 		}
 		fmt.Fprintf(&b, `printf '%%s\n' %s >"%s" || exit 1; `, shellquote.Quote(strings.Join(fields, " ")), marker)
 		if l.restartUnit != "" {
@@ -128,7 +139,7 @@ func (l *boxLock) markerRevision() string {
 
 func (l *boxLock) readMarkerFields() string {
 	return fmt.Sprintf(`marker="%s"; [ -f "$marker" ] && [ ! -L "$marker" ] || exit %d;
-		{ IFS=' ' read -r ref rev attempt watch extra && ! IFS= read -r trailing; } <"$marker" &&
+		{ IFS=' ' read -r ref rev attempt watch migrations extra && ! IFS= read -r trailing; } <"$marker" &&
 		[ -z "$extra$trailing" ] || exit %d; `,
 		l.markerPath(), exitWatchIncomplete, exitWatchIncomplete)
 }
@@ -153,9 +164,19 @@ func (l *boxLock) completeWatch(retire []string) []string {
 	}
 	cmd += fmt.Sprintf(`tmp=$(mktemp "$marker.XXXXXX") || exit 1
 		trap 'rm -f "$tmp"' 0
-		printf '%%s %%s %%s %%s\n' "$ref" "$rev" "$attempt" %s >"$tmp" &&
+		printf '%%s %%s %%s %%s%%s\n' "$ref" "$rev" "$attempt" %s "${migrations:+ $migrations}" >"$tmp" &&
 		sync -f "$tmp" && mv -f "$tmp" "$marker"`,
 		shellquote.Quote("passed:"+l.restartUnit))
+	return []string{"sh", "-c", cmd}
+}
+
+// recordMigrations sets the migrations field of the deploy's pending marker,
+// under the lock.
+func (l *boxLock) recordMigrations(mark string) []string {
+	cmd := l.acquire("-w 30", true) + l.checkMarker("pending") + fmt.Sprintf(`tmp=$(mktemp "$marker.XXXXXX") || exit 1
+		trap 'rm -f "$tmp"' 0
+		printf '%%s %%s %%s %%s %%s\n' "$ref" "$rev" "$attempt" "$watch" %s >"$tmp" &&
+		sync -f "$tmp" && mv -f "$tmp" "$marker"`, shellquote.Quote(mark))
 	return []string{"sh", "-c", cmd}
 }
 

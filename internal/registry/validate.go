@@ -105,22 +105,28 @@ func (e *Env) Validate() error {
 				add("%s: secret name %q must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)", where, k)
 			}
 		}
-		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
-			v := s.Env[k]
-			if !envKeyRe.MatchString(k) {
-				add("%s: env name %q must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)", where, k)
+		checkEnv := func(field string, values map[string]string) {
+			for _, k := range slices.Sorted(maps.Keys(values)) {
+				v := values[k]
+				if !envKeyRe.MatchString(k) {
+					add("%s: %s name %q must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)", where, field, k)
+				}
+				if _, both := s.Secrets[k]; field == "env" && both {
+					add("%s: %q is in both env and secrets — keep it in one", where, k)
+				}
+				switch {
+				case strings.ContainsAny(v, "\n\r"):
+					add("%s: %s %q must be a single line", where, field, k)
+				case resolvers.CanResolve(v):
+					add("%s: %s %q is a secret pointer — literal config goes in env, credentials go in secrets as pointers", where, field, k)
+				case looksLikeRawSecret(v):
+					add("%s: %s %q looks like a raw secret — literal config goes in env, credentials go in secrets as pointers (%s)", where, field, k, knownSchemes)
+				}
 			}
-			if _, both := s.Secrets[k]; both {
-				add("%s: %q is in both env and secrets — keep it in one", where, k)
-			}
-			switch {
-			case strings.ContainsAny(v, "\n\r"):
-				add("%s: env %q must be a single line", where, k)
-			case resolvers.CanResolve(v):
-				add("%s: env %q is a secret pointer — literal config goes in env, credentials go in secrets as pointers", where, k)
-			case looksLikeRawSecret(v):
-				add("%s: env %q looks like a raw secret — literal config goes in env, credentials go in secrets as pointers (%s)", where, k, knownSchemes)
-			}
+		}
+		checkEnv("env", s.Env)
+		if s.Deploy != nil {
+			checkEnv("deploy.env", s.Deploy.Env)
 		}
 		pointers := append([]string{s.ConnectionSecret}, mapValues(s.Secrets)...)
 		if s.Deploy != nil && s.Deploy.Registry != nil {
@@ -246,6 +252,7 @@ func validateDeploy(add func(string, ...any), s *Service, where, manifestDir str
 	validateMigrate(add, s, where)
 	validateFilesDeploy(add, s, where)
 	validateRollback(add, s, where)
+	validateMigrations(add, s, where)
 	validateRetire(add, s, where)
 }
 

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/madelinecameron/houseparty/internal/deploy"
+	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
@@ -18,6 +20,11 @@ const (
 
 	exitNotRestorable = 84
 	exitNotGuarded    = 85
+	exitMigrations    = 88
+
+	migrationsChanged   = "migrations:changed"
+	migrationsUnchanged = "migrations:unchanged"
+	migrationsUnknown   = "migrations:unknown"
 )
 
 const restoreUsage = "<project> <env> <service> <expected-deploy-id> <action-id> [--undo | --status | --guard --expect-unit <unit>] [--on-box]"
@@ -25,12 +32,14 @@ const restoreUsage = "<project> <env> <service> <expected-deploy-id> <action-id>
 var cmdRestoreService = &Command{
 	Name:  "restore-service",
 	Args:  restoreUsage,
-	Short: "Put an internal service back on its last good revision",
+	Short: "Put a service back on its last good revision",
 	Long: `Acts only when the named deploy is still the newest one on the box, its watch
 ended with a failed rollback, and the box recorded the deploy before it as one
 that passed its watch. It covers the services restart-service covers, when
 they set deploy.rollback: true. The revision comes from the box: the kept
 archive of a files deploy, or the image of a compose service.
+On a production machine it changes nothing and exits 88 unless
+deploy.migrations is none, or the failed deploy changed no file it names.
 When the restore command fails, the revision it replaced is put back and the
 receipt says undone (exit 3).
 --undo puts back the revision the same action replaced.
@@ -53,11 +62,81 @@ type restorePlan struct {
 	evidence string
 	good     string
 	replaced string
-	tag      string // the image a compose ref named, "" when it named none
+	// migrations is what the failed deploy's marker records about
+	// deploy.migrations, "" for a marker from before it.
+	migrations string
+	tag        string // the image a compose ref named, "" when it named none
 }
 
 func notRestorable(format string, args ...any) error {
 	return &ExitError{Code: exitNotRestorable, Err: fmt.Errorf(format, args...)}
+}
+
+func migrationsRefusal(format string, args ...any) error {
+	return &ExitError{Code: exitMigrations, Err: fmt.Errorf(format, args...)}
+}
+
+// migrationsMark is what a deploy records in its marker: whether the commit a
+// files deploy ships changed a file deploy.migrations names since previous,
+// the commit it replaces. It is unknown when either commit or the globs are
+// missing. A compose deploy starts unknown; composeMigrations sets it once the
+// new version runs.
+func migrationsMark(m *registry.Migrations, a *deploy.Archive, previous string, git deploy.Git) string {
+	if m == nil || m.None || a == nil || a.Rev == "" || previous == "" {
+		return migrationsUnknown
+	}
+	if previous == a.Rev {
+		return migrationsUnchanged
+	}
+	out, err := git(a.Checkout, "diff", "--name-only", "-z", previous, a.Rev)
+	if err != nil {
+		return migrationsUnknown
+	}
+	return migrationsIn(m, strings.Split(string(out), "\x00"))
+}
+
+// migrationsIn is migrationsChanged when one of files matches m.
+func migrationsIn(m *registry.Migrations, files []string) string {
+	for _, file := range files {
+		if file != "" && m.Matches(file) {
+			return migrationsChanged
+		}
+	}
+	return migrationsUnchanged
+}
+
+// composeMigrations records in the pending marker of a compose deploy whether
+// the source commit it now runs changed a file deploy.migrations names since
+// before, the commit that ran before it. Both are read as provenance reads
+// them, and compared on GitHub. When either cannot be read, the marker keeps
+// migrations:unknown.
+func (ctx *Context) composeMigrations(svc *registry.Service, lock *boxLock, before string) {
+	after, err := ctx.deployedRevision(svc)
+	if err != nil || after == "" {
+		return
+	}
+	mark := migrationsUnchanged
+	if after != before {
+		repo, ok := leadtime.GitHubRepo(svc.Source.Repo)
+		if !ok || ctx.ChangedFiles == nil {
+			return
+		}
+		files, err := ctx.ChangedFiles(repo, before, after)
+		if err != nil {
+			return
+		}
+		mark = migrationsIn(svc.Deploy.Migrations, files)
+	}
+	argv, err := ctx.boxCommand(svc, lock.recordMigrations(mark))
+	if err == nil {
+		_, _ = output(argv)
+	}
+}
+
+func githubChangedFiles(repo, base, head string) ([]string, error) {
+	c, cancel := context.WithTimeout(context.Background(), leadtime.Timeout)
+	defer cancel()
+	return leadtime.ChangedFiles(c, leadtime.GH, repo, base, head)
 }
 
 // parseRestoreFlags returns the operation, the unit a guard expects, and
@@ -102,6 +181,10 @@ func runRestoreService(ctx *Context, args []string) error {
 	if !m.Service.Deploy.Rollback {
 		return notRestorable("%s does not set deploy.rollback, so its old revisions may not be safe to run again", lock.service)
 	}
+	changes := operation == "apply" || operation == "guard"
+	if changes && lock.production && m.Service.Deploy.Migrations == nil {
+		return migrationsRefusal("%s runs on a production machine and does not set deploy.migrations", lock.service)
+	}
 	if operation == "guard" && unit != lock.restartUnit {
 		return fmt.Errorf("%s expected unit differs from the registry", lock.service)
 	}
@@ -112,6 +195,9 @@ func runRestoreService(ctx *Context, args []string) error {
 			return err
 		}
 		r.Revision, r.Replaced = p.good, p.replaced
+		if changes && lock.production && !m.Service.Deploy.Migrations.None && p.migrations != migrationsUnchanged {
+			return migrationsRefusal("%s: deploy %s may have changed its migrations since %s, so that revision may not run on the database", lock.service, lock.deployID, p.good)
+		}
 		if operation == "guard" {
 			return ctx.runRestoreGuard(p, r)
 		}
@@ -231,7 +317,10 @@ func (p *restorePlan) readEvidence(marker string) error {
 	}
 	binding, state, _ := strings.Cut(p.evidence, "\n")
 	e := strings.Fields(binding)
-	if len(f) != 4 || f[3] != "pending:"+l.restartUnit || len(e) != 7 || e[0] != "v1" || e[1] != l.service ||
+	if len(f) == 5 {
+		p.migrations = f[4]
+	}
+	if len(f) < 4 || len(f) > 5 || f[3] != "pending:"+l.restartUnit || len(e) != 7 || e[0] != "v1" || e[1] != l.service ||
 		e[2] != l.deployID || e[3] != f[1] || e[6] != l.restartUnit || !strings.HasPrefix(state, "rollback_failed ") {
 		return notRestorable("%s: deploy %s has no recorded failed rollback with a last good revision", l.service, l.deployID)
 	}

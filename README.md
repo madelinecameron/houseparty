@@ -535,10 +535,9 @@ is `drainStep.shell` in `internal/cli/drain.go`.
 #### Guarded service restart
 
 `houseparty --json restart-service <project> <env> <service> <expected-deploy-id> <action-id>`
-restarts one internal service through its existing deploy SSH account. Use the
-trusted registry checkout. By default a service may be restarted when its
-repository is marked internal in the registry policy, its machine
-has class `internal`, and it is active. Its `host` must be the machine's name
+restarts one service through its existing deploy SSH account. Use the
+trusted registry checkout. A service may be restarted when it and its machine
+are registered and active. Its `host` must be the machine's name
 or the `host` of the machine's `role: machine` entry. The command restarts the systemd unit
 in `logs.unit` of a files deploy, or the one compose service `deploy.service`
 of a Compose deployment names. Services can opt out with `restart: never`.
@@ -561,7 +560,14 @@ The guard acquires the deploy lock without waiting and checks the marker under
 that lock. Without a flag, the unit must be `failed` or the container `exited`
 or `dead`. For a service that runs but is hung, pass `--unhealthy http|tcp|cmd`
 to name its failing health check; the box runs that check again under the lock
-and refuses when it passes. A service with a `restart:` block is drained first
+and refuses when it passes.
+
+On a machine of class `production` the health check must fail as well, so a
+repair never interrupts a working customer service. Under the lock the box
+runs the `--unhealthy` check, or without it every declared `health` check, as
+the deploy watch does (`internal/health/health.go`). When they all pass, the
+command changes nothing and exits 87. A box that lacks `curl` or `nc` for a
+check exits 79. A production service with no health check is not restarted. A service with a `restart:` block is drained first
 (see above). The receipt of a `restart-service` without `--guard` names the
 drain's result in `drain`; the `--guard` session's receipts do not. The guard stores the action ID's
 receipt before it restarts. Repeat the exact request with
@@ -629,11 +635,30 @@ It changes nothing and exits with:
 |---|---|
 | 76 | the box names a newer deploy |
 | 84 | rollback is off; no finished rollback failure or last good revision is recorded for the deploy; the archive or image is gone; or the service no longer runs what was read before the lock |
-| 85 | the service is not internal |
+| 85 | the service is not one `restart-service` covers |
+| 88 | on a `production` machine: `deploy.migrations` is not set, or the failed deploy may have changed a file it names |
 
-houseparty cannot see migrations. `deploy.rollback: true` is the statement
-that an old revision is safe to run again, so leave it off for a service whose
-migrations are not.
+`deploy.rollback: true` is the statement that an old revision is safe to run
+again, so leave it off for a service whose migrations are not. On a
+`production` machine, `restore-service` also needs `deploy.migrations`: the
+path globs of the files in the repo that change the database, or `none` when
+old revisions always run on a newer one.
+
+```yaml
+    deploy:
+      method: files
+      rollback: true
+      migrations: [db/migrations, "schema/*.sql"]
+```
+
+A glob is relative to the repo root, as git prints paths, and matches a file
+or a directory it is in. Each deploy of the service records in the box's
+marker whether the commit it ships changed a matching file since the commit it
+replaced. A files deploy diffs the two commits in its checkout. A compose
+deploy reads the source commit before and after, as `provenance` does, and
+asks GitHub which files changed between them (`migrationsMark` and
+`composeMigrations` in `internal/cli/restore.go`). When a commit cannot be
+read, the marker says unknown and a production restore exits 88.
 
 `--undo` puts back the revision the same action replaced. `--status` reads the
 receipt: `not_applied`, `applied` or `undone`. Repeating an action returns its

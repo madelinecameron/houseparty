@@ -50,6 +50,9 @@ type Context struct {
 	// the revision the service ran before ("" when unknown). Nil measures
 	// nothing.
 	LeadTime func(r history.Record, previous string) (*leadtime.Report, error)
+	// ChangedFiles lists the files changed between two commits of a GitHub
+	// repo, for deploy.migrations of a compose deploy. Nil lists nothing.
+	ChangedFiles func(repo, base, head string) ([]string, error)
 	// SendShipped announces a successful prod deploy as SHIPPED mail. Nil
 	// sends nothing.
 	SendShipped func(Shipped) error
@@ -291,6 +294,7 @@ func Main(args []string) int {
 		return metrics.PushDrain(context.Background(), nil, u, d)
 	}
 	ctx.LeadTime = githubLeadTime
+	ctx.ChangedFiles = githubChangedFiles
 	ctx.SendShipped = ctx.sendShipped
 	ctx.SendDeployResult = ctx.sendDeployResult
 

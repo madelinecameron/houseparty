@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/shellquote"
 	"gopkg.in/yaml.v3"
@@ -22,6 +21,7 @@ import (
 const (
 	exitBeforeFailed   = 79
 	exitReceiptUnknown = 80
+	exitStillHealthy   = 87
 )
 
 var (
@@ -34,10 +34,12 @@ var (
 
 var cmdRestartService = &Command{
 	Name: "restart-service", Args: "<project> <env> <service> <expected-deploy-id> <action-id> [--unhealthy http|tcp|cmd] [--status | --guard --expect-unit <unit>] [--on-box]",
-	Short: "Restart one internal service",
-	Long: `Restarts the systemd unit or compose service of an internal service.
-Requires an exact service and a passed deploy watch. The unit or container must
-have failed, or with --unhealthy the named health check must fail on the box.
+	Short: "Restart one service on a registered machine",
+	Long: `Restarts the systemd unit or compose service of a service on an active
+registered machine. Requires an exact service and a passed deploy watch. The
+unit or container must have failed, or with --unhealthy the named health check
+must fail on the box. On a production machine the health check must fail too:
+it changes nothing and exits 87 when the check passes.
 An unhealthy service with a restart: block is drained first and restarted when
 it is ready or restart.wait ends.
 --status reads the action receipt without restarting the service.
@@ -60,11 +62,8 @@ type guardedRestart struct {
 }
 
 // restartPolicy is the part of ops/review-policy.yaml restart-service reads:
-// the stage of each repo and the unit overrides.
+// the unit overrides.
 type restartPolicy struct {
-	Repos map[string]struct {
-		Stage string `yaml:"stage"`
-	} `yaml:"repos"`
 	Restarts map[string]guardedRestart `yaml:"guarded_restarts"`
 }
 
@@ -121,25 +120,25 @@ func protectedHost(reg *registry.Registry, svc *registry.Service) bool {
 }
 
 // target returns what restart-service may restart for svc, or a zero target.
-// The service's repo must be at stage internal and its machine of class
-// internal. A guarded_restarts entry overrides the unit of a files deploy.
+// The service's machine must be registered and active. A guarded_restarts
+// entry overrides the unit of a files deploy.
 func (p *restartPolicy) target(reg *registry.Registry, env *registry.Env, svc *registry.Service) restartTarget {
-	if p == nil || reg == nil || (svc.Restart != nil && svc.Restart.Never) || protectedHost(reg, svc) || svc.Source == nil {
-		return restartTarget{}
-	}
-	repo, ok := leadtime.GitHubRepo(svc.Source.Repo)
-	if !ok || p.Repos[repo].Stage != "internal" {
+	if reg == nil || (svc.Restart != nil && svc.Restart.Never) || protectedHost(reg, svc) {
 		return restartTarget{}
 	}
 	m := reg.Machine(svc.Machine)
-	if m == nil || m.Class != "internal" || !onMachine(reg, svc) ||
+	if m == nil || m.StatusOrDefault() != registry.StatusActive || !onMachine(reg, svc) ||
 		!guardedSSHUser.MatchString(svc.User) || svc.SSHJump != "" || (svc.SSHPort != 0 && svc.SSHPort != 22) ||
 		(svc.Connect != registry.ConnectSSH && svc.Connect != registry.ConnectTailscaleSSH) ||
 		svc.StatusOrDefault() != registry.StatusActive || svc.Deploy == nil {
 		return restartTarget{}
 	}
 	ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
-	if o, ok := p.Restarts[ref]; ok && (o.Machine != m.Name || o.User != svc.User) {
+	var restarts map[string]guardedRestart
+	if p != nil {
+		restarts = p.Restarts
+	}
+	if o, ok := restarts[ref]; ok && (o.Machine != m.Name || o.User != svc.User) {
 		return restartTarget{}
 	}
 	t := p.unitOf(ref, svc)
@@ -184,30 +183,57 @@ func (p *restartPolicy) unitOf(ref string, svc *registry.Service) restartTarget 
 // unhealthyCheck is a shell snippet that exits exitBeforeFailed unless the
 // named health check fails when run on the box.
 func unhealthyCheck(h *registry.Health, kind string) (string, error) {
-	fail := func(tool string, probe []string) string {
-		var b strings.Builder
-		if tool != "" {
-			fmt.Fprintf(&b, "command -v %s >/dev/null 2>&1 || exit %d; ", tool, exitBeforeFailed)
-		}
-		fmt.Fprintf(&b, "if %s </dev/null >/dev/null 2>&1 9>&-; then exit %d; fi; ", shellquote.Join(probe), exitBeforeFailed)
-		return b.String()
+	return healthCheck(h, []string{kind}, exitBeforeFailed)
+}
+
+// healthKinds are the checks h declares, in the order health.Once runs them.
+func healthKinds(h *registry.Health) []string {
+	var kinds []string
+	if h != nil && h.HTTP != "" {
+		kinds = append(kinds, "http")
 	}
+	if h != nil && h.TCP != "" {
+		kinds = append(kinds, "tcp")
+	}
+	if h != nil && h.Cmd != "" {
+		kinds = append(kinds, "cmd")
+	}
+	return kinds
+}
+
+// healthCheck is a shell snippet that exits with passed when every named
+// health check passes on the box, as health.Once judges a service healthy.
+// It exits exitBeforeFailed when the box lacks a probe's tool, since then
+// nothing was confirmed.
+func healthCheck(h *registry.Health, kinds []string, passed int) (string, error) {
 	if h == nil {
 		h = &registry.Health{}
 	}
-	switch {
-	case kind == "http" && h.HTTP != "":
-		return fail("curl", []string{"curl", "-fsS", "-m", "5", "-o", "/dev/null", "--", h.HTTP}), nil
-	case kind == "tcp" && h.TCP != "":
-		host, port, err := net.SplitHostPort(h.TCP)
-		if err != nil {
-			return "", fmt.Errorf("health.tcp %q: %w", h.TCP, err)
+	var b strings.Builder
+	var probes []string
+	for _, kind := range kinds {
+		tool, probe := "", []string(nil)
+		switch {
+		case kind == "http" && h.HTTP != "":
+			tool, probe = "curl", []string{"curl", "-fsS", "-m", "5", "-o", "/dev/null", "--", h.HTTP}
+		case kind == "tcp" && h.TCP != "":
+			host, port, err := net.SplitHostPort(h.TCP)
+			if err != nil {
+				return "", fmt.Errorf("health.tcp %q: %w", h.TCP, err)
+			}
+			tool, probe = "nc", []string{"nc", "-z", "-w", "5", host, port}
+		case kind == "cmd" && h.Cmd != "":
+			probe = []string{"sh", "-c", h.Cmd}
+		default:
+			return "", fmt.Errorf("the service declares no %s health check", kind)
 		}
-		return fail("nc", []string{"nc", "-z", "-w", "5", host, port}), nil
-	case kind == "cmd" && h.Cmd != "":
-		return fail("", []string{"sh", "-c", h.Cmd}), nil
+		if tool != "" {
+			fmt.Fprintf(&b, "command -v %s >/dev/null 2>&1 || exit %d; ", tool, exitBeforeFailed)
+		}
+		probes = append(probes, shellquote.Join(probe))
 	}
-	return "", fmt.Errorf("the service declares no %s health check", kind)
+	fmt.Fprintf(&b, "if { %s; } </dev/null >/dev/null 2>&1 9>&-; then exit %d; fi; ", strings.Join(probes, " && "), passed)
+	return b.String(), nil
 }
 
 type restartReceipt struct {
@@ -276,10 +302,8 @@ func runRestartService(ctx *Context, args []string) error {
 			return err
 		}
 	}
-	if req.unhealthy != "" {
-		if lock.restartCheck, err = unhealthyCheck(m.Service.Health, req.unhealthy); err != nil {
-			return fmt.Errorf("%s: %w", lock.service, err)
-		}
+	if err := lock.setHealthChecks(m.Service.Health, req.unhealthy); err != nil {
+		return fmt.Errorf("%s: %w", lock.service, err)
 	}
 	// A crashed service has nothing to drain; a running, unhealthy one does,
 	// and is restarted when wait ends whatever it still runs.
@@ -355,8 +379,9 @@ func (ctx *Context) guardedService(command string, args []string) (*registry.Mat
 	lock := newBoxLock(m.Env, m.Service, args[3])
 	lock.setRestart(policy.target(reg, m.Env, m.Service))
 	if lock.restartUnit == "" {
-		return nil, nil, &ExitError{Code: exitNotGuarded, Err: fmt.Errorf("%s is not an internal service %s may act on", lock.service, command)}
+		return nil, nil, &ExitError{Code: exitNotGuarded, Err: fmt.Errorf("%s is not a service %s may act on", lock.service, command)}
 	}
+	lock.production = reg.Machine(m.Service.Machine).Class == "production"
 	return m, lock, nil
 }
 
@@ -383,6 +408,7 @@ func restartError(err error) error {
 			exitWatchIncomplete: "box marker or its evidence lacks the finished watch this needs",
 			exitNotRestorable:   "the box lacks the revision to put back, or changed since it was read",
 			exitBeforeFailed:    "service could not be confirmed failed or unhealthy",
+			exitStillHealthy:    "the production service passes its health check, so it was not restarted",
 			exitReceiptUnknown:  "restart receipt is incomplete, mismatched or unknown",
 		}
 		if why, ok := reasons[ee.ExitCode()]; ok {
@@ -436,12 +462,40 @@ func (l *boxLock) setRestart(t restartTarget) {
 	l.restartUnit, l.restartDir = t.unit, t.dir
 }
 
+// setHealthChecks sets the health check a restart must see fail: the one
+// unhealthy names, which on a production machine exits exitStillHealthy when
+// it passes. Without one, on a production machine every declared check must
+// pass for exitStillHealthy, as for the deploy watch; otherwise the unit or
+// container must have failed.
+func (l *boxLock) setHealthChecks(h *registry.Health, unhealthy string) error {
+	var err error
+	switch {
+	case unhealthy != "" && l.production:
+		l.restartCheck, err = healthCheck(h, []string{unhealthy}, exitStillHealthy)
+	case unhealthy != "":
+		l.restartCheck, err = unhealthyCheck(h, unhealthy)
+	case l.production:
+		kinds := healthKinds(h)
+		if len(kinds) == 0 {
+			return errors.New("a service on a production machine needs a health check to restart")
+		}
+		l.healthyCheck, err = healthCheck(h, kinds, exitStillHealthy)
+	}
+	return err
+}
+
 // restartPrecheck exits exitBeforeFailed unless the requested health check
-// fails, or, with no check requested, the unit or container has failed.
+// fails, or, with no check requested, the unit or container has failed. On a
+// production machine it exits exitStillHealthy when the health check passes.
 func (l *boxLock) restartPrecheck() string {
 	if l.restartCheck != "" {
 		return l.restartCheck
 	}
+	return l.healthyCheck + l.stateCheck()
+}
+
+// stateCheck exits exitBeforeFailed unless the unit or container has failed.
+func (l *boxLock) stateCheck() string {
 	if l.restartDir == "" {
 		check := shellquote.Join([]string{"systemctl", "show", "--property=ActiveState", "--value", "--", l.restartUnit})
 		return fmt.Sprintf(`state=$(%s </dev/null 9>&-) && [ "$state" = failed ] || exit %d; `, check, exitBeforeFailed)

@@ -214,7 +214,7 @@ func TestRollbackFailedWatchAttestsTheExactPublishedAttempt(t *testing.T) {
 func TestGuardedFilesDeployPreservesPredecessorWhenRollbackCommandFails(t *testing.T) {
 	f := newWatchFixture(t)
 	installRestartFixtures(t)
-	allowRestarts(t, f, "internal")
+	allowRestarts(t, f)
 	f.probeSequence(nil, nil)
 	if err := f.deploy(t, "--watch=250ms"); err != nil {
 		t.Fatalf("predecessor watch: %v\n%s", err, f.out)

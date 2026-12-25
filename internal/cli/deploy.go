@@ -160,7 +160,17 @@ func runDeploy(ctx *Context, args []string) error {
 				lock.prepareRecovery(svc, previous)
 			}
 		}
+		sourceBefore := ""
+		if lock.restartUnit != "" && !ctx.DryRun {
+			lock.migrations = migrationsMark(svc.Deploy.Migrations, plans[i].Archive, previous, runGit)
+			if svc.Deploy.Method == "compose" && svc.Deploy.Migrations != nil && !svc.Deploy.Migrations.None {
+				sourceBefore, _ = ctx.deployedRevision(svc)
+			}
+		}
 		err := deployOne(ctx, svc, plans[i], stdins[i], lock)
+		if err == nil && sourceBefore != "" {
+			ctx.composeMigrations(svc, lock, sourceBefore)
+		}
 		if errors.Is(err, errDrainDeferred) {
 			deferred = &ExitError{Code: ExitDeferred, Err: fmt.Errorf("deploy %s deferred: it still had work running after %s, so nothing was changed; deploy again later, or pass --force",
 				svc.Name, svc.Restart.WaitOrDefault())}
