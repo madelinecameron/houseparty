@@ -202,12 +202,12 @@ type Service struct {
 	composeName string
 }
 
-// Logs selects a service's log lines. Unit is declared; the compose fields
-// are derived from a compose deploy and never read from YAML.
+// Logs selects a service's log lines. A compose deploy derives the compose
+// fields (LogSelectors); a service without one may declare them.
 type Logs struct {
 	Unit           string `yaml:"unit,omitempty" json:"unit"`
-	ComposeProject string `yaml:"-" json:"compose_project"`
-	ComposeService string `yaml:"-" json:"compose_service"`
+	ComposeProject string `yaml:"compose_project,omitempty" json:"compose_project"`
+	ComposeService string `yaml:"compose_service,omitempty" json:"compose_service"`
 }
 
 // MaxCheckTimeout is the longest time limit a check may declare.

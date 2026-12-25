@@ -49,19 +49,19 @@ services:
       path: /srv/dashboard
       files:
         - {src: dashboard/docker-compose.yml, dest: docker-compose.yml}
-  - name: app-logs
+  - name: fleet-diagnostics
     role: cron
     machine: example-ops-prod-main
     connect: ssh
     host: 198.51.100.12
-    deploy: {method: files, checkout: /c, path: /opt/app-logs, paths: [app-logs]}
+    deploy: {method: files, checkout: /c, path: /opt/fleet-diagnostics, paths: [fleet-diagnostics]}
   - name: verify-config
     role: cron
     machine: example-ops-prod-main
     connect: ssh
     host: 198.51.100.12
     logs: {unit: verify-config.service}
-    deploy: {method: files, checkout: /c, path: /opt/verify-config, paths: [verify-config, app-logs]}
+    deploy: {method: files, checkout: /c, path: /opt/verify-config, paths: [verify-config, fleet-diagnostics]}
   - name: api
     role: app
     provider: render
@@ -69,6 +69,11 @@ services:
     connect: render-ssh
     status: suspended
     status_reason: free tier ended
+  - name: db
+    machine: example-ops-prod-main
+    connect: ssh
+    host: 198.51.100.12
+    logs: {compose_project: p, compose_service: s}
 `
 
 func loadMachines(t *testing.T, files map[string]string) (*Registry, error) {
@@ -99,7 +104,7 @@ func TestMachinesOnlyManifestLoads(t *testing.T) {
 		t.Fatalf("machines = %d, want 3", got)
 	}
 	if m := reg.Machine("secrets-node"); m == nil || m.ProviderID != "9102" {
-		t.Fatalf("secrets-node = %+v", m)
+		t.Fatalf("secrets node = %+v", m)
 	}
 }
 
@@ -263,7 +268,7 @@ func TestValidateLogs(t *testing.T) {
 	}{
 		{files, "verify-config.service", ""},
 		{files, "backup@daily.timer", ""},
-		{files, "", "logs.unit: required"},
+		{files, "", "logs: set unit, or compose_project"},
 		{files, "verify-config", "must be a systemd unit name"},
 		{compose, "x.service", "does not apply to a compose deploy"},
 	}
@@ -312,14 +317,14 @@ func TestRestartReadsNeverOrADrain(t *testing.T) {
 	var s struct {
 		A, B *Restart
 	}
-	src := "a: never\nb:\n  drain: {cmd: appctl drain}\n  ready: {url: http://127.0.0.1:9000/drain}\n  resume: {cmd: appctl resume}\n  wait: 2m\n"
+	src := "a: never\nb:\n  drain: {cmd: queue drain}\n  ready: {url: http://127.0.0.1:9000/drain}\n  resume: {cmd: queue resume}\n  wait: 2m\n"
 	if err := yaml.Unmarshal([]byte(src), &s); err != nil {
 		t.Fatal(err)
 	}
 	if !s.A.Never || s.A.Drains() {
 		t.Errorf("never = %+v", s.A)
 	}
-	if !s.B.Drains() || s.B.Drain.Cmd != "appctl drain" || s.B.Ready.URL == "" || s.B.WaitOrDefault() != 2*time.Minute {
+	if !s.B.Drains() || s.B.Drain.Cmd != "queue drain" || s.B.Ready.URL == "" || s.B.WaitOrDefault() != 2*time.Minute {
 		t.Errorf("drain = %+v", s.B)
 	}
 	for _, bad := range []string{"a: always\n", "a: {drain: {cmd: d}, waIt: 2m}\n", "a: {drain: {comand: d}}\n"} {
@@ -342,17 +347,18 @@ func TestDerivedHelperAndLogs(t *testing.T) {
 		}
 		return m.Service
 	}
-	if !svc("app-logs").Helper() {
-		t.Error("app-logs should be a helper")
+	if !svc("fleet-diagnostics").Helper() {
+		t.Error("fleet-diagnostics should be a helper")
 	}
 	if svc("verify-config").Helper() || svc("notifications").Helper() {
-		t.Error("doctor and notifications are not helpers")
+		t.Error("verify-config and notifications are not helpers")
 	}
 	cases := map[string]Logs{
 		"notifications": {ComposeProject: "notifications", ComposeService: "notifications"},
 		"dashboard":     {ComposeProject: "ops-board"},
 		"verify-config": {Unit: "verify-config.service"},
 		"api":           {},
+		"db":            {ComposeProject: "p", ComposeService: "s"},
 	}
 	for name, want := range cases {
 		if got := svc(name).LogSelectors(); got != want {
@@ -393,11 +399,18 @@ func TestListJSONShape(t *testing.T) {
 		t.Errorf("machine = %#v, want %#v", pve, wantPVE)
 	}
 
-	var notifications map[string]any
+	var notifications, db map[string]any
 	for _, s := range byKey["example-ops/prod"]["services"].([]any) {
-		if s.(map[string]any)["name"] == "notifications" {
+		switch s.(map[string]any)["name"] {
+		case "notifications":
 			notifications = s.(map[string]any)
+		case "db":
+			db = s.(map[string]any)
 		}
+	}
+	wantDBLogs := map[string]any{"unit": "", "compose_project": "p", "compose_service": "s"}
+	if !reflect.DeepEqual(db["logs"], wantDBLogs) {
+		t.Errorf("db logs = %#v, want %#v", db["logs"], wantDBLogs)
 	}
 	want := map[string]any{
 		"machine":       "example-ops-prod-main",
@@ -428,7 +441,7 @@ func TestOwnershipClaimsMachines(t *testing.T) {
 	reg := mustLoadMachines(t)
 	o := Own(reg.Envs)
 	if ref, ok := o.Resource("proxmox", "9102"); !ok || ref.String() != "infra/lxc" {
-		t.Errorf("secrets-node resource = %v %v", ref, ok)
+		t.Errorf("secrets node resource = %v %v", ref, ok)
 	}
 	if ref, ok := o.Resource("proxmox", "9130"); !ok || ref.Service == "" {
 		t.Errorf("core resource should stay claimed by a service, got %v %v", ref, ok)

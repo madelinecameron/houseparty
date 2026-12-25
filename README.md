@@ -728,7 +728,8 @@ services:
   `active`), `status_reason`, `depends_on`, `logs` and `checks`. `logs.compose_project`
   is the compose file's `name:` when the registry ships that file in
   `deploy.files`, otherwise the base name of `deploy.path`; `logs.compose_service`
-  is `deploy.service`.
+  is `deploy.service`. A service with no compose deploy can declare both,
+  as in `logs: {compose_project: clawband, compose_service: postgres}`.
 - `ls --json` includes each job's name and the status fields for jobs,
   machines and services. An omitted status defaults to `active`. A deadline
   appears as `until` when declared.

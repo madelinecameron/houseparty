@@ -44,14 +44,14 @@ func (s *Service) Helper() bool {
 	return true
 }
 
-// LogSelectors returns the declared log unit with the compose project and
-// service derived from a compose deploy. The project is the compose file's
-// name: when the registry holds the file, otherwise the base name of
-// deploy.path, which is what compose uses by default.
+// LogSelectors returns the declared logs, with the compose project and
+// service derived from a compose deploy when there is one. The project is the
+// compose file's name: when the registry holds the file, otherwise the base
+// name of deploy.path, which is what compose uses by default.
 func (s *Service) LogSelectors() Logs {
 	var l Logs
 	if s.Logs != nil {
-		l.Unit = s.Logs.Unit
+		l = *s.Logs
 	}
 	if d := s.Deploy; d != nil && d.Method == "compose" {
 		l.ComposeProject = s.composeName
@@ -207,13 +207,14 @@ func validateServiceMeta(add func(string, ...any), e *Env, s *Service, where str
 		seen[dep] = true
 	}
 	if s.Logs != nil {
-		if s.Logs.Unit == "" {
-			add("%s: logs.unit: required when logs is set", where)
-		} else if !unitRe.MatchString(s.Logs.Unit) {
-			add("%s: logs.unit %q must be a systemd unit name such as doctor.service", where, s.Logs.Unit)
+		l := s.Logs
+		if l.Unit == "" && l.ComposeProject == "" && l.ComposeService == "" {
+			add("%s: logs: set unit, or compose_project and compose_service", where)
+		} else if l.Unit != "" && !unitRe.MatchString(l.Unit) {
+			add("%s: logs.unit %q must be a systemd unit name such as doctor.service", where, l.Unit)
 		}
 		if s.Deploy != nil && s.Deploy.Method == "compose" {
-			add("%s: logs.unit does not apply to a compose deploy; its logs are found by compose project and service", where)
+			add("%s: logs does not apply to a compose deploy; its compose project and service are derived", where)
 		}
 	}
 }
