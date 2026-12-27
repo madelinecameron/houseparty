@@ -487,3 +487,41 @@ func TestPreviousRevisionSkipsDeploysTheirWatchReverted(t *testing.T) {
 		t.Errorf("previous revision = %q, want aaa, what ran after the revert", got)
 	}
 }
+
+func TestHistoryKeepsTheFirstWatchResultLocalAndFleet(t *testing.T) {
+	base := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	dep := history.Record{ID: "d2", Time: base, Project: "acme", Env: "prod", Service: "web", OK: true,
+		Watch: &history.Watch{State: history.WatchWatching, Until: base.Add(10 * time.Minute)}}
+	watch := func(at time.Time, result string) history.Record {
+		return history.Record{ID: "w" + result, Kind: history.KindWatch, DeployID: "d2", Time: at,
+			Project: "acme", Env: "prod", Service: "web", Result: result}
+	}
+	failed := watch(base.Add(10*time.Minute), history.ResultRollbackFailed)
+	later := watch(base.Add(2*time.Hour), history.ResultPassed)
+	// Poppy returns deploys already joined: its copy holds the late result.
+	stale := history.Join([]history.Record{dep, later}, base.Add(3*time.Hour))
+	for name, tc := range map[string]struct {
+		local, fleet []history.Record
+	}{
+		"local log, later result": {local: []history.Record{dep, failed, later}},
+		"fleet, later result":     {fleet: history.Join([]history.Record{dep, later, failed}, base.Add(3*time.Hour))},
+		"local first, fleet late": {local: []history.Record{dep, failed}, fleet: stale},
+		"fleet first, local late": {local: []history.Record{dep, later}, fleet: history.Join([]history.Record{dep, failed}, base.Add(3*time.Hour))},
+	} {
+		ctx, out := historyCtx(t, tc.local...)
+		if tc.fleet != nil {
+			ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) { return tc.fleet, nil }
+		}
+		ctx.JSON = true
+		if err := runHistory(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		var got []history.Record
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Watch.Result != history.ResultRollbackFailed {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}

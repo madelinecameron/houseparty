@@ -124,8 +124,8 @@ func TestWatchRecordIDDiffersFromItsDeploy(t *testing.T) {
 	}
 }
 
-func TestJoinPreservesNewerResultAndOriginalAttempt(t *testing.T) {
-	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+func TestJoinPreservesFirstResultAndOriginalAttempt(t *testing.T) {
+	start := time.Date(2030, 1, 7, 12, 0, 0, 0, time.UTC)
 	deploy := Record{
 		ID: "first", Project: "example-ops", Env: "prod", Service: "fixture",
 		Time: start, OK: true, Watch: &Watch{State: WatchWatching, Until: start.Add(15 * time.Minute)},
@@ -144,9 +144,9 @@ func TestJoinPreservesNewerResultAndOriginalAttempt(t *testing.T) {
 	wrong.Service, wrong.Result, wrong.Time = "other-service", ResultPassed, start.Add(5*time.Minute)
 
 	got := Join([]Record{deploy, second, complete, failed, wrong}, start.Add(20*time.Minute))
-	if len(got) != 2 || got[0].ID != "first" || got[0].Watch.Result != ResultRollbackFailed ||
-		got[0].Watch.RolledBackTo != "last-good" || got[0].Watch.FinishedAt == nil ||
-		!got[0].Watch.FinishedAt.Equal(complete.Time) {
+	if len(got) != 2 || got[0].ID != "first" || got[0].Watch.Result != ResultFailed ||
+		got[0].Watch.RolledBackTo != "" || got[0].Watch.FinishedAt == nil ||
+		!got[0].Watch.FinishedAt.Equal(failed.Time) {
 		t.Fatalf("first attempt = %+v", got)
 	}
 	if got[1].ID != "second" || got[1].Watch.State != WatchUnfinished || got[1].Watch.Result != "" {
@@ -176,16 +176,22 @@ func TestJoinMarksARevertedDeployRolledBackEvenWhenTheOldRevisionIsUnhealthy(t *
 	}
 }
 
-func TestJoinTakesRollbackFieldsFromTheNewestResult(t *testing.T) {
+func TestJoinKeepsTheFirstWatchResult(t *testing.T) {
 	at := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
 	dep := Record{ID: "d1", Time: at, Project: "p", Env: "e", Service: "s", OK: true,
 		Watch: &Watch{State: WatchWatching, Until: at.Add(time.Hour)}}
-	watch := func(min int, result, to string) Record {
+	watch := func(min int, result string) Record {
 		return Record{Kind: KindWatch, DeployID: "d1", Time: at.Add(time.Duration(min) * time.Minute),
-			Project: "p", Env: "e", Service: "s", Result: result, RolledBackTo: to}
+			Project: "p", Env: "e", Service: "s", Result: result}
 	}
-	got := JoinWatch(JoinWatch(dep, watch(1, ResultRolledBack, "aaa")), watch(2, ResultInconclusive, ""))
-	if got.RolledBack || got.RolledBackTo != "" || got.RolledBackAt != nil {
-		t.Errorf("a newer result without a revert kept rolled_back = %v to %q at %v", got.RolledBack, got.RolledBackTo, got.RolledBackAt)
+	for name, recs := range map[string][]Record{
+		"later":        {dep, watch(1, ResultRollbackFailed), watch(2, ResultPassed)},
+		"duplicate":    {dep, watch(1, ResultRollbackFailed), watch(1, ResultPassed)},
+		"out of order": {dep, watch(2, ResultPassed), watch(1, ResultRollbackFailed)},
+	} {
+		got := Join(recs, at.Add(2*time.Hour))
+		if len(got) != 1 || got[0].Watch.Result != ResultRollbackFailed {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }

@@ -40,7 +40,7 @@ poppy is missing or fails, history reads only this machine's log.
 
 --recovery shows the recovery timeline of one exact deploy of one service:
 its deploy, watch and rollback, the attempt before it, later deploys, the
-issue and PR Mailbox links to its work, and the Operator evidence in a
+Issue and PR Mailbox links to its work, and the Operator evidence in a
 report saved by 'python3 -m ops.execution_report --action-id <id>'. Service
 restoration and permanent repair are shown apart. A source that could not be
 read is listed as unavailable.
@@ -241,6 +241,7 @@ func mergeDeploys(fleet, local []history.Record) []history.Record {
 				if prior.Watch == nil {
 					prior.Watch = r.Watch
 				}
+				prior = history.AdoptWatch(prior, r)
 				out[i] = prior
 				continue
 			}

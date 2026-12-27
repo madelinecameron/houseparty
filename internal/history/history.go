@@ -237,7 +237,8 @@ func Join(records []Record, at time.Time) []Record {
 	return out
 }
 
-// JoinWatch applies a completed watch to its original deploy attempt.
+// JoinWatch applies a completed watch to its original deploy attempt. The
+// earliest result stays: a later or repeated one does not replace it.
 func JoinWatch(dep, finished Record) Record {
 	if dep.Watch == nil || !finished.IsWatch() || finished.DeployID != dep.ID ||
 		finished.Project != dep.Project || finished.Env != dep.Env || finished.Service != dep.Service ||
@@ -250,19 +251,31 @@ func JoinWatch(dep, finished Record) Record {
 		return dep
 	}
 	watch := *dep.Watch
-	if watch.FinishedAt != nil && !finished.Time.After(*watch.FinishedAt) {
-		return dep
-	}
 	at := finished.Time
 	watch.State = WatchDone
 	watch.Result = finished.Result
 	watch.Reason = finished.Reason
 	watch.FinishedAt = &at
 	watch.RolledBackTo = finished.RolledBackTo
-	dep.Watch = &watch
-	dep.RolledBack, dep.RolledBackTo, dep.RolledBackAt = false, finished.RolledBackTo, nil
-	if finished.RolledBackTo != "" {
-		dep.RolledBack, dep.RolledBackAt = true, &at
+	return AdoptWatch(dep, Record{Watch: &watch})
+}
+
+// AdoptWatch gives dep the finished watch of from when it ended before dep's
+// own, or dep's has not finished. The earliest result stays; a later or
+// repeated one never replaces it. The rollback fields follow the kept watch.
+func AdoptWatch(dep, from Record) Record {
+	w := from.Watch
+	if w == nil || w.State != WatchDone || w.FinishedAt == nil {
+		return dep
+	}
+	if d := dep.Watch; d != nil && d.State == WatchDone && d.FinishedAt != nil && !w.FinishedAt.Before(*d.FinishedAt) {
+		return dep
+	}
+	kept := *w
+	dep.Watch = &kept
+	dep.RolledBack, dep.RolledBackTo, dep.RolledBackAt = false, kept.RolledBackTo, nil
+	if kept.RolledBackTo != "" {
+		dep.RolledBack, dep.RolledBackAt = true, kept.FinishedAt
 	}
 	return dep
 }

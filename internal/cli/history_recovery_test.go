@@ -465,3 +465,51 @@ func TestHistoryWithoutRecoveryIsUnchanged(t *testing.T) {
 		t.Errorf("table:\n%s", out)
 	}
 }
+
+func TestRecoveryKeepsTheFailedWatchAndShowsTheLaterFixSeparately(t *testing.T) {
+	records := recoveryRecords(history.ResultRollbackFailed, "")
+	target := records[2]
+	records = append(records, fixDeploy()...)
+	// A later "passed" for the failed deploy arrives after the fix.
+	records = append(records, history.Record{ID: targetID + "x", Kind: history.KindWatch, DeployID: targetID,
+		Time: recBase.Add(2 * time.Hour), Project: target.Project, Env: target.Env, Service: target.Service,
+		Result: history.ResultPassed})
+	localAndFleet(t, records, func(t *testing.T, ctx *Context, src string) {
+		tl := timeline(t, ctx, "--operator", operatorFixture("operator_verified_assumed.json"))
+		// The later recovery is its own evidence (the operator's), not the failed watch's.
+		if tl.Restoration.State != history.StateRestored || !strings.HasPrefix(tl.Restoration.Ref, "operator") {
+			t.Errorf("restoration = %+v", tl.Restoration)
+		}
+		for _, key := range []string{src + " watch rollback_failed", src + " deploy ok"} {
+			if !hasEvent(tl, key) {
+				t.Errorf("missing %q in %v", key, eventKeys(tl))
+			}
+		}
+		for _, e := range tl.Events {
+			if e.ID == targetID+"/watch" && e.Outcome != history.ResultRollbackFailed {
+				t.Errorf("target watch = %+v", e)
+			}
+		}
+		if tl.Repair.DeployID != fixID {
+			t.Errorf("repair = %+v, want the later fix %s shown on its own", tl.Repair, fixID)
+		}
+	})
+}
+
+func TestRecoveryKeepsTheEarlierWatchWhenFleetHoldsTheLateSnapshot(t *testing.T) {
+	records := recoveryRecords(history.ResultRollbackFailed, "")
+	target := records[2]
+	late := history.Join([]history.Record{target, watchOf(target, recBase.Add(2*time.Hour), history.ResultPassed, "")}, recBase.Add(3*time.Hour))
+	ctx, _ := historyCtx(t, records...)
+	ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) { return late, nil }
+	ctx.FindWork = recoveryWork(t)
+	tl := timeline(t, ctx)
+	if tl.Restoration.State == history.StateNotNeeded || tl.Restoration.State == history.StateRestored {
+		t.Errorf("restoration = %+v", tl.Restoration)
+	}
+	for _, e := range tl.Events {
+		if e.ID == targetID+"/watch" && e.Outcome != history.ResultRollbackFailed {
+			t.Errorf("target watch = %+v", e)
+		}
+	}
+}
