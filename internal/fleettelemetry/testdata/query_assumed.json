@@ -1,0 +1,99 @@
+{
+  "last_over_time(node_systemd_unit_state[1h]) == 1": [
+    {
+      "metric": {
+        "machine": "example-ops-prod-main",
+        "name": "weekly-backup@record.service",
+        "state": "inactive"
+      },
+      "value": [
+        1894006900,
+        "1"
+      ]
+    },
+    {
+      "metric": {
+        "machine": "example-ops-prod-main",
+        "name": "weekly-backup.timer",
+        "state": "active"
+      },
+      "value": [
+        1894006900,
+        "1"
+      ]
+    }
+  ],
+  "tlast_over_time(node_systemd_unit_state[1h])": [
+    {
+      "metric": {
+        "machine": "example-ops-prod-main",
+        "name": "weekly-backup@record.service",
+        "state": "inactive"
+      },
+      "value": [
+        1894006900,
+        "1894003200"
+      ]
+    },
+    {
+      "metric": {
+        "machine": "example-ops-prod-main",
+        "name": "weekly-backup.timer",
+        "state": "active"
+      },
+      "value": [
+        1894006900,
+        "1894006860"
+      ]
+    }
+  ],
+  "tlast_over_time(fleet_unit_installed[1h])": [
+    {
+      "metric": {
+        "machine": "example-ops-prod-main",
+        "unit": "weekly-backup.timer"
+      },
+      "value": [
+        1894006900,
+        "1894006860"
+      ]
+    }
+  ],
+  "tlast_over_time(fleet_timer_trigger_info[1h])": [
+    {
+      "metric": {
+        "machine": "example-ops-prod-main",
+        "timer": "weekly-backup.timer",
+        "unit": "weekly-backup@record.service"
+      },
+      "value": [
+        1894006900,
+        "1894006860"
+      ]
+    }
+  ],
+  "last_over_time(node_systemd_timer_last_trigger_seconds[1h])": [
+    {
+      "metric": {
+        "machine": "example-ops-prod-main",
+        "name": "weekly-backup.timer"
+      },
+      "value": [
+        1894006900,
+        "1894003200"
+      ]
+    }
+  ],
+  "tlast_over_time(node_systemd_timer_last_trigger_seconds[1h])": [
+    {
+      "metric": {
+        "machine": "example-ops-prod-main",
+        "name": "weekly-backup.timer"
+      },
+      "value": [
+        1894006900,
+        "1894006860"
+      ]
+    }
+  ]
+}

@@ -1,13 +1,14 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 
-	"github.com/madelinecameron/houseparty/internal/providers"
+	"github.com/madelinecameron/houseparty/internal/livestatus"
+	"github.com/madelinecameron/houseparty/internal/metrics"
 	"github.com/madelinecameron/houseparty/internal/reconcile"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/ui"
-	"github.com/madelinecameron/workplace-protocols/tailnet"
 )
 
 var cmdStatus = &Command{
@@ -23,6 +24,17 @@ noted.
   houseparty status                 # sweep everything
   houseparty status acme prod    # one environment
   houseparty status --json
+
+The report also lists an observation for each machine, service and scheduled
+job (explicit jobs and role: cron services): the registry's lifecycle and
+expected availability next to what was seen, where, when and how fresh, and the
+check gaps for whatever could not be read. A source that was not read leaves a
+state unknown, never missing. Scheduled jobs are read from fleet telemetry in
+the metrics store, found the way deploy pushes find it (HOUSEPARTY_METRICS_URL,
+else the registry's metrics service). A job's target is the unit its installed
+timer starts, and it counts only when it is a service's registered log unit on
+that machine. Execution never claims success: failed, in_progress or
+not_observed.
 
 Scoping narrows which services are reconciled, not what counts as known: the
 live sweep is global either way, and hosts or resources belonging to another
@@ -44,7 +56,8 @@ func runStatus(ctx *Context, args []string) error {
 		return errWholeEnv("status")
 	}
 
-	in := gatherLive(ctx)
+	base, _ := metrics.URL(ctx.serviceURL("metrics"))
+	in := livestatus.Gather(context.Background(), base, func(msg string) { fmt.Fprintln(ctx.Err, ui.Warn(msg)) })
 	// Ownership comes from the whole registry, never from envs: the live sweep
 	// is global, so scoping it would report every other project as drift.
 	rep := reconcile.Run(envs, registry.Own(reg.Envs), in)
@@ -59,60 +72,6 @@ func runStatus(ctx *Context, args []string) error {
 	return nil
 }
 
-// gatherLive collects tailnet + provider state, degrading gracefully when a
-// source is unavailable.
-func gatherLive(ctx *Context) reconcile.Inputs {
-	in := reconcile.Inputs{}
-
-	if tailnet.Available() {
-		if st, err := tailnet.Fetch(); err != nil {
-			in.TailscaleSkipped = err.Error()
-		} else {
-			in.Status = st
-		}
-	} else {
-		in.TailscaleSkipped = "tailscale CLI not installed"
-	}
-
-	active, skipped := providers.Detected()
-	in.ProvidersSkipped = skipped
-	if len(active) > 0 {
-		res, gathered, errs := providers.Gather(active)
-		in.Resources = res
-		// Only providers that answered count as checked. One that errored has an
-		// unknown inventory, not an empty one.
-		in.ProvidersChecked = gathered
-		for _, e := range errs {
-			fmt.Fprintln(ctx.Err, ui.Warn(e.Error()))
-		}
-
-		// Identity is a second, deeper read: the inventory above describes the
-		// boxes, this asks the machines inside them who they think they are.
-		// Only a hypervisor we own can answer, so on a fleet of rented boxes
-		// this gathers nothing and the checks that need it stay silent.
-		readings, errs := providers.GatherGuests(active)
-		in.Guests = guestsFrom(readings)
-		for _, e := range errs {
-			fmt.Fprintln(ctx.Err, ui.Warn(e.Error()))
-		}
-	}
-	return in
-}
-
-func guestsFrom(readings []providers.GuestReading) []reconcile.Guest {
-	out := make([]reconcile.Guest, 0, len(readings))
-	for _, r := range readings {
-		out = append(out, reconcile.Guest{
-			Provider:    r.Provider,
-			ID:          r.ID,
-			Name:        r.Name,
-			Hostname:    r.Hostname,
-			TailnetAddr: r.TailnetAddr,
-		})
-	}
-	return out
-}
-
 func printReport(ctx *Context, rep *reconcile.Report) {
 	w := ctx.Out
 	if len(rep.SourcesRun) > 0 {
@@ -122,10 +81,16 @@ func printReport(ctx *Context, rep *reconcile.Report) {
 		fmt.Fprintln(w, ui.Dim("skipped: "+u))
 	}
 	if len(rep.Findings) == 0 {
-		fmt.Fprintln(w, ui.OK("no drift — registry matches reality (for what could be checked)"))
+		printObservations(ctx, rep)
+		if n := attention(rep); n > 0 {
+			fmt.Fprintln(w, ui.Warn(fmt.Sprintf("no drift findings, but %d observation(s) differ from the registry or could not be read", n)))
+		} else {
+			fmt.Fprintln(w, ui.OK("no drift — registry matches reality (for what could be checked)"))
+		}
 		return
 	}
 	fmt.Fprintln(w)
+	printObservations(ctx, rep)
 	for _, f := range rep.Findings {
 		line := fmt.Sprintf("%s  %s", ui.Bold(f.Ref), f.Message)
 		switch f.Severity {
@@ -156,4 +121,52 @@ func count(rep *reconcile.Report) (errs, warns, infos int) {
 		}
 	}
 	return
+}
+
+// printObservations lists intent next to what was observed, then what could
+// not be checked.
+func printObservations(ctx *Context, rep *reconcile.Report) {
+	w := ctx.Out
+	if len(rep.Observations) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, ui.Bold("live infrastructure"))
+	}
+	for _, o := range rep.Observations {
+		line := fmt.Sprintf("%s %s  lifecycle=%s expected=%s state=%s availability=%s source=%s freshness=%s",
+			o.Kind, o.Ref, o.Lifecycle, o.Expected, o.State, o.Availability, o.Source, o.Freshness)
+		if o.ObservedAt != "" {
+			line += " at=" + o.ObservedAt
+		}
+		if o.RegisteredUnit != "" {
+			line += " registered_unit=" + o.RegisteredUnit
+		}
+		if o.LastTrigger != "" {
+			line += " last_trigger=" + o.LastTrigger
+		}
+		if o.Target != "" {
+			line += " target=" + o.Target
+		}
+		if o.Execution != "" {
+			line += " execution=" + o.Execution
+		}
+		if o.Detail != "" {
+			line += " (" + o.Detail + ")"
+		}
+		fmt.Fprintln(w, line)
+	}
+	for _, g := range rep.CheckGaps {
+		fmt.Fprintln(w, ui.Dim(fmt.Sprintf("check gap: %s via %s: %s", g.Ref, g.Source, g.Reason)))
+	}
+}
+
+// attention counts observations that differ from the registry's intent or
+// could not be read.
+func attention(rep *reconcile.Report) int {
+	n := 0
+	for _, o := range rep.Observations {
+		if o.Attention() {
+			n++
+		}
+	}
+	return n
 }

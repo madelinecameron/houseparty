@@ -88,7 +88,7 @@ func proxmoxDetected() (Provider, string) {
 		Fingerprint: os.Getenv("PVE_FINGERPRINT"),
 	}
 	if err := p.dial(); err != nil {
-		return nil, fmt.Sprintf("proxmox (%s)", err)
+		return nil, "proxmox (could not connect)"
 	}
 	return p, ""
 }
@@ -551,7 +551,7 @@ func (p *Proxmox) ProvisionOn(o ProvisionOpts, px ProxmoxProvisionOpts) (*Provis
 		cfg.Set("sshkeys", encodeSSHKeys(pubKeys))
 	}
 	// The template may carry a cicustom vendor snippet that provisions it as
-	// something else entirely — a developer workstation, in the fleet. Dropping
+	// something else entirely — a developer workstation, in this fleet. Dropping
 	// it is what makes the clone a plain base for the houseparty bootstrap
 	// rather than a second dev box wearing a service's name.
 	cfg.Set("delete", "cicustom")
@@ -615,9 +615,7 @@ func (p *Proxmox) ProvisionOn(o ProvisionOpts, px ProxmoxProvisionOpts) (*Provis
 	say("running the bootstrap over SSH (this installs Docker, Tailscale and the stack)")
 	err = runBootstrapOverSSH(sshUser, ip, o.UserData, say)
 	if isSSHConnectionLost(err) {
-		// A bootstrap can close LAN SSH behind itself: host configuration
-		// can restrict port 22 to loopback and Tailscale. By then the box is on the tailnet, so carry on
-		// there. Bootstraps are written to be run again.
+		// A firewall change during setup may leave only the tailnet reachable.
 		say("lost the SSH session on " + ip + "; running the bootstrap again over the tailnet as " + o.Name)
 		if err = waitForSSH(sshUser, o.Name, 3*time.Minute); err == nil {
 			err = runBootstrapOverSSH(sshUser, o.Name, o.UserData, say)

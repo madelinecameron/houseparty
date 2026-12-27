@@ -62,7 +62,7 @@ func registryToolDefs() []map[string]any {
 		},
 		{
 			"name":        "houseparty_status",
-			"description": classRead + "Reconcile the registry against live Tailscale nodes and provider inventory; report drift. Queries live APIs but changes nothing. Omit args for a full sweep.",
+			"description": classRead + "Reconcile the registry against live Tailscale nodes and provider inventory; report drift, plus an observation per machine, service and scheduled job (lifecycle, source, observed_at, freshness, availability) and check_gaps for what could not be read. Queries live APIs but changes nothing. Omit args for a full sweep.",
 			"inputSchema": obj(props{"project": str, "env": str}, nil),
 		},
 		{

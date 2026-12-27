@@ -1,21 +1,12 @@
-// Package mcp exposes houseparty over the Model Context Protocol so agents can
-// query and operate infrastructure through typed tools. It speaks newline-
-// delimited JSON-RPC 2.0 on stdio and depends only on the standard library.
-//
-// Design stance: every tool declares its class in the first token of its
-// description — [read] observes, [plan] returns a command for the caller to
-// run, [act] changes something. Read and plan tools act freely; the acting
-// ones are few and deliberate: register writes a manifest (a reviewable git
-// change), dev_run drives a local project, and the auth tools write a
-// development login cache. join and deploy plan rather than execute, and no
-// tool ever emits a secret value — agents get pointers, not credentials.
-//
-// See tools.go for the naming rule the whole catalog follows.
+// Package mcp exposes typed infrastructure tools over JSON-RPC on stdio.
+// Read tools include access to stored development credentials. Plan tools
+// return commands. Action tools can write files and run local project verbs.
 package mcp
 
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/madelinecameron/houseparty/internal/config"
@@ -23,6 +14,8 @@ import (
 	"github.com/madelinecameron/houseparty/internal/cost"
 	"github.com/madelinecameron/houseparty/internal/deploy"
 	"github.com/madelinecameron/houseparty/internal/fleet"
+	"github.com/madelinecameron/houseparty/internal/livestatus"
+	"github.com/madelinecameron/houseparty/internal/metrics"
 	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/preview"
 	"github.com/madelinecameron/houseparty/internal/provenance"
@@ -254,31 +247,8 @@ func (s *Server) toolStatus(raw json.RawMessage) (string, error) {
 		envs = reg.Envs
 	}
 
-	in := reconcile.Inputs{}
-	if tailnet.Available() {
-		if st, err := tailnet.Fetch(); err == nil {
-			in.Status = st
-		} else {
-			in.TailscaleSkipped = err.Error()
-		}
-	} else {
-		in.TailscaleSkipped = "tailscale CLI not installed"
-	}
-	active, skipped := providers.Detected()
-	in.ProvidersSkipped = skipped
-	if len(active) > 0 {
-		in.Resources, in.ProvidersChecked, _ = providers.Gather(active)
-		readings, _ := providers.GatherGuests(active)
-		for _, r := range readings {
-			in.Guests = append(in.Guests, reconcile.Guest{
-				Provider:    r.Provider,
-				ID:          r.ID,
-				Name:        r.Name,
-				Hostname:    r.Hostname,
-				TailnetAddr: r.TailnetAddr,
-			})
-		}
-	}
+	base, _ := metrics.URL(func() (string, error) { return reg.ServiceURL("metrics") })
+	in := livestatus.Gather(context.Background(), base, func(string) {})
 	return jsonString(reconcile.Run(envs, registry.Own(reg.Envs), in))
 }
 

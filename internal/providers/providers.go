@@ -76,7 +76,8 @@ func Detected() (active []Provider, skipped []string) {
 		if err != nil {
 			// Fall through to direct tokens rather than failing the command:
 			// a gateway outage should degrade houseparty, not stop it.
-			skipped = append(skipped, fmt.Sprintf("clawband (%s)", err))
+			// The reason is fixed: the gateway's own error can carry its response.
+			skipped = append(skipped, "clawband (gateway could not be read)")
 		}
 		for _, p := range found {
 			active = append(active, p)

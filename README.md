@@ -4,78 +4,52 @@ Manage services across providers from one Git-backed registry. Houseparty is a
 Go CLI and a local MCP server. It reads YAML manifests, compares them with
 Tailscale and cloud inventory, and builds connection and deployment commands.
 
-```sh
-houseparty find acme prod          # what is acme/prod? hosts, services, secrets (as pointers)
-houseparty join acme prod          # ssh into the primary box
-houseparty join acme prod db       # psql into the managed database
-houseparty status                     # diff the registry against live Tailscale + providers
-houseparty init acme staging       # scaffold the idealized stack for a new env
-```
-
-The registry is the **single source of truth** (versioned, reviewable,
-diffable). Tailscale is the **network substrate** (MagicDNS names, ACL tags,
-keyless SSH). Live systems are *reconciled against* the registry — never the
-other way around.
-
----
-
-## Why this exists
-
-Deploying fast across four providers means four different setups and no single
-place that knows what exists. houseparty is the semantic index on top:
-
-- **Tailscale** already gives you the network, stable names, identity, and SSH.
-- **The registry** adds the meaning Tailscale can't: "acme-prod's Postgres is
-  a Render managed instance, connection string at `render-env://…`, deployed by
-  compose on the box, owned by project X."
-- **The CLI/MCP** turns that into one-liners and typed agent tools.
-
 ## Install
 
-```sh
-make build         # -> bin/houseparty
-make install       # -> $GOBIN/houseparty
-```
-
-Or without a checkout, which is what the scaffolded CI gate does:
+Use Go 1.26.12 or newer. From a checkout, run `make build` to produce
+`bin/houseparty` or `make install` to install into `~/.local/bin`.
+To install directly into your Go binary directory, run
 
 ```sh
 go install github.com/madelinecameron/houseparty/cmd/houseparty@main
 ```
 
-Requires Go 1.26+. The only dependency is `gopkg.in/yaml.v3`.
+## Try the example registry
 
-## Quick start
+Run these commands from the repository root to inspect two fictional projects
+and preview a deployment. No cloud account or live registry is required.
 
 ```sh
-# Point at a registry (a directory of manifests kept in git).
-export HOUSEPARTY_REGISTRY=./examples/registry
-
-houseparty ls
-houseparty find acme prod
-houseparty join acme prod --dry-run     # preview the exact command
-houseparty status acme prod             # reconcile against reality
+make build
+export HOUSEPARTY_REGISTRY="$PWD/examples/registry"
+bin/houseparty validate
+bin/houseparty ls
+bin/houseparty find acme prod
+bin/houseparty deploy acme dev --dry-run
 ```
 
-Config precedence is flags > env > `~/.houseparty/config.yaml` > defaults. Run
-`houseparty config` to see what's resolved, `houseparty config init` to write a
-starter file.
+Keep your own infrastructure manifests in a separate private Git repository.
+Set `HOUSEPARTY_REGISTRY` to its directory or use `houseparty config init`.
+Flags take precedence over environment variables, then
+`~/.houseparty/config.yaml`, then defaults.
+
+**Trust boundary.** A registry can describe commands to execute and files to
+replace. Review changes before running them. Keep credentials in secret stores.
+Treat plain environment values, logs and inventory output as visible to the
+caller. See [Security](SECURITY.md) before connecting an MCP client.
 
 ### Notifications
 
-`SHIPPED`, `DEPLOY_RESULT` and `brief`'s `DIGEST` go through the notifier set in
-`config.yaml` (see `internal/notify`):
+Configure the notifier in `~/.houseparty/config.yaml`. The `none` backend
+disables delivery. The default `mailbox` backend uses `MAILBOX_TOKEN` and
+either `MAILBOX_URL` or the address of a registered mailbox service.
+For a webhook, set a destination that you trust with deployment details.
 
 ```yaml
 notifier:
-  backend: mailbox        # default; or webhook, or none
-  webhook_url: https://hooks.example.com/houseparty   # webhook only
+  backend: webhook
+  webhook_url: https://hooks.example.com/houseparty
 ```
-
-`mailbox` posts to Mailbox's REST API with `MAILBOX_TOKEN`. The URL is
-`MAILBOX_URL`, or when that is unset the scheme and host of the `health.http`
-of the registry service named `mailbox`. `webhook` POSTs
-`{"type": ..., "to": [...], "body": {...}}` as JSON. `none` sends nothing.
 
 ## The registry
 
@@ -540,8 +514,8 @@ trusted registry checkout. A service may be restarted when it and its machine
 are registered and active. Its `host` must be the machine's name
 or the `host` of the machine's `role: machine` entry. The command restarts the systemd unit
 in `logs.unit` of a files deploy, or the one compose service `deploy.service`
-of a Compose deployment names. Services can opt out with `restart: never`.
-The rules are in
+of a compose deploy names. It never restarts the `vault` and `proxmox`
+machines of `infra/prod`, or a service with `restart: never`. The rules are in
 `restartPolicy.target` in `internal/cli/restart.go`.
 
 A `guarded_restarts` entry overrides the unit of a files deploy. It names the
@@ -849,7 +823,7 @@ another project's resources are never mistaken for untracked or orphaned.
 | `status [p] [e]` | services | Tailscale nodes + provider inventory |
 | `cost [p] [e]` | spend | provider inventory, priced; flags orphans (`--orphans`) |
 | `provenance [p] [e] [svc]` | deployed revision | the repo tip, or `source.revision` when set; flags at-risk source via poppy (`--dry-run`, `--no-poppy`) |
-| `fleet` | machine toolchains | what poppy reports installed (`--json`). |
+| `fleet` | machine toolchains | what poppy reports installed (`--json`). See [optional integrations](#optional-integrations) |
 | `previews [--expired]` | preview lifecycle | declared expiry and automatic-reaping policy (`--json`) |
 
 **Change something**
@@ -924,8 +898,8 @@ None of these steps can fail a deploy; each only warns.
 
 After a successful prod deploy, houseparty sends one `SHIPPED` message through
 the [notifier](#notifications) with the service's repo id, `project/env/service`
-and the deployed revision. The notifier handles routing. A service without a
-`source.repo` sends nothing. Like the
+and the deployed revision. It names no recipient; Mailbox routes SHIPPED to
+`role:chief-of-staff`. A service without a `source.repo` sends nothing. Like the
 steps above, a failed send prints one warning line and never
 fails the deploy.
 
@@ -1075,8 +1049,9 @@ houseparty init workers dev --stack devbox --provision proxmox \
 ```
 
 For the devbox stack, start with an Ubuntu template that has Tailscale
-installed and a non-root cloud-init user. Supply your own stack override
-for additional trust roots, dotfiles or development tools.
+installed and a non-root cloud-init user. The bootstrap joins the tailnet,
+enables SSH and configures persistent user services. Supply your own stack
+override for additional trust roots, dotfiles or development tools.
 
 init refuses a host that any manifest already declares, before it builds
 anything. `--dry-run` prints the manifest it would write and writes nothing.
@@ -1148,6 +1123,7 @@ error rather than a silent downgrade to an unverified connection.
 
 Inventory reads use `HETZNER_TOKEN`, `VULTR_API_KEY` and `RENDER_API_KEY`.
 Use read-only credentials for discovery wherever the provider supports them.
+Provisioning requires separate write permissions.
 
 The alternative is to read inventory through a Clawband
 execution gateway, so **houseparty holds no provider credential**. Clawband keeps
@@ -1237,7 +1213,7 @@ it makes it:
 |---|---|---|
 | `houseparty_ls` | read | projects/envs/services |
 | `houseparty_find` | read | full details for an env or service |
-| `houseparty_status` | read | drift vs Tailscale + provider inventory |
+| `houseparty_status` | read | drift vs Tailscale + provider inventory, with observations and check gaps for machines, services and jobs |
 | `houseparty_cost` | read | monthly estimate + orphans |
 | `houseparty_fleet` | read | toolchain drift per machine |
 | `houseparty_previews` | read | preview expiry and reaping policy |
@@ -1258,7 +1234,10 @@ are one call parameterized by a string; operations with different arguments get
 their own tool.
 
 Only attach clients you trust with local development access. Join and
-deploy return plans. Register writes manifests with secret references.
+deploy return plans. Register writes manifests and `houseparty_dev_run`
+executes commands from the selected working copy. `houseparty_auth_get`
+returns stored development passwords and any TOTP seed. Use disposable
+development accounts and restrict access to these tools.
 
 Not exposed over MCP: `run`, `init`, `import`, `validate`, `tags`, `config` —
 `init` and `import` because they provision and bulk-write, the rest because
@@ -1270,6 +1249,8 @@ their answers are already reachable through the tools above.
 make lint      # gofmt + vet + tests
 make race      # tests under the race detector
 ```
+
+See [Contributing](CONTRIBUTING.md) for the full test suite.
 
 ## The development contract
 
@@ -1360,9 +1341,7 @@ that disagree about semicolons.
 It is **advice, not contract**: `dev check` never reads it, and a repository
 that deletes it still conforms. The enforcement is social — a deviation is
 expected to be written down in the file's `Deviations` section, so a later
-reader can tell a decision from an accident.
-
-The template depends on how the project runs.
+reader can tell a decision from an accident. The template depends on how the project runs.
 
 | shape | when | readiness comes from |
 | --- | --- | --- |

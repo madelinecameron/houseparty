@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/madelinecameron/houseparty/internal/providers"
 	"github.com/madelinecameron/houseparty/internal/registry"
@@ -54,6 +55,10 @@ type Report struct {
 	Findings   []Finding `json:"findings"`
 	Unchecked  []string  `json:"unchecked"`   // e.g. "tailscale (not installed)", "vultr (set VULTR_API_KEY)"
 	SourcesRun []string  `json:"sources_run"` // which live sources were actually consulted
+	// Observations and CheckGaps are the live-infrastructure view: intent next
+	// to what was observed, and what could not be checked.
+	Observations []Observation `json:"observations"`
+	CheckGaps    []CheckGap    `json:"check_gaps"`
 }
 
 // Inputs bundles the live state to reconcile against. Any field may be nil,
@@ -74,6 +79,15 @@ type Inputs struct {
 	// QEMU guest agent's get-host-name and network-get-interfaces — and leaves
 	// any field it could not read empty, which skips that field's checks.
 	Guests []Guest
+	// GuestsUnavailable names providers whose guest readings were attempted and
+	// failed, so a guest without details is not read as one with no agent.
+	GuestsUnavailable []string
+	// Telemetry is the fleet telemetry reading; nil when it was not read.
+	Telemetry *Telemetry
+	// TelemetrySkipped says why Telemetry is nil.
+	TelemetrySkipped string
+	// Now is when the live sources were read; zero means the current time.
+	Now time.Time
 }
 
 // Guest is what one live machine says about its own identity: the hostname its
@@ -232,6 +246,8 @@ func Run(scope []*registry.Env, claims *registry.Ownership, in Inputs) *Report {
 	}
 	checkSharedHostnames(rep, in.Guests)
 
+	observe(rep, scope, in)
+
 	sort.SliceStable(rep.Findings, func(i, j int) bool {
 		if rep.Findings[i].Severity != rep.Findings[j].Severity {
 			return rep.Findings[i].Severity > rep.Findings[j].Severity
@@ -268,9 +284,8 @@ func anyIn(list []string, set map[string]bool) bool {
 
 func reconcileService(rep *Report, env *registry.Env, svc *registry.Service, ref string, in Inputs) {
 	// Tailscale checks for host-bound services.
-	if in.Status != nil && svc.Host != "" && needsTailnet(svc) {
-		node := in.Status.Lookup(svc.Host)
-		switch {
+	if tail := in.readTailnet(svc); tail != nil && in.Status != nil {
+		switch node := tail.Node; {
 		case node == nil:
 			rep.add(SevError, ref, fmt.Sprintf("host %q not found in tailnet", svc.Host))
 		case !node.Online:
@@ -286,18 +301,12 @@ func reconcileService(rep *Report, env *registry.Env, svc *registry.Service, ref
 	// of deletion if we looked: with one provider configured and another not,
 	// every service on the unchecked provider would otherwise be reported as
 	// deleted, which is both alarming and wrong.
-	if in.Resources != nil && svc.ProviderID != "" && in.checked(svc.Provider) {
-		var found *providers.Resource
-		for i := range in.Resources {
-			if in.Resources[i].Provider == svc.Provider && in.Resources[i].ID == svc.ProviderID {
-				found = &in.Resources[i]
-				break
-			}
-		}
-		if found == nil {
+	if svc.ProviderID != "" && in.consulted(svc.Provider) {
+		prov := in.readProvider(svc.Provider, svc.ProviderID, svc.Name, false)
+		if prov.Res == nil {
 			rep.add(SevError, ref, fmt.Sprintf("%s resource %s (id %s) declared in manifest no longer exists", svc.Provider, svc.Name, svc.ProviderID))
-		} else if isDown(found.Status) {
-			rep.add(SevWarn, ref, fmt.Sprintf("%s resource %q is %s", svc.Provider, found.Name, found.Status))
+		} else if isDown(prov.Res.Status) {
+			rep.add(SevWarn, ref, fmt.Sprintf("%s resource %q is %s", svc.Provider, prov.Res.Name, prov.Res.Status))
 		}
 	}
 
