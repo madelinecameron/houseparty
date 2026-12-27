@@ -657,7 +657,9 @@ marker whether the commit it ships changed a matching file since the commit it
 replaced. A files deploy diffs the two commits in its checkout. A compose
 deploy reads the source commit before and after, as `provenance` does, and
 asks GitHub which files changed between them (`migrationsMark` and
-`composeMigrations` in `internal/cli/restore.go`). When a commit cannot be
+`composeMigrations` in `internal/cli/restore.go`). A guarded compose
+`deploy-service` asks GitHub the same about the expected commit and the
+branch tip (`composeMigrationsMark` in `internal/cli/deployservice_compose.go`). When a commit cannot be
 read, the marker says unknown and a production restore exits 88.
 
 `--undo` puts back the revision the same action replaced. `--status` reads the
@@ -679,7 +681,7 @@ as it does for `restart-service`.
 ships what `deploy` ships for a `deploy.method: files` service (the tip of
 `origin/<source.branch>`, or `source.revision` when the service pins one), and
 runs its `after`. It covers the services `restart-service` may act on,
-including files services with no unit. It exits 85 for a service that
+including files services with no unit. It exits 85 for a files service that
 declares `secrets` or `env`, `deploy.rollback` or a `restart:` drain: it
 sends no `app.env` and runs no health check or drain.
 `<expected-revision>` is the full commit in the service's `REVISION` on the
@@ -704,6 +706,33 @@ With `--on-box`, the command fetches into `~/.houseparty/checkouts/<service key>
 It makes that clone on first use, with `source.repo` as its origin, because
 `deploy.checkout` is a path on the machine that deploys by hand. See
 `internal/cli/deployservice.go`.
+
+A `deploy.method: compose` service takes the same command and flags, with
+`--expect-unit compose:<deploy.service>` for `--guard`. Its
+`<expected-revision>` is the full commit the running image was built from:
+its `org.opencontainers.image.revision` label, or an image tag that is that
+commit. The command pins the image of the branch tip in the compose files of
+`deploy.files`, where they read `deploy.service`'s image from a variable
+(`${APP_IMAGE...}`), as the CI deploy does. The tag keeps the running one's
+form: `ghcr.io/example-org/acme:<sha>` becomes the same repository at
+the tip's sha. It writes those files, pulls and recreates `deploy.service` as
+`deploy` does, and waits for the health check. It does not write `app.env`
+or log in to the image registry, so the box's `.env`, `app.env` and docker
+login stay as they are. It exits 85 unless the service names one compose
+service, sets `deploy.rollback`, and declares no `deploy.migrate` or `restart:`
+drain. It also exits 85 when a service `deploy.service` depends on sets a
+`pull_policy` that pulls an image already on the box (`always`, say): the
+deploy pulls only `deploy.service`, and an undo could not put back a
+dependency's new image or what it ran.
+
+The receipt also names the pinned `image` and the `replaced_image` id.
+`--undo`, and a deploy whose health check does not pass, put back the deploy
+files it replaced and start the replaced image as `restore-service` does.
+When that image fails its health check, the receipt says `undone_unhealthy`,
+the record is a failure and the apply or undo exits 4. The record of a deploy
+put back after a failed health check names the replaced image it rolled back
+to. See
+`internal/cli/deployservice_compose.go`.
 
 ### Machines, status and dependencies
 

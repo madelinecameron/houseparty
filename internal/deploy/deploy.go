@@ -231,3 +231,14 @@ func joinDir(dir, name string) string {
 
 // DestPath is where f lands on the box.
 func (p *Plan) DestPath(f File) string { return joinDir(p.Dir, f.Dest) }
+
+// ComposeUpCommand is the pre-flight, pull and recreate of a compose deploy,
+// to run in deploy.path, without app.env, the files or the login.
+func ComposeUpCommand(svc *registry.Service) string {
+	d := svc.Deploy
+	target := ""
+	if d.Service != "" {
+		target = " " + d.Service
+	}
+	return composeCommand(target, d.Migrate, d.Path)
+}

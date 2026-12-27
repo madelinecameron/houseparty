@@ -258,6 +258,8 @@ type restartReceipt struct {
 	Drain            string     `json:"drain,omitempty"`
 	Revision         string     `json:"revision,omitempty"`
 	Replaced         string     `json:"replaced,omitempty"`
+	Image            string     `json:"image,omitempty"`
+	ReplacedImage    string     `json:"replaced_image,omitempty"`
 	AppliedAt        *time.Time `json:"applied_at,omitempty"`
 }
 
@@ -412,7 +414,7 @@ func parseRestartReceipt(out string, status bool) (string, *time.Time, error) {
 	if status && len(f) == 1 && f[0] == "not_applied" {
 		return f[0], nil, nil
 	}
-	if len(f) == 2 && (f[0] == "applied" || f[0] == "undone") {
+	if len(f) == 2 && (f[0] == "applied" || f[0] == "undone" || f[0] == "undone_unhealthy") {
 		if at, err := time.Parse(time.RFC3339Nano, f[1]); err == nil {
 			return f[0], &at, nil
 		}

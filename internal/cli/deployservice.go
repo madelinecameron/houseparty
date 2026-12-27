@@ -22,17 +22,23 @@ const deployServiceUsage = "<project> <env> <service> <expected-revision> <actio
 var cmdDeployService = &Command{
 	Name:  "deploy-service",
 	Args:  deployServiceUsage,
-	Short: "Deploy a files service from its branch, with a receipt and an undo",
+	Short: "Deploy a files or compose service from its branch, with a receipt and an undo",
 	Long: `Ships what deploy ships for a files service (the tip of
 origin/<source.branch>, or source.revision when the service pins one) and runs
 its after, when the box's REVISION is still the expected revision. Otherwise
 it changes nothing and exits 76. It covers the services restart-service may
-act on, with or without a unit. It exits 85 for a service that declares
+act on, with or without a unit. It exits 85 for a files service that declares
 secrets or env, deploy.rollback or a restart drain.
-When the deploy fails, the files of the revision it replaced are put back and
-the receipt says undone (exit 3).
---undo puts back the files of the revision the same action replaced, unless a
-newer deploy replaced this one (exit 76).
+For a compose service the expected revision is the commit its image was
+built from. It pins the image of the branch tip in the deploy files, writes
+them, pulls and recreates deploy.service, and waits for its health check.
+app.env stays as it is. It exits 85 unless the service names one compose
+service, sets deploy.rollback and declares no deploy.migrate or drain.
+When the deploy fails, what it replaced is put back and the receipt says
+undone (exit 3), or undone_unhealthy when the replaced compose image fails its
+health check too (exit 4).
+--undo puts back what the same action replaced, unless a newer deploy
+replaced this one (exit 76).
 --status reads the action receipt without changing the service.
 --guard with --json opens a lock session for up to fifteen minutes. Send
 check, apply or status, undo, and release on separate lines. A service with a
@@ -53,9 +59,10 @@ type deployServicePlan struct {
 	action   string
 	expected string // the REVISION on the box the deploy replaces
 	revision string // the commit it ships
-	// last is the receipt's state when the plan was read: "", applied or
-	// undone.
-	last string
+	// last is the receipt's state when the plan was read: "", applied,
+	// undone or undone_unhealthy.
+	last    string
+	compose *composeDeploy
 }
 
 // parseDeployServiceFlags returns the operation, the unit a guard expects,
@@ -99,19 +106,24 @@ func runDeployService(ctx *Context, args []string) error {
 	}
 	svc := m.Service
 	lock := newBoxLock(m.Env, svc, "")
-	if !policy.guardable(reg, m.Env, svc) || svc.Deploy.Method != "files" {
-		return &ExitError{Code: exitNotGuarded, Err: fmt.Errorf("%s is not a files service deploy-service may act on", lock.service)}
+	compose := svc.Deploy != nil && svc.Deploy.Method == "compose"
+	if !policy.guardable(reg, m.Env, svc) || (svc.Deploy.Method != "files" && !compose) {
+		return &ExitError{Code: exitNotGuarded, Err: fmt.Errorf("%s is not a files or compose service deploy-service may act on", lock.service)}
 	}
 	plan, err := deploy.Build(svc)
 	if err != nil {
 		return err
 	}
-	// Secrets are not sent from the box, and the health check and drain that
-	// deploy runs are not run here.
-	if plan.HasAppEnv() || svc.Deploy.Rollback || svc.Restart.Drains() {
+	if compose {
+		if why := composeDeployRefusal(svc); why != "" {
+			return &ExitError{Code: exitNotGuarded, Err: fmt.Errorf("%s %s, which deploy-service needs for a compose service", lock.service, why)}
+		}
+	} else if plan.HasAppEnv() || svc.Deploy.Rollback || svc.Restart.Drains() {
+		// Secrets are not sent from the box, and the health check and drain
+		// that deploy runs are not run here.
 		return &ExitError{Code: exitNotGuarded, Err: fmt.Errorf("%s declares app.env, deploy.rollback or a drain, which deploy-service does not run", lock.service)}
 	}
-	expected, err := deploy.ParsePrevious(svc, args[3])
+	expected, err := parseDeployRevision(svc, args[3])
 	if err != nil || expected == "" {
 		return fmt.Errorf("%s: the expected revision must be a full commit", lock.service)
 	}
@@ -134,6 +146,9 @@ func runDeployService(ctx *Context, args []string) error {
 		return err
 	}
 	r.Revision, r.Replaced, r.DeployID = p.revision, p.expected, lock.deployID
+	if c := p.compose; c != nil {
+		r.Image, r.ReplacedImage = c.image, c.replacedImage
+	}
 	if operation == "guard" {
 		var states []string
 		err := ctx.runDeployServiceGuard(p, r, func(state string) { states = append(states, state) })
@@ -152,10 +167,27 @@ func runDeployService(ctx *Context, args []string) error {
 	if err := ctx.writeDeployServiceReceipt(r); err != nil {
 		return err
 	}
-	if operation == "apply" && r.State == "undone" {
+	switch {
+	case operation == "apply" && r.State == "undone":
 		return &ExitError{Code: ExitRolledBack, Err: errors.New("the deploy did not stay in place; the revision it replaced was put back")}
+	case operation == "apply" && r.State == "undone_unhealthy":
+		return &ExitError{Code: ExitRollbackFailed, Err: errors.New("the deploy failed its health check; the image it replaced was put back and fails it too")}
+	case operation == "undo" && r.State == "undone_unhealthy":
+		return &ExitError{Code: ExitRollbackFailed, Err: errors.New("the image the deploy replaced was put back and fails its health check")}
 	}
 	return nil
+}
+
+// parseDeployRevision checks a commit a deploy-service names: one in REVISION
+// for a files service, one an image was built from for a compose service.
+func parseDeployRevision(svc *registry.Service, revision string) (string, error) {
+	if svc.Deploy.Method != "compose" {
+		return deploy.ParsePrevious(svc, revision)
+	}
+	if !fullCommit.MatchString(revision) {
+		return "", fmt.Errorf("%q is not a full commit", revision)
+	}
+	return revision, nil
 }
 
 func (ctx *Context) writeDeployServiceReceipt(r restartReceipt) error {
@@ -172,7 +204,11 @@ func (p *deployServicePlan) receipt() string {
 }
 
 func (p *deployServicePlan) header() string {
-	return strings.Join([]string{"v1", p.lock.service, p.expected, p.revision, p.lock.deployID}, " ")
+	fields := []string{"v1", p.lock.service, p.expected, p.revision, p.lock.deployID}
+	if c := p.compose; c != nil {
+		fields = append(fields, c.replacedImage, c.replacedRef, c.image)
+	}
+	return strings.Join(fields, " ")
 }
 
 // planDeployService reads the action's receipt and the box's REVISION. A
@@ -183,6 +219,9 @@ func (p *deployServicePlan) header() string {
 // revision.
 func (ctx *Context) planDeployService(env *registry.Env, svc *registry.Service, plan *deploy.Plan, lock *boxLock, action, expected, operation string, onBox bool, start time.Time) (*deployServicePlan, error) {
 	p := &deployServicePlan{lock: lock, svc: svc, action: action, expected: expected}
+	if svc.Deploy.Method == "compose" {
+		return p, ctx.planComposeDeploy(env, plan, p, operation, start)
+	}
 	probe, err := deploy.PreviousCommand(svc)
 	if err != nil {
 		return nil, err
@@ -234,12 +273,23 @@ func (p *deployServicePlan) readReceipt(receipt string) error {
 	unknown := &ExitError{Code: exitReceiptUnknown, Err: errors.New("deploy receipt is incomplete, mismatched or unknown")}
 	lines := strings.Split(receipt, "\n")
 	f := strings.Fields(lines[0])
-	if len(f) != 5 || f[0] != "v1" || f[1] != p.lock.service || f[2] != p.expected || !expectedDeployID.MatchString(f[4]) {
+	want := 5
+	if p.svc.Deploy.Method == "compose" {
+		want = 8
+	}
+	if len(f) != want || f[0] != "v1" || f[1] != p.lock.service || f[2] != p.expected || !expectedDeployID.MatchString(f[4]) {
 		return unknown
 	}
-	revision, err := deploy.ParsePrevious(p.svc, f[3])
+	revision, err := parseDeployRevision(p.svc, f[3])
 	if err != nil || revision == "" {
 		return unknown
+	}
+	if want == 8 {
+		image, err := deploy.ParsePrevious(p.svc, f[5])
+		if err != nil || image == "" {
+			return unknown
+		}
+		p.compose = &composeDeploy{replacedImage: image, replacedRef: f[6], image: f[7]}
 	}
 	p.revision, p.lock.deployID, p.lock.revision = revision, f[4], revision
 	if last := strings.Fields(lines[len(lines)-1]); len(lines) > 1 && len(last) == 2 {
@@ -290,6 +340,9 @@ func boxClone(svc *registry.Service, key string) (string, error) {
 // replaces, the one it ships and the deploy id; then applied, undoing and
 // undone follow as they happen.
 func (p *deployServicePlan) open() (string, error) {
+	if p.compose != nil {
+		return p.composeOpen()
+	}
 	ship, err := deploy.RestoreOnBox(p.svc, p.revision, "", p.lock.archive(p.revision))
 	if err != nil {
 		return "", err
@@ -298,27 +351,33 @@ func (p *deployServicePlan) open() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return p.lock.acquire("-n", true) + fmt.Sprintf(`receipt=%[1]s; expected=%[2]s
+	return p.lock.acquire("-n", true) + p.receiptShell() + fmt.Sprintf(`
+	hp_deploy() { sh -c %[2]s </dev/null >&2 9>&-; }
+	hp_undo() {
+		printf 'undoing\n' >>"$receipt" && sync -f "$receipt" || exit %[1]d
+		%[4]s
+		sh -c %[3]s </dev/null >&2 9>&- || exit %[1]d
+		hp_mark undone
+	}
+	`, exitReceiptUnknown, shellquote.Quote(ship), shellquote.Quote(back), p.removeAdded()), nil
+}
+
+// receiptShell names the receipt and its binding, and defines hp_last, which
+// reads the receipt's last state, and hp_mark, which appends one.
+func (p *deployServicePlan) receiptShell() string {
+	return fmt.Sprintf(`receipt=%[1]s; expected=%[2]s
 	hp_last() {
 		last=
 		[ -e "$receipt" ] || [ -L "$receipt" ] || return 0
 		[ -f "$receipt" ] && [ ! -L "$receipt" ] || exit %[3]d
 		IFS= read -r binding <"$receipt" && [ "$binding" = "$expected" ] || exit %[3]d
 		last=$(sed -n '2,$p' "$receipt" | tail -n 1)
-		case "$last" in applied\ *|undone\ *) ;; *) exit %[3]d;; esac
+		case "$last" in applied\ *|undone\ *|undone_unhealthy\ *) ;; *) exit %[3]d;; esac
 	}
 	hp_mark() {
 		at=$(date -u '+%%Y-%%m-%%dT%%H:%%M:%%S.%%NZ') && printf '%%s %%s\n' "$1" "$at" >>"$receipt" && sync -f "$receipt" || exit %[3]d
 		last="$1 $at"
-	}
-	hp_deploy() { sh -c %[4]s </dev/null >&2 9>&-; }
-	hp_undo() {
-		printf 'undoing\n' >>"$receipt" && sync -f "$receipt" || exit %[3]d
-		%[6]s
-		sh -c %[5]s </dev/null >&2 9>&- || exit %[3]d
-		hp_mark undone
-	}
-	`, p.receipt(), shellquote.Quote(p.header()), exitReceiptUnknown, shellquote.Quote(ship), shellquote.Quote(back), p.removeAdded()), nil
+	}`, p.receipt(), shellquote.Quote(p.header()), exitReceiptUnknown)
 }
 
 // removeAdded deletes, in the deploy path, the files and empty directories
@@ -345,6 +404,10 @@ func (p *deployServicePlan) check() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if c := p.compose; c != nil {
+		return fmt.Sprintf(`cur=$(%s </dev/null 9>&-); [ "$cur" = %s ] || { [ -n "$cur" ] && [ "$cur" = "$(docker image inspect -f '{{.Id}}' %s </dev/null 2>/dev/null 9>&-)" ]; } || exit %d; `,
+			shellquote.Join(probe), c.replacedImage, shellquote.Quote(c.image), exitSuperseded), nil
+	}
 	return fmt.Sprintf(`cur=$(%s </dev/null 9>&-); [ "$cur" = %s ] || [ "$cur" = %s ] || exit %d; `,
 		shellquote.Join(probe), p.expected, p.revision, exitSuperseded), nil
 }
@@ -354,6 +417,9 @@ func (p *deployServicePlan) check() (string, error) {
 // and undo refuses to revert it.
 func (p *deployServicePlan) operation(name string) (string, error) {
 	l := p.lock
+	if p.compose != nil && name != "status" {
+		return p.composeOperation(name)
+	}
 	switch name {
 	case "status":
 		return `hp_last; printf '%s\n' "${last:-not_applied}"`, nil
@@ -437,24 +503,37 @@ func deployServiceError(err error) error {
 // recordDeployService records a deploy, as deploy does, from the states this
 // call's operations returned, in order. On an action with no receipt before,
 // an apply that ends applied ships the revision under the action's deploy id,
-// and one that answers undone failed and put the replaced revision back. An
-// undo of an applied action puts back the replaced one. An apply undone on
-// request in the same session changed nothing.
+// and one that answers undone failed and put the replaced revision back; for
+// a compose service it records that rollback and its image. An apply that
+// answers undone_unhealthy records the same rollback, as deploy does, with
+// an error: the replaced image fails its health check too. An undo of an applied action puts back the replaced one. An apply
+// undone on request in the same session changed nothing.
 func (ctx *Context) recordDeployService(env *registry.Env, p *deployServicePlan, start time.Time, states []string) {
 	if len(states) == 0 {
 		return
 	}
 	first, final := states[0], states[len(states)-1]
 	id, rev, err := "", p.expected, error(nil)
+	rolledBackTo, rolledBack := "", false
+	if p.compose != nil {
+		rolledBackTo = p.compose.replacedImage
+	}
 	switch {
 	case p.last == "" && first == "undone":
 		err = errors.New("the deploy failed; the revision it replaced was put back")
+		rolledBack = rolledBackTo != ""
+	case p.last == "" && first == "undone_unhealthy":
+		err = errors.New("the deploy failed; the image it replaced was put back and fails its health check too")
+		rolledBack = rolledBackTo != ""
 	case p.last == "" && final == "applied":
-		id, rev = p.lock.deployID, p.revision
+		id, rev, rolledBackTo = p.lock.deployID, p.revision, ""
 	case p.last == "applied" && final == "undone":
+		rolledBackTo = ""
+	case p.last == "applied" && final == "undone_unhealthy":
+		err, rolledBackTo = errors.New("the undo put back the image the deploy replaced, which fails its health check"), ""
 	default:
 		return
 	}
 	plan := &deploy.Plan{Archive: &deploy.Archive{Rev: rev}}
-	recordDeploy(ctx, env, p.svc, plan, start, err, "", false, recordOpts{ID: id})
+	recordDeploy(ctx, env, p.svc, plan, start, err, rolledBackTo, rolledBack, recordOpts{ID: id})
 }
