@@ -673,6 +673,38 @@ minutes, with the same lines as `restart-service --guard`, and `undo`, once.
 Receipts name the restored `revision` and the `replaced` one. `--on-box` works
 as it does for `restart-service`.
 
+#### Guarded deploy
+
+`houseparty --json deploy-service <project> <env> <service> <expected-revision> <action-id>`
+ships what `deploy` ships for a `deploy.method: files` service (the tip of
+`origin/<source.branch>`, or `source.revision` when the service pins one), and
+runs its `after`. It covers the services `restart-service` may act on,
+including files services with no unit. It exits 85 for a service that
+declares `secrets` or `env`, `deploy.rollback` or a `restart:` drain: it
+sends no `app.env` and runs no health check or drain.
+`<expected-revision>` is the full commit in the service's `REVISION` on the
+box now. When the box runs another one, it changes nothing and exits 76.
+
+It fetches the archives of the branch tip and of the expected revision, and
+keeps both beside the archives a files deploy keeps. It then writes the marker
+as a deploy does. The receipt names the deployed `revision`, the `replaced` one
+and the `deploy_id` of the deploy record. The record reaches the history and
+Poppy like any deploy's, and so does the undo's.
+
+`--undo` puts back the files of the replaced revision and deletes the ones
+only the deployed revision has. It exits 76 when a newer
+deploy has replaced this one. A deploy whose unpack or `after` fails puts them
+back at once: the receipt says `undone` and the exit code is 3. `--status`,
+replays and unfinished receipts work as they do for `restore-service`.
+`--guard` opens the same session as `restore-service --guard`. Its `check`
+confirms the box runs the replaced or the deployed revision. A service with a
+unit also needs `--expect-unit <unit>`.
+
+With `--on-box`, the command fetches into `~/.houseparty/checkouts/<service key>.git`.
+It makes that clone on first use, with `source.repo` as its origin, because
+`deploy.checkout` is a path on the machine that deploys by hand. See
+`internal/cli/deployservice.go`.
+
 ### Machines, status and dependencies
 
 A manifest can declare the machines it owns. A machine's name is its host

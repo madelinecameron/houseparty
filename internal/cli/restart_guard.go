@@ -82,6 +82,12 @@ func (ctx *Context) runRestartGuard(svc *registry.Service, lock *boxLock, bindin
 }
 
 func streamRestartGuard(argv []string, in io.Reader, out, stderr io.Writer, binding restartReceipt, window time.Duration) error {
+	return streamGuard(argv, in, out, stderr, binding, window, nil)
+}
+
+// streamGuard runs a guard session, and passes seen, when set, the state of
+// each operation's receipt as the session returns it.
+func streamGuard(argv []string, in io.Reader, out, stderr io.Writer, binding restartReceipt, window time.Duration, seen func(state string)) error {
 	deadline, cancel := context.WithTimeout(context.Background(), window)
 	defer cancel()
 	cmd := exec.CommandContext(deadline, argv[0], argv[1:]...)
@@ -128,6 +134,9 @@ func streamRestartGuard(argv []string, in io.Reader, out, stderr io.Writer, bind
 			r.State, r.AppliedAt, err = parseRestartReceipt(line, true)
 			if err != nil {
 				return err
+			}
+			if seen != nil {
+				seen(r.State)
 			}
 			receipts++
 		default:

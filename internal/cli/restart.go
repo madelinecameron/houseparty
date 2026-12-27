@@ -123,24 +123,10 @@ func protectedHost(reg *registry.Registry, svc *registry.Service) bool {
 // The service's machine must be registered and active. A guarded_restarts
 // entry overrides the unit of a files deploy.
 func (p *restartPolicy) target(reg *registry.Registry, env *registry.Env, svc *registry.Service) restartTarget {
-	if reg == nil || (svc.Restart != nil && svc.Restart.Never) || protectedHost(reg, svc) {
-		return restartTarget{}
-	}
-	m := reg.Machine(svc.Machine)
-	if m == nil || m.StatusOrDefault() != registry.StatusActive || !onMachine(reg, svc) ||
-		!guardedSSHUser.MatchString(svc.User) || svc.SSHJump != "" || (svc.SSHPort != 0 && svc.SSHPort != 22) ||
-		(svc.Connect != registry.ConnectSSH && svc.Connect != registry.ConnectTailscaleSSH) ||
-		svc.StatusOrDefault() != registry.StatusActive || svc.Deploy == nil {
+	if !p.guardable(reg, env, svc) || (svc.Restart != nil && svc.Restart.Never) {
 		return restartTarget{}
 	}
 	ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
-	var restarts map[string]guardedRestart
-	if p != nil {
-		restarts = p.Restarts
-	}
-	if o, ok := restarts[ref]; ok && (o.Machine != m.Name || o.User != svc.User) {
-		return restartTarget{}
-	}
 	t := p.unitOf(ref, svc)
 	if t.unit == "" {
 		return t
@@ -154,6 +140,30 @@ func (p *restartPolicy) target(reg *registry.Registry, env *registry.Env, svc *r
 		}
 	}
 	return t
+}
+
+// guardable reports whether a guarded command may act on svc: an active
+// service with a deploy config, on its active registered machine, reached
+// over plain ssh, and not on a protected host. A guarded_restarts entry must
+// name the same machine and user.
+func (p *restartPolicy) guardable(reg *registry.Registry, env *registry.Env, svc *registry.Service) bool {
+	if reg == nil || protectedHost(reg, svc) {
+		return false
+	}
+	m := reg.Machine(svc.Machine)
+	if m == nil || m.StatusOrDefault() != registry.StatusActive || !onMachine(reg, svc) ||
+		!guardedSSHUser.MatchString(svc.User) || svc.SSHJump != "" || (svc.SSHPort != 0 && svc.SSHPort != 22) ||
+		(svc.Connect != registry.ConnectSSH && svc.Connect != registry.ConnectTailscaleSSH) ||
+		svc.StatusOrDefault() != registry.StatusActive || svc.Deploy == nil {
+		return false
+	}
+	ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
+	if p != nil {
+		if o, ok := p.Restarts[ref]; ok && (o.Machine != m.Name || o.User != svc.User) {
+			return false
+		}
+	}
+	return true
 }
 
 // unitOf reads the unit from the registry entry: the override or logs.unit
@@ -240,8 +250,10 @@ type restartReceipt struct {
 	State            string     `json:"state"`
 	ActionID         string     `json:"action_id"`
 	Service          string     `json:"service"`
-	ExpectedDeployID string     `json:"expected_deploy_id"`
-	Unit             string     `json:"unit"`
+	ExpectedDeployID string     `json:"expected_deploy_id,omitempty"`
+	ExpectedRevision string     `json:"expected_revision,omitempty"`
+	DeployID         string     `json:"deploy_id,omitempty"`
+	Unit             string     `json:"unit,omitempty"`
 	Unhealthy        string     `json:"unhealthy,omitempty"`
 	Drain            string     `json:"drain,omitempty"`
 	Revision         string     `json:"revision,omitempty"`
@@ -361,18 +373,7 @@ func (ctx *Context) guardedService(command string, args []string) (*registry.Mat
 	if args[2] == "" || !expectedDeployID.MatchString(args[3]) || !operatorActionID.MatchString(args[4]) {
 		return nil, nil, errors.New("need an exact service, a 16-digit deploy ID and an Operator action ID")
 	}
-	reg, err := ctx.Registry()
-	if err != nil {
-		return nil, nil, err
-	}
-	m, err := reg.Resolve(args[0], args[1], args[2])
-	if err != nil {
-		return nil, nil, err
-	}
-	if m.Env.Project != args[0] || m.Env.Env != args[1] || m.Service.Name != args[2] {
-		return nil, nil, fmt.Errorf("%s requires exact project, environment and service names", command)
-	}
-	policy, err := loadRestartPolicy(ctx.Cfg.RegistryPath)
+	reg, m, policy, err := ctx.exactService(command, args)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -383,6 +384,27 @@ func (ctx *Context) guardedService(command string, args []string) (*registry.Mat
 	}
 	lock.production = reg.Machine(m.Service.Machine).Class == "production"
 	return m, lock, nil
+}
+
+// exactService resolves the service args name exactly, and reads the restart
+// policy beside the registry.
+func (ctx *Context) exactService(command string, args []string) (*registry.Registry, *registry.Match, *restartPolicy, error) {
+	reg, err := ctx.Registry()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	m, err := reg.Resolve(args[0], args[1], args[2])
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if m.Env.Project != args[0] || m.Env.Env != args[1] || m.Service.Name != args[2] {
+		return nil, nil, nil, fmt.Errorf("%s requires exact project, environment and service names", command)
+	}
+	policy, err := loadRestartPolicy(ctx.Cfg.RegistryPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return reg, m, policy, nil
 }
 
 func parseRestartReceipt(out string, status bool) (string, *time.Time, error) {

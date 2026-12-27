@@ -109,14 +109,7 @@ func lockedShell(cmd []string, l *boxLock) []string {
 			b.WriteString(l.captureRecovery())
 		}
 		b.WriteString(l.dropArchives())
-		fields := []string{l.service, l.markerRevision(), l.deployID}
-		if l.restartUnit != "" {
-			fields = append(fields, "pending:"+l.restartUnit)
-			if l.migrations != "" {
-				fields = append(fields, l.migrations)
-			}
-		}
-		fmt.Fprintf(&b, `printf '%%s\n' %s >"%s" || exit 1; `, shellquote.Quote(strings.Join(fields, " ")), marker)
+		fmt.Fprintf(&b, `printf '%%s\n' %s >"%s" || exit 1; `, shellquote.Quote(l.markerLine()), marker)
 		if l.restartUnit != "" {
 			fmt.Fprintf(&b, `sync -f "%s" || exit %d; `, marker, exitLockUnavailable)
 		}
@@ -126,6 +119,20 @@ func lockedShell(cmd []string, l *boxLock) []string {
 	}
 	fmt.Fprintf(&b, `sh -c %s 9>&-`, shellquote.Quote(inner))
 	return []string{"sh", "-c", b.String()}
+}
+
+// markerLine is what a deploy writes to its marker: the service, revision
+// and deploy id, then for a guarded unit its pending watch and the migrations
+// assessment.
+func (l *boxLock) markerLine() string {
+	fields := []string{l.service, l.markerRevision(), l.deployID}
+	if l.restartUnit != "" {
+		fields = append(fields, "pending:"+l.restartUnit)
+		if l.migrations != "" {
+			fields = append(fields, l.migrations)
+		}
+	}
+	return strings.Join(fields, " ")
 }
 
 // markerRevision is the revision a deploy writes to its marker. A compose
