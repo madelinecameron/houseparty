@@ -1,0 +1,8 @@
+[Unit]
+Description=Remove expired automatic preview environments
+Documentation=https://github.com/madelinecameron/houseparty
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/houseparty/env
+ExecStart=/usr/local/bin/houseparty reap --expired --execute

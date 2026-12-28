@@ -1,0 +1,37 @@
+# Example — a Vultr box plus a Render web service and worker.
+project: globex
+env: prod
+owner: operator
+
+services:
+  - name: api
+    role: app
+    provider: vultr
+    connect: tailscale-ssh
+    host: globex-prod-api
+    provider_id: "e8f2a1b0-1234-5678-9abc-def012345678"
+    tags: ["tag:globex", "tag:prod", "tag:web"]
+    deploy:
+      method: compose
+      path: /srv/globex
+      service: app
+    health:
+      http: http://globex-prod-api/healthz
+
+  - name: web
+    role: app
+    provider: render
+    connect: render-ssh
+    provider_id: srv-globexweb
+    deploy:
+      method: render
+      service: srv-globexweb
+
+  - name: worker
+    role: worker
+    provider: render
+    connect: render-ssh
+    provider_id: srv-globexworker
+    deploy:
+      method: render
+      service: srv-globexworker

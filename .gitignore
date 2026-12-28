@@ -1,0 +1,15 @@
+/bin/
+/dist/
+.houseparty/
+*.out
+*.test
+coverage.*
+.dev/
+.verify/
+
+.claude/
+.env
+.env.*
+!.env.example
+*.key
+*.pem

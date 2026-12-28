@@ -1,0 +1,12 @@
+{"version":1,"observed_at":"2026-10-31T11:30:00Z","actions":1,"action":{
+ "action_id":"operator:482/2","correlationid":"work:7d0c5e2a-1111-4c3b-9f00-000000000001","problem_id":482,"revision":2,
+ "action_type":"deploy.playbook.restore_last_good","kind":"playbook","state":"succeeded","reason":"verified",
+ "transitions":[
+  {"transition":"observed","actor":"operator","evidence_ref":"ops:observation/9001","event_ref":"ops:event/77","receipt_at":"2026-10-31T09:15:00Z"},
+  {"transition":"applied","actor":"opsd","evidence_ref":"restart:operator:482/2","event_ref":"ops:event/78","receipt_at":"2026-10-31T09:30:00Z"},
+  {"transition":"verified","actor":"verifier","evidence_ref":"ops:check/9002","event_ref":"ops:event/79","receipt_at":"2026-10-31T09:40:00Z"},
+  {"transition":"verified","actor":"verifier","evidence_ref":"ops:check/9002","event_ref":"ops:event/79","receipt_at":"2026-10-31T09:40:00Z"}],
+ "run":{"status":"verified","tier":"act_report","approval_id":null},"proposal":null,"cards":[],"interventions":[],"promotion":null,
+ "deploy":{"deploy_id":"d100000000000003","revision":"cccccccccccccccccccccccccccccccccccccccc","pr_url":"https://github.com/acme/web/pull/43"},
+ "verified_stage":null,
+ "work_links":[{"work_ref":"https://github.com/acme/web/issues/41","pr_url":"https://github.com/acme/web/pull/43","deploy_id":"d100000000000001"}]}}

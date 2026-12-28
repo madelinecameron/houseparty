@@ -1,0 +1,64 @@
+name: devbox
+description: Ubuntu development VM with Tailscale SSH and persistent user services.
+base:
+  os: ubuntu-24.04
+
+services:
+  - name: box
+    role: machine
+    connect: tailscale-ssh
+    host: ${hostname}
+    provider: proxmox
+    tags: ["tag:dev-vm"]
+
+bootstrap: |
+  #!/usr/bin/env bash
+  set -euo pipefail
+
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get -o DPkg::Lock::Timeout=600 update -y
+  apt-get -o DPkg::Lock::Timeout=600 install -y ca-certificates jq git
+
+  DEV_USER="${SUDO_USER:-}"
+  if [ -z "$DEV_USER" ] || [ "$DEV_USER" = "root" ]; then
+    DEV_USER="$(awk -F: '$3 >= 1000 && $3 < 65534 { print $1; exit }' /etc/passwd)"
+  fi
+  if [ -z "$DEV_USER" ]; then
+    echo "no non-root user on this box to own the dev environment; clone a template" >&2
+    echo "that declares a cloud-init user, or name one with --ssh-user." >&2
+    exit 1
+  fi
+  DEV_HOME="$(getent passwd "$DEV_USER" | cut -d: -f6)"
+  echo "the dev environment on this box belongs to $DEV_USER ($DEV_HOME)"
+
+  if ! command -v tailscale >/dev/null 2>&1; then
+    echo "Install Tailscale in the development VM template." >&2
+    exit 1
+  fi
+  if tailscale status --json 2>/dev/null | jq -e '.BackendState == "Running"' >/dev/null; then
+    echo "already on the tailnet as $(tailscale status --json | jq -r '.Self.DNSName'); not joining again"
+  else
+    TS_AUTH="${tsauthkey}"
+    if [ -z "$TS_AUTH" ]; then
+      echo "Set TS_AUTHKEY to join Tailscale." >&2
+      exit 1
+    fi
+    tailscale up \
+      --authkey="$TS_AUTH" \
+      --hostname="${hostname}" \
+      --advertise-tags="${tstags}" \
+      --accept-routes=false \
+      --ssh \
+      --timeout=60s
+    unset TS_AUTH
+  fi
+
+  # User services must outlive the SSH session that bootstraps the VM.
+  for attempt in {1..10}; do
+    if loginctl enable-linger "$DEV_USER" && [ "$(loginctl show-user "$DEV_USER" -p Linger --value)" = yes ]; then
+      exit 0
+    fi
+    sleep 3
+  done
+  echo "Could not enable lingering for $DEV_USER." >&2
+  exit 1

@@ -1,0 +1,54 @@
+# Monthly price book for cost estimation, in the provider's billing currency.
+# Only providers that do NOT state a price inline need entries here — Hetzner
+# quotes prices per server type in its API, so it is intentionally absent.
+#
+# Slugs are the provider size/plan identifiers (Resource.Size). Amounts are a
+# coarse, reviewable estimate; keep them roughly current. A resource whose slug
+# is missing here (and had no inline price) is reported as unpriced, never
+# silently counted as zero.
+vultr:
+  vc2-1c-1gb: 5.00
+  vc2-1c-2gb: 10.00
+  vc2-2c-2gb: 15.00
+  vc2-2c-4gb: 20.00
+  vc2-4c-8gb: 40.00
+  vc2-6c-16gb: 80.00
+
+render:
+  free: 0.00
+  starter: 7.00
+  standard: 25.00
+  pro: 85.00
+  pro_plus: 175.00
+  # Managed Postgres plans
+  basic_256mb: 6.00
+  basic_1gb: 20.00
+  pro_4gb: 45.00
+
+# AWS on-demand, us-east-1, rounded to the nearest cent at 730 hours/month.
+# Region-agnostic like every other entry here, so a resource in a pricier region
+# is under-stated — coarse by design, and better than reporting a live database
+# as unpriced, which reads as free.
+aws:
+  # EC2 (Graviton and small x86, which is what shows up in practice)
+  t4g.nano: 3.07
+  t4g.micro: 6.13
+  t4g.small: 12.26
+  t4g.medium: 24.53
+  t3.micro: 7.59
+  t3.small: 15.18
+  t3.medium: 30.37
+  # RDS single-AZ
+  db.t4g.micro: 11.68
+  db.t4g.small: 23.36
+  db.t4g.medium: 46.72
+  db.t3.micro: 13.14
+  db.t3.small: 26.28
+
+# Proxmox is the local hypervisor: another guest on a machine you already own
+# costs nothing at the margin. One slug covers every guest, because a VM there
+# has no plan — it is whatever cores and memory you gave it. Priced explicitly
+# at zero rather than left out, so the home fleet reads as free rather than as
+# an unknown spend.
+proxmox:
+  self-hosted: 0.00

@@ -1,0 +1,39 @@
+# Example manifest — a single-box web app on Hetzner with a managed Render DB.
+project: acme
+env: prod
+owner: operator
+region: nbg1
+stack: standard-web
+
+services:
+  - name: web
+    role: app
+    provider: hetzner
+    connect: tailscale-ssh
+    host: acme-prod-web
+    provider_id: "90000001"
+    tags: ["tag:acme", "tag:prod", "tag:web"]
+    deploy:
+      method: compose
+      path: /srv/acme
+      service: app
+    meta:
+      repo: github.com/example-org/acme
+
+  - name: cache
+    role: redis
+    provider: hetzner
+    connect: tailscale-ssh
+    host: acme-prod-web
+    port: 6379
+    tags: ["tag:acme", "tag:prod"]
+
+  - name: db
+    role: postgres
+    provider: render
+    connect: provider-api
+    provider_id: dpg-abc123
+    connection_secret: render-env://srv-acme/DATABASE_URL
+    backups:
+      schedule: daily
+      retention: 14d

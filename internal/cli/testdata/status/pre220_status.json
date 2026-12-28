@@ -1,0 +1,12 @@
+{
+  "findings": null,
+  "unchecked": [
+    "tailscale (tailscale CLI not installed)",
+    "aws (set HOUSEPARTY_AWS_PROFILES)",
+    "proxmox (set PVE_URL, PVE_TOKEN_ID, PVE_NODE)",
+    "hetzner (set HETZNER_TOKEN)",
+    "vultr (set VULTR_API_KEY)",
+    "render (set RENDER_API_KEY)"
+  ],
+  "sources_run": null
+}

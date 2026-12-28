@@ -1,0 +1,23 @@
+project: acme
+env: dev
+owner: operator
+
+services:
+  - name: web
+    role: app
+    provider: local
+    connect: ssh
+    host: acme-dev
+    user: operator
+    tags: ["tag:acme", "tag:dev"]
+    deploy:
+      method: compose
+      path: /srv/acme
+
+  - name: db
+    role: postgres
+    provider: local
+    connect: provider-api
+    host: acme-dev
+    port: 5432
+    connection_secret: env://ACME_DEV_DATABASE_URL
