@@ -58,7 +58,6 @@ type Scaffold struct {
 	Test    string // the test command
 	Run     string // how the server starts, for process and hybrid
 	Project string // registry project name; empty means do not write a manifest
-	Signup  string // where an agent registers, if the project has accounts
 	Force   bool
 }
 
@@ -321,12 +320,7 @@ func Manifest(s Scaffold) string {
 	fmt.Fprintf(&b, "project: %s\nenv: dev\n\ndev:\n", s.Project)
 	fmt.Fprintf(&b, "  path: %s\n", s.Dir)
 	b.WriteString("  runner: make\n")
-	if s.Signup != "" {
-		b.WriteString("  # Where an agent registers. There is no dev login bypass and there should\n")
-		b.WriteString("  # never be one: walking the same path a person walks is what keeps it tested.\n")
-		fmt.Fprintf(&b, "  signup: %s\n", s.Signup)
-	}
-	b.WriteString("  auth: member\n\nservices:\n")
+	b.WriteString("\nservices:\n")
 	fmt.Fprintf(&b, "  - name: app\n    role: app\n    provider: local\n    connect: provider-api\n")
 	fmt.Fprintf(&b, "    host: localhost\n    port: %d\n    health:\n      http: http://localhost:%d%s\n",
 		s.Port, s.Port, s.Health)

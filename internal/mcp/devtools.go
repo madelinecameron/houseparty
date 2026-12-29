@@ -118,7 +118,6 @@ func (s *Server) toolDevList() (string, error) {
 		Present  bool     `json:"working_copy_present"`
 		Conforms bool     `json:"conforms"`
 		Missing  []string `json:"missing_verbs,omitempty"`
-		Signup   string   `json:"signup,omitempty"`
 	}
 	var rows []row
 	for _, e := range reg.Envs {
@@ -129,7 +128,7 @@ func (s *Server) toolDevList() (string, error) {
 		if err != nil {
 			continue
 		}
-		r := row{Project: e.Project, Path: dir, Signup: e.Dev.Signup}
+		r := row{Project: e.Project, Path: dir}
 		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
 			r.Present = true
 			if rep, err := devkit.Check(dir); err == nil {

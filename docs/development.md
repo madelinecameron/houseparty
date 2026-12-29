@@ -78,17 +78,4 @@ status and requires a clean tree. `--sweep` removes eligible leftover
 verification databases. For Houseparty's own checks use `make verify`
 or `make verify-full` directly.
 
-## Disposable development logins
-
-`houseparty dev auth` caches logins for local test accounts. Create an
-account through the application's normal sign-up flow. Use `list`,
-`add`, `get`, `worked` and `forget` to maintain the cache. A database
-reset can leave stale entries. Use the least-privileged test account
-and keep credentials out of shared shell history and logs.
-
-For OAuth-only applications, use a development identity provider or a
-dedicated test account. The CLI stores passwords and optional two-factor
-seeds in an owner-only JSON file in plain text. `HOUSEPARTY_HOME` selects
-a separate `auth.json` in that directory. [MCP](mcp.md) has no login tools.
-
 [Commands](commands.md) · [Security](../SECURITY.md)

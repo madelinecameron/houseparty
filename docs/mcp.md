@@ -47,9 +47,4 @@ requests.
 | `--allow-local-exec` | `houseparty_dev_run` | Run a supported Make target for one named project with the server process’s environment and filesystem access |
 | `--allow-live-inventory` | `houseparty_status`, `houseparty_cost` | Query configured services and provider APIs using available credentials. May invoke native inventory clients such as Tailscale and AWS |
 
-Development login management is available through `houseparty dev auth`
-in the CLI. `HOUSEPARTY_HOME` selects an isolated `auth.json` for the
-CLI. With that variable unset, the CLI honors `HOUSEPARTY_AUTH_FILE` or
-uses the OS user config directory.
-
 [Core tool definitions](../internal/mcp/tools.go) · [Development tools](../internal/mcp/devtools.go) · [Security](../SECURITY.md)

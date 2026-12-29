@@ -49,9 +49,6 @@ func devInit(ctx *Context, args []string) error {
 	if v := flags["test"]; v != "" {
 		s.Test = v
 	}
-	if v := flags["signup"]; v != "" {
-		s.Signup = v
-	}
 	s.Project = flags["project"]
 	if s.Project == "" {
 		s.Project = filepath.Base(abs)
@@ -138,4 +135,29 @@ func rel(base, path string) string {
 		return r
 	}
 	return path
+}
+
+// splitFlags separates positional args from --key value / --key=value pairs.
+func splitFlags(args []string) ([]string, map[string]string) {
+	pos := []string{}
+	flags := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") {
+			pos = append(pos, a)
+			continue
+		}
+		key := strings.TrimLeft(a, "-")
+		if k, v, ok := strings.Cut(key, "="); ok {
+			flags[k] = v
+			continue
+		}
+		if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			flags[key] = args[i+1]
+			i++
+			continue
+		}
+		flags[key] = "true"
+	}
+	return pos, flags
 }
