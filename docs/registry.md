@@ -165,7 +165,9 @@ These commands show candidates and a plan. **Adding `--execute` runs
 cleanup and removes the manifest on success.** Bulk cleanup selects
 expired previews with `auto_reap: true`. A named expired preview can be
 cleaned up individually. Review the registry deletion in Git.
-The optional [service](../deploy/houseparty-reap.service) and
-[timer](../deploy/houseparty-reap.timer) illustrate scheduled cleanup.
+Run cleanup only from a reviewed registry, as a user with access limited
+to the preview resources. Never run registry commands as root. If you
+installed the example system timer from an earlier version, disable it
+and review the service account and permissions before scheduling cleanup.
 
 [First service](first-service.md) · [Live inventory](inventory.md) · [Commands](commands.md)
