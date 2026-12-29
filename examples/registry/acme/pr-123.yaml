@@ -1,5 +1,5 @@
 # Example disposable preview. The cleanup command is inert unless an operator
-# or timer explicitly runs `houseparty reap --expired --execute` after expiry.
+# explicitly runs `houseparty reap --expired --execute` after expiry.
 project: acme
 env: pr-123
 owner: operator
