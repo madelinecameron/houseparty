@@ -14,8 +14,8 @@ import (
 // restart.wait is left out.
 const DefaultDrainWait = 10 * time.Minute
 
-// Restart is a service's restart: block. The scalar "never" keeps
-// restart-service from restarting the service. The mapping form tells the
+// Restart is a service's restart: block. The scalar "never" opts out of
+// a drain. The mapping form tells the
 // service a restart is coming and lets it finish its work first.
 type Restart struct {
 	Never bool `yaml:"-" json:"-"`

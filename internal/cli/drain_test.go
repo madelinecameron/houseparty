@@ -13,8 +13,8 @@ import (
 	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
-// installDrainFixtures adds, after installRestartFixtures, a drain, ready
-// and resume command, a systemctl whose unit state is the file unit-state in
+// installDrainFixtures adds a drain, ready and resume command,
+// a systemctl whose unit state is the file unit-state in
 // HOME, and a clock: sleep adds to HOME/clock at once and date +%s reads it.
 //
 //	DRAIN_RC     drain's exit status (default 1 while busy)
@@ -23,7 +23,7 @@ import (
 //	EXIT_ON_DRAIN=1  the unit stops by itself when drained
 func installDrainFixtures(t *testing.T) {
 	t.Helper()
-	installRestartFixtures(t)
+	installBoxFlock(t)
 	dir := t.TempDir()
 	write := func(name, script string) {
 		t.Helper()
@@ -43,9 +43,6 @@ func installDrainFixtures(t *testing.T) {
 	write("date", `if [ "$1" = +%s ]; then cat "$HOME/clock" 2>/dev/null || echo 1000; else printf '2030-01-02T03:04:05.000000000Z\n'; fi`)
 	write("systemctl", `case "$*" in
 		'show --property=ActiveState --value -- job.service') cat "$HOME/unit-state" 2>/dev/null || echo active;;
-		'--job-mode=fail restart -- job.service')
-			printf 'effect\n' >>"$HOME/guard-effects"
-			[ "${GUARD_FIXTURE_EFFECT:-ok}" = ok ];;
 		*) exit 9;;
 	esac`)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -56,7 +53,7 @@ func drainFixture(deferOnTimeout bool) *drainStep {
 		ref: registry.Ref{Project: "proj", Env: "prod", Service: "job"},
 		restart: &registry.Restart{Drain: &registry.Probe{Cmd: "drainfx"}, Ready: &registry.Probe{Cmd: "readyfx"},
 			Resume: &registry.Probe{Cmd: "resumefx"}, Wait: "10s"},
-		target:         restartTarget{unit: guardUnit},
+		unit:           "job.service",
 		deferOnTimeout: deferOnTimeout,
 	}
 }
@@ -74,8 +71,8 @@ func homeFile(t *testing.T, name string) string {
 // inner deploy that records an effect and exits innerRC.
 func runDrainedDeploy(t *testing.T, d *drainStep, innerRC string) (*drainLog, error) {
 	t.Helper()
-	lock := &boxLock{key: "proj.prod.job", service: "proj/prod/job", deployID: guardDeploy, drain: d}
-	inner := `printf 'effect\n' >>"$HOME/guard-effects"; exit ` + innerRC
+	lock := &boxLock{key: "proj.prod.job", service: "proj/prod/job", deployID: "deploy1", drain: d}
+	inner := `printf 'effect\n' >>"$HOME/deploy-effects"; exit ` + innerRC
 	log := &drainLog{w: &bytes.Buffer{}}
 	_, err := outputTo(lockedShell([]string{"sh", "-c", inner}, lock), log)
 	return log, err
@@ -103,7 +100,6 @@ func TestDrainBeforeDeploy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			installDrainFixtures(t)
-			guardedBoxMark(t, "")
 			t.Setenv("READY_AFTER", tc.readyAfter)
 			if tc.readyBody != "" {
 				t.Setenv("READY_BODY", tc.readyBody)
@@ -123,7 +119,7 @@ func TestDrainBeforeDeploy(t *testing.T) {
 			if log.result != tc.result || log.waited != tc.waited {
 				t.Errorf("drain %s after %ds, want %s after %ds", log.result, log.waited, tc.result, tc.waited)
 			}
-			if n := effects(t); n != tc.effects {
+			if n := strings.Count(homeFile(t, "deploy-effects"), "effect\n"); n != tc.effects {
 				t.Errorf("%d deploys ran, want %d", n, tc.effects)
 			}
 			calls := homeFile(t, "drain-calls")
@@ -144,49 +140,12 @@ func TestDrainBeforeDeploy(t *testing.T) {
 func TestDrainResumesAfterAFailedDeploy(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	installDrainFixtures(t)
-	guardedBoxMark(t, "")
 	d := drainFixture(true)
-	if log, err := runDrainedDeploy(t, d, "3"); exitCode(restartError(err)) == 0 || drainDeferred(err, d, log) {
+	if log, err := runDrainedDeploy(t, d, "3"); err == nil || drainDeferred(err, d, log) {
 		t.Fatalf("err = %v, want the deploy's failure", err)
 	}
 	if !strings.Contains(homeFile(t, "drain-calls"), "resume") {
 		t.Error("a failed deploy left the service drained")
-	}
-}
-
-func TestDrainBeforeRepair(t *testing.T) {
-	check, err := unhealthyCheck(&registry.Health{Cmd: "probe"}, "cmd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, readyAfter, effect, result string
-		applied, resumed                 bool
-	}{
-		{"ready after a wait", "1", "ok", "ready", true, false},
-		{"never ready restarts anyway", "99", "ok", "timeout", true, false},
-		{"cancelled restart resumes", "0", "fail", "ready", false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			installDrainFixtures(t)
-			guardedBoxMark(t, guardDeploy+" passed:"+guardUnit)
-			t.Setenv("READY_AFTER", tc.readyAfter)
-			t.Setenv("GUARD_FIXTURE_EFFECT", tc.effect)
-			lock := &boxLock{key: "proj.prod.job", service: "proj/prod/job", deployID: guardDeploy,
-				restartUnit: guardUnit, restartCheck: check, drain: drainFixture(false)}
-			log := &drainLog{w: &bytes.Buffer{}}
-			out, err := outputTo(lock.restart(guardAction, false), log)
-			if applied := err == nil && strings.HasPrefix(out, "applied "); applied != tc.applied {
-				t.Fatalf("got %q, %v; want applied %v", out, err, tc.applied)
-			}
-			if log.result != tc.result {
-				t.Errorf("drain %s, want %s", log.result, tc.result)
-			}
-			if got := strings.Contains(homeFile(t, "drain-calls"), "resume"); got != tc.resumed {
-				t.Errorf("resumed %v, want %v", got, tc.resumed)
-			}
-		})
 	}
 }
 
@@ -212,7 +171,6 @@ services:
 func TestDeployExit83IsNotADeferral(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	installDrainFixtures(t)
-	guardedBoxMark(t, "")
 	d := drainFixture(true)
 	log, err := runDrainedDeploy(t, d, "83")
 	if log.result != "ready" || drainDeferred(err, d, log) {

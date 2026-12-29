@@ -182,10 +182,15 @@ deployment can make the result inconclusive.
 ## What rollback can restore
 
 Rollback is opt-in for `compose` and `files` and needs a health check.
-Houseparty records the previous revision before deploying. It probes
-every three seconds for up to a minute after the attempt, even when the
-command failed. If the service stays healthy the command's own outcome
-stands. If health never recovers, it attempts rollback. A failed watch
+Install `flock` on the target. Houseparty reads the previous revision
+and checks it again under the service lock before changing the service.
+If another deployment replaced it while you waited, preview the new
+state before retrying. The lock and deploy ID cover one service and SSH
+account. Coordinate changes to shared Compose dependencies separately.
+
+Houseparty probes every three seconds for up to a minute after the
+attempt, even when the command failed. If the service stays healthy,
+the command’s own outcome stands. If health never recovers, it attempts rollback. A failed watch
 can also trigger rollback. A per-service lock and deploy marker protect
 a newer deployment from an older watch.
 
@@ -196,10 +201,25 @@ a newer deployment from an older watch.
   it also attempts to restore dependencies whose images changed. A
   whole-stack rollback can rerun one-shot services included in the stack.
 
-A first deployment can have no previous version. Render and script
-deployments have no automatic rollback. Check the [deployment history](history.md)
-and verify health after a failure. [Guarded recovery](recovery.md)
-requires additional setup and evidence.
+If your application has database migrations, review compatibility before
+enabling rollback. Houseparty cannot reverse a schema change. For a files
+deployment, set `deploy.migrations` to repository paths or globs such as
+`[db/migrations, "schema/*.sql"]`. When these files change or the
+comparison fails, a failed health check requires manual recovery.
+
+Compose images alone cannot prove the contents of those paths. If you
+declare migration paths or configure `deploy.migrate`, a failed Compose
+rollout needs manual recovery. Set `deploy.migrations: none` only when
+you have established that the previous version can safely use the new
+schema. Without either setting, enabling rollback assumes compatibility.
+
+A first deployment may have no previous version. If a Compose project
+cannot be read because a file this deployment supplies is missing,
+Houseparty warns and proceeds without a rollback target. Other failures
+to read the previous version stop the deployment.
+
+Render and script deployments have no automatic rollback. Check the
+[deployment history](history.md) and verify health after a failure.
 
 ## Let a worker finish before restarting
 
@@ -221,9 +241,8 @@ first. A stopped process counts as ready. A service that never answers
 the drain request gets no wait.
 
 If work remains at the deadline, a regular deployment resumes the
-service and exits 7. `--force` overrides that protection. An unhealthy
-restart can proceed after the timeout. Rollback skips draining. A deploy
-calls `resume` when it ends, so start the new process unpaused.
+service and exits 7. `--force` overrides that protection. Rollback skips
+draining. A deploy calls `resume` when it ends, so start the new process unpaused.
 
 ## Review cleanup separately
 
@@ -240,4 +259,4 @@ calls `resume` when it ends, so start the new process unpaused.
   deployment. Volumes are preserved. [Image cleanup rules](../internal/deploy/images.go)
   describe which untagged images qualify.
 
-[Check the history](history.md) · [Recovery commands](recovery.md) · [Security](../SECURITY.md)
+[Check the history](history.md) · [Security](../SECURITY.md)

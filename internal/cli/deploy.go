@@ -41,7 +41,8 @@ Always preview first:
   houseparty deploy acme prod web
 
 Deploy and rollback take a per-service lock on the box (flock), and each
-deploy leaves a marker there naming its deploy id.
+deploy leaves a marker there naming its deploy id. A deploy with rollback
+requires flock and verifies its rollback baseline under the lock.
 
 --watch keeps probing the health check after the deploy, every 15s for 15
 minutes (--watch=5m sets the window; a bare word after --watch stays a
@@ -147,44 +148,31 @@ func runDeploy(ctx *Context, args []string) error {
 	}
 
 	var runs []*watched
-	restarts, restartErr := loadRestartPolicy(ctx.Cfg.RegistryPath)
-	if restartErr != nil {
-		fmt.Fprintln(ctx.Err, ui.Warn(restartErr.Error()))
-	}
 	var deferred error
 	for i, svc := range targets {
 		start := now(ctx)
 		lock := newBoxLock(env, svc, deployID(env, svc, start))
-		lock.setRestart(restarts.target(reg, env, svc))
 		if plans[i].Remote != nil {
-			ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
-			lock.drain = newDrainStep(env, svc, restarts.unitOf(ref, svc), !wo.force)
+			lock.drain = newDrainStep(env, svc, !wo.force)
 		}
 		if a := plans[i].Archive; a != nil {
 			lock.revision = a.Rev
 		}
 		rollback := svc.Deploy.Rollback && !ctx.DryRun
-		previous := ""
+		previous, rollbackBlock := "", ""
 		var before map[string]string
+		var err error
 		if rollback {
-			previous = ctx.readPrevious(svc)
-			if replacesDependencies(svc) {
-				before = ctx.readImagesBefore(svc)
+			lock.requireLock = true
+			previous, before, err = ctx.rollbackBaseline(svc, plans[i], lock)
+			if err != nil {
+				err = fmt.Errorf("read rollback baseline: %w", err)
 			}
-			if wo.enabled {
-				lock.prepareRecovery(svc, previous)
-			}
+			rollbackBlock = migrationRollbackBlock(svc.Deploy, plans[i].Archive, previous, runGit)
 		}
-		sourceBefore := ""
-		if lock.restartUnit != "" && !ctx.DryRun {
-			lock.migrations = migrationsMark(svc.Deploy.Migrations, plans[i].Archive, previous, runGit)
-			if svc.Deploy.Method == "compose" && svc.Deploy.Migrations != nil && !svc.Deploy.Migrations.None {
-				sourceBefore, _ = ctx.deployedRevision(svc)
-			}
-		}
-		err := deployOne(ctx, svc, plans[i], stdins[i], lock)
-		if err == nil && sourceBefore != "" {
-			ctx.composeMigrations(svc, lock, sourceBefore)
+		prepared := err == nil
+		if prepared {
+			err = deployOne(ctx, svc, plans[i], stdins[i], lock)
 		}
 		if errors.Is(err, errDrainDeferred) {
 			deferred = &ExitError{Code: ExitDeferred, Err: fmt.Errorf("deploy %s deferred: it still had work running after %s, so nothing was changed; deploy again later, or pass --force",
@@ -192,9 +180,17 @@ func runDeploy(ctx *Context, args []string) error {
 			break
 		}
 		rolledBackTo, rolledBack := "", false
-		if rollback {
+		remoteAttempt := prepared && plans[i].Remote != nil
+		switch {
+		case remoteAttempt && hasBoxExit(err, exitBaselineChanged):
+			err = fmt.Errorf("rollback baseline changed or could not be verified under the deploy lock; retry the deploy: %w", err)
+		case remoteAttempt && hasBoxExit(err, exitLockTimeout):
+			err = fmt.Errorf("another operation holds the deploy lock: %w", err)
+		case remoteAttempt && hasBoxExit(err, exitLockUnavailable):
+			err = fmt.Errorf("could not establish the deploy lock or marker: %w", err)
+		case rollback && prepared:
 			previous = ctx.withReplaced(svc, previous, before)
-			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous, err, lock)
+			rolledBackTo, rolledBack, err = ctx.checkOrRollBack(svc, previous, rollbackBlock, err, lock)
 		}
 		if ctx.DryRun {
 			if err != nil {
@@ -203,7 +199,7 @@ func runDeploy(ctx *Context, args []string) error {
 			if wo.enabled {
 				ctx.printWatchPlan(svc, wo)
 			}
-			if err := ctx.retire(svc); err != nil {
+			if err := ctx.retire(svc, nil); err != nil {
 				return err
 			}
 			if cleansImages(svc, wo.enabled) {
@@ -225,10 +221,10 @@ func runDeploy(ctx *Context, args []string) error {
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
 		}
 		if wo.enabled {
-			runs = append(runs, &watched{svc: svc, rec: rec, lock: lock, previous: previous})
+			runs = append(runs, &watched{svc: svc, rec: rec, lock: lock, previous: previous, rollbackBlock: rollbackBlock})
 			continue
 		}
-		if err := ctx.retire(svc); err != nil {
+		if err := ctx.retire(svc, lock); err != nil {
 			return fmt.Errorf("deploy %s: deployed, but could not delete its retired paths: %w", svc.Name, err)
 		}
 		if cleansImages(svc, false) {
@@ -269,7 +265,7 @@ func (ctx *Context) relayDeployFailure(rec history.Record, earlier []*watched) {
 // retire deletes the service's deploy.retire paths on its box. It runs only
 // after a deploy that succeeded and, with rollback, passed its health check,
 // so a rolled-back service still finds what the old revision reads.
-func (ctx *Context) retire(svc *registry.Service) error {
+func (ctx *Context) retire(svc *registry.Service, lock *boxLock) error {
 	cmd := deploy.RetireCommand(svc)
 	if cmd == nil {
 		return nil
@@ -280,6 +276,9 @@ func (ctx *Context) retire(svc *registry.Service) error {
 		return nil
 	}
 	fmt.Fprintln(ctx.Err, ui.Info(fmt.Sprintf("deleting retired paths on %s: %s", svc.Host, paths)))
+	if lock != nil && (lock.requireLock || lock.drain != nil) {
+		cmd = lockedShell(cmd, lock.forAttempt())
+	}
 	_, err := ctx.onBox(svc, cmd)
 	return err
 }
@@ -521,8 +520,12 @@ func deployOne(ctx *Context, svc *registry.Service, plan *deploy.Plan, stdin []b
 				ui.Dim("#"), svc.Name, d.restart.WaitOrDefault(), then)
 		}
 		if svc.Deploy.Rollback {
-			fmt.Fprintf(ctx.Out, "%s then checks health for up to %s; if it stays unhealthy, rolls back to what runs now\n",
-				ui.Dim("#"), ctx.healthWithin())
+			target, blocked := rollbackPlan(svc.Deploy)
+			failure := "rolls back " + target
+			if blocked != "" {
+				failure = "reports failure without rollback (" + blocked + ")"
+			}
+			fmt.Fprintf(ctx.Out, "%s then checks health for up to %s; if it stays unhealthy, %s\n", ui.Dim("#"), ctx.healthWithin(), failure)
 		}
 		fmt.Fprintln(ctx.Out, quoteArgv(argv))
 		return nil

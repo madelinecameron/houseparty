@@ -136,6 +136,20 @@ func TestWatchRollsBackAfterThreeFailuresInARow(t *testing.T) {
 	}
 }
 
+func TestWatchLeavesChangedMigrationsInPlace(t *testing.T) {
+	f := newWatchFixture(t)
+	f.setAfter(t, "cat state.txt > after.log\n      migrations: [state.txt]")
+	f.probeSequence([]bool{false, false, false}, nil)
+
+	err := f.deploy(t, "--watch=5s")
+	if exitCode(err) != ExitWatchFailed || !strings.Contains(err.Error(), "files declared in deploy.migrations changed") {
+		t.Fatalf("watch = %v\n%s", err, f.out)
+	}
+	if got := f.read(t, "REVISION"); got != f.commits[1] {
+		t.Fatalf("revision = %s, want the deployed revision", got)
+	}
+}
+
 func TestPassedWatchRetiresAfterHealthChecks(t *testing.T) {
 	f := newWatchFixture(t)
 	old := f.retiring(t)
@@ -359,6 +373,7 @@ func TestWatchExitCodes(t *testing.T) {
 
 func TestLockedShellMarksAndGuards(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	installBoxFlock(t)
 	l := &boxLock{key: "p.prod.web", service: "p/prod/web", deployID: "aaa", revision: "rev1"}
 	run := func(l *boxLock, inner string) error {
 		argv := lockedShell([]string{"sh", "-c", inner}, l)
@@ -371,7 +386,7 @@ func TestLockedShellMarksAndGuards(t *testing.T) {
 	if string(b) != "p/prod/web rev1 aaa\n" {
 		t.Errorf("marker = %q", b)
 	}
-	if err := run(l.forRollback(), "true"); err != nil {
+	if err := run(l.forAttempt(), "true"); err != nil {
 		t.Errorf("a rollback of the deploy the marker names must run: %v", err)
 	}
 	newer := &boxLock{key: l.key, service: l.service, deployID: "bbb"}
@@ -379,7 +394,7 @@ func TestLockedShellMarksAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	ran := filepath.Join(t.TempDir(), "ran")
-	if err := run(l.forRollback(), "touch "+ran); !isSuperseded(err) {
+	if err := run(l.forAttempt(), "touch "+ran); !isSuperseded(err) {
 		t.Errorf("err = %v, want exit %d", err, exitSuperseded)
 	}
 	if _, err := os.Stat(ran); !os.IsNotExist(err) {

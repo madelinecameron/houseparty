@@ -38,7 +38,7 @@ repeat the command with full names.
 | `previews [--expired]` | Read expiry and automatic cleanup policy from manifests |
 
 See [live inventory](inventory.md) for credentials and
-[deployment history](history.md) for recovery timelines.
+[deployment history](history.md) for watch and rollback results.
 
 ## Connect and deploy
 
@@ -47,12 +47,9 @@ See [live inventory](inventory.md) for credentials and
 | `join PROJECT ENV [SERVICE]` | Open SSH or a database client. `--dry-run` previews the connection. |
 | `run PROJECT ENV SERVICE -- COMMAND` | Execute a command remotely without opening an interactive shell |
 | `deploy PROJECT ENV SERVICE` | Deploy one exact service. Replace `SERVICE` with `--all` for every deployable service. Preview with `--dry-run`. |
-| `restart-service` | Restart a qualifying failed or unhealthy service |
-| `restore-service` | Recover the previous version after a failed automatic rollback |
-| `deploy-service` | Deploy against an expected revision and record a receipt |
 
-See [deployments](deployments.md) for health checks and
-[guarded recovery](recovery.md) for the required IDs and checks.
+See [deployments](deployments.md) for health checks, worker draining
+and automatic rollback.
 
 ## Change configuration or clean up previews
 
@@ -76,6 +73,10 @@ before operating on live resources.
 
 ## Upgrading an existing installation
 
+- Use `deploy` for normal releases. The automated repair commands
+  `restart-service`, `restore-service` and `deploy-service`, their
+  `--guard` sessions and the `history --recovery` and `--operator`
+  options have been removed. Review automation before upgrading.
 - Remove `dev.auth` and `dev.signup` from development manifests.
   `dev auth` has been removed. Existing login files stay on disk.
   See [local credential cleanup](../SECURITY.md#old-development-logins).

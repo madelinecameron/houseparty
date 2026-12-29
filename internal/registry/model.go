@@ -183,8 +183,7 @@ type Service struct {
 	// Checks are read-only commands that can be run on the service, keyed by
 	// name. They run on the service's host as its user unless they name one.
 	Checks map[string]*Check `yaml:"checks,omitempty" json:"checks,omitempty"`
-	// Restart is "never", which keeps restart-service from restarting this
-	// service, or the drain a restart or deploy waits for (restart.go).
+	// Restart can declare a drain handshake to run before deployment.
 	Restart *Restart `yaml:"restart,omitempty" json:"restart,omitempty"`
 
 	// composeName is the name: of the compose file the deploy ships, when the
@@ -295,7 +294,7 @@ type Deploy struct {
 	// for a whole-stack deploy, or the previous REVISION's archive.
 	Rollback bool `yaml:"rollback,omitempty" json:"rollback,omitempty"`
 	// Migrations names the files in the repo that change the database, or
-	// none. restore-service on a production machine needs it.
+	// none when revisions are always compatible with the current database.
 	Migrations *Migrations `yaml:"migrations,omitempty" json:"migrations,omitempty"`
 }
 

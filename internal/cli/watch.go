@@ -150,15 +150,15 @@ func canRevert(svc *registry.Service) (bool, string) {
 
 // watched is one service under watch.
 type watched struct {
-	svc      *registry.Service
-	rec      history.Record // its deploy record
-	lock     *boxLock
-	previous string // what ran before the deploy, read when it can roll back
+	svc           *registry.Service
+	rec           history.Record
+	lock          *boxLock
+	previous      string
+	rollbackBlock string
 
 	streak      int
 	lastFailure string
 	unreachable bool // the last probe found the box unreachable
-	healthy     bool // the last probe completed successfully
 
 	done         bool
 	result       string
@@ -172,9 +172,12 @@ func (w *watched) end(result, reason string) {
 
 // printWatchPlan is what --dry-run --watch shows for one service.
 func (ctx *Context) printWatchPlan(svc *registry.Service, o watchOpts) {
-	then := "roll it back to what runs now"
+	target, blocked := rollbackPlan(svc.Deploy)
+	then := "roll it back " + target
 	if ok, why := canRevert(svc); !ok {
 		then = "report it failed, with no revert (" + why + ")"
+	} else if blocked != "" {
+		then = "report it failed, with no revert (" + blocked + ")"
 	}
 	fmt.Fprintf(ctx.Out, "%s then watches %s health every %s for %s; %d failed probes in a row %s\n",
 		ui.Dim("#"), svc.Name, ctx.watchEvery(), o.window, watchFailStreak, then)
@@ -270,7 +273,6 @@ func (ctx *Context) watchTick(w *watched) {
 		return
 	}
 	err := ctx.watchProbe(w.svc)
-	w.healthy = err == nil
 	if err == nil {
 		w.streak, w.unreachable = 0, false
 		return
@@ -323,6 +325,10 @@ func (ctx *Context) watchFailed(w *watched) {
 		w.end(history.ResultFailed, reason+"; nothing to roll back to")
 		return
 	}
+	if w.rollbackBlock != "" {
+		w.end(history.ResultFailed, reason+"; no revert: "+w.rollbackBlock)
+		return
+	}
 	short := deploy.DescribePrevious(w.previous)
 	fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s failed its watch; rolling back to %s", svc.Name, short)))
 	failedRollback := func(detail string) {
@@ -332,7 +338,7 @@ func (ctx *Context) watchFailed(w *watched) {
 		}
 		w.end(history.ResultRollbackFailed, fmt.Sprintf("rollback target=%s observed=%s; %s; %s", w.previous, observed, reason, detail))
 	}
-	if err := ctx.rollBack(svc, w.previous, w.lock.forRollback()); err != nil {
+	if err := ctx.rollBack(svc, w.previous, w.lock); err != nil {
 		if isSuperseded(err) {
 			w.end(history.ResultInconclusive, "superseded: another deploy took the box before the rollback")
 			return
@@ -349,30 +355,19 @@ func (ctx *Context) watchFailed(w *watched) {
 	w.end(history.ResultRolledBack, reason+"; rolled back to "+short)
 }
 
-// finishWatch records the result before cleanup.
+// finishWatch retires paths for a deploy that passed, then records its result.
 func (ctx *Context) finishWatch(w *watched, took time.Duration) {
-	guarded := w.lock != nil && w.lock.restartUnit != ""
-	if guarded && w.result == history.ResultPassed {
-		if !w.healthy {
-			w.end(history.ResultInconclusive, "no successful final probe for the guarded deploy")
-		} else if _, err := ctx.onBox(w.svc, w.lock.completeWatch(deploy.RetireCommand(w.svc))); err != nil {
-			w.end(history.ResultInconclusive, "could not finalize the guarded deploy marker: "+err.Error())
-		}
-	}
-	finished := now(ctx).UTC()
-	ctx.recordWatch(w.rec, w.result, w.reason, w.rolledBackTo, took, finished)
-	if guarded && w.lock.recovery != nil && w.result == history.ResultRollbackFailed {
-		ctx.writeRollbackEvidence(w.svc, w.lock, finished)
-	}
-	if w.result != history.ResultPassed {
-		return
-	}
-	if !guarded {
-		if err := ctx.retire(w.svc); err != nil {
+	if w.result == history.ResultPassed {
+		if id := ctx.readMarker(w.svc, w.lock); id != "" && id != w.lock.deployID {
+			w.end(history.ResultInconclusive, "superseded by "+id)
+		} else if err := ctx.retire(w.svc, w.lock); isSuperseded(err) {
+			w.end(history.ResultInconclusive, "superseded before retiring old paths")
+		} else if err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s passed its watch, but its retired paths could not be deleted: %v", w.svc.Name, err)))
 		}
 	}
-	if cleansImages(w.svc, true) {
+	ctx.recordWatch(w.rec, w.result, w.reason, w.rolledBackTo, took, now(ctx).UTC())
+	if w.result == history.ResultPassed && cleansImages(w.svc, true) {
 		ctx.cleanImages(w.svc)
 	}
 }

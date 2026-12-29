@@ -3,10 +3,12 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/madelinecameron/houseparty/internal/metrics"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
+	"github.com/madelinecameron/houseparty/internal/shellquote"
 )
 
 // localSSH puts an ssh on PATH that runs the remote command on this machine,
@@ -23,6 +26,7 @@ import (
 // into a temp dir.
 func localSSH(t *testing.T) {
 	t.Helper()
+	installBoxFlock(t)
 	dir := t.TempDir()
 	script := "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
@@ -30,6 +34,68 @@ func localSSH(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
+}
+
+// The shell keeps FD 9 open after this child locks it.
+func TestBoxFlockFixture(t *testing.T) {
+	if os.Getenv("HOUSEPARTY_FLOCK_FIXTURE") != "1" {
+		return
+	}
+	if err := syscall.Flock(9, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func installBoxFlock(t *testing.T) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installTestCommand(t, "flock", "GORACE=atexit_sleep_ms=0 HOUSEPARTY_FLOCK_FIXTURE=1 "+shellquote.Quote(exe)+" -test.run='^TestBoxFlockFixture$' >/dev/null")
+}
+
+func installTestCommand(t *testing.T, name, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// beforeBoxLock pauses the first deploy just before flock. Other deployments
+// can take the same lock while it waits and finish before it is released.
+func beforeBoxLock(t *testing.T) (wait, release func()) {
+	t.Helper()
+	flock, err := exec.LookPath("flock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	installTestCommand(t, "flock", `dir=`+shellquote.Quote(dir)+`
+		if mkdir "$dir/waiting" 2>/dev/null; then
+			while [ ! -f "$dir/release" ]; do sleep 0.01; done
+		fi
+		exec `+shellquote.Quote(flock)+` "$@"`)
+	release = func() {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	wait = func() {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(filepath.Join(dir, "waiting")); err == nil {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("deploy did not reach the lock")
+	}
+	return wait, release
 }
 
 func gitT(t *testing.T, dir string, args ...string) string {
@@ -152,6 +218,80 @@ func TestUnhealthyFilesDeployRollsBack(t *testing.T) {
 	}
 	if len(f.pushed) != 2 || !strings.Contains(metrics.Lines(f.pushed[1]), `outcome="rolled_back"`) {
 		t.Errorf("metrics = %+v", f.pushed)
+	}
+}
+
+func TestRollbackDeployRefusesStalePredecessor(t *testing.T) {
+	f := newRollbackFixture(t)
+	args := []string{"proj", "prod", "job"}
+	if err := runDeploy(f.ctx, args); err != nil {
+		t.Fatalf("first deploy: %v\n%s", err, f.out)
+	}
+	f.commit(t, "bad")
+
+	wait, release := beforeBoxLock(t)
+	defer release()
+	older := *f.ctx
+	older.Out, older.Err, older.PushMetrics = io.Discard, io.Discard, nil
+	done := make(chan error, 1)
+	go func() { done <- runDeploy(&older, args) }()
+	wait()
+
+	f.commit(t, "good successor")
+	if err := runDeploy(f.ctx, args); err != nil {
+		t.Fatalf("intervening deploy: %v\n%s", err, f.out)
+	}
+	newerMarker := homeFile(t, ".houseparty/deploys/proj.prod.job.marker")
+	release()
+	err := <-done
+	if err == nil || !strings.Contains(err.Error(), "rollback baseline changed") {
+		t.Fatalf("stale deploy = %v", err)
+	}
+	if got := f.read(t, "REVISION"); got != f.commits[2] || f.read(t, "after.log") != "good successor" {
+		t.Fatalf("stale deploy changed the successor revision: %s", got)
+	}
+	if got := homeFile(t, ".houseparty/deploys/proj.prod.job.marker"); got != newerMarker {
+		t.Fatalf("stale deploy changed the successor marker: %q", got)
+	}
+}
+
+func TestRollbackRequiresFlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	mkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(mkdir, filepath.Join(dir, "mkdir")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	lock := &boxLock{key: "proj.prod.job", deployID: "attempt", requireLock: true}
+	cmd := lockedShell([]string{"/bin/sh", "-c", "exit 99"}, lock)
+	_, err = output(append([]string{"/bin/sh"}, cmd[1:]...))
+	if !hasBoxExit(err, exitLockUnavailable) {
+		t.Fatalf("deploy without flock = %v", err)
+	}
+	cmd = lockedShell([]string{"/bin/sh", "-c", "exit 99"}, lock.forAttempt())
+	_, err = output(append([]string{"/bin/sh"}, cmd[1:]...))
+	if !hasBoxExit(err, exitLockUnavailable) {
+		t.Fatalf("rollback without flock = %v", err)
+	}
+}
+
+func TestUnhealthyFilesDeployKeepsChangedMigrations(t *testing.T) {
+	f := newRollbackFixture(t)
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job"}); err != nil {
+		t.Fatalf("first deploy: %v\n%s", err, f.out)
+	}
+	f.setAfter(t, "cat state.txt > after.log\n      migrations: [state.txt]")
+	f.commit(t, "bad")
+	err := runDeploy(f.ctx, []string{"proj", "prod", "job"})
+	if err == nil || !strings.Contains(err.Error(), "files declared in deploy.migrations changed") {
+		t.Fatalf("deploy = %v\n%s", err, f.out)
+	}
+	if got := f.read(t, "REVISION"); got != f.commits[1] {
+		t.Fatalf("revision = %s, want the deployed revision", got)
 	}
 }
 
@@ -314,11 +454,12 @@ type composeFixture struct {
 	out   *bytes.Buffer
 	home  string
 	state string
+	path  string
 }
 
 func newComposeFixture(t *testing.T) *composeFixture {
 	t.Helper()
-	f := &composeFixture{home: isolatedHome(t), state: t.TempDir()}
+	f := &composeFixture{home: isolatedHome(t), state: t.TempDir(), path: t.TempDir()}
 	localSSH(t)
 	bin := t.TempDir()
 	for dir, files := range map[string]map[string]string{
@@ -347,6 +488,7 @@ compose)
     touch "$S/up-ran"
     if [ -f "$S/fail-up" ] && grep -q '^sha256:b' "$S/img/connectors"; then echo "dependency connectors is unhealthy" >&2; exit 1; fi ;;
   "ps -a")
+    if [ -f "$S/needs-include" ] && [ ! -f included.yaml ]; then echo "missing included.yaml" >&2; exit 1; fi
     if [ -n "$5" ]; then echo "cid-$5"; exit 0; fi
     if [ -f "$S/fail-read" ] && [ -f "$S/up-ran" ]; then echo "cannot connect to the docker daemon" >&2; exit 1; fi
     printf 'cid-app\ncid-connectors\ncid-postgres\n' ;;
@@ -379,7 +521,7 @@ services:
       cmd: "! grep -q '^sha256:b' ` + f.state + `/img/*"
     deploy:
       method: compose
-      path: ` + t.TempDir() + `
+      path: ` + f.path + `
       service: app
       rollback: true
 `
@@ -394,6 +536,19 @@ services:
 		PushMetrics: func(history.Record, *leadtime.Report) error { return nil },
 	}
 	return f
+}
+
+func (f *composeFixture) extendDeploy(t *testing.T, yaml string) {
+	t.Helper()
+	path := filepath.Join(f.ctx.Cfg.RegistryPath, "prod.yaml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(b, yaml...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.ctx.reg = nil
 }
 
 func (f *composeFixture) write(t *testing.T, name, v string) {
@@ -478,6 +633,74 @@ func TestComposeRollbackPutsBackReplacedDependencies(t *testing.T) {
 		t.Fatalf("err = %v\n%s", err, f.out)
 	}
 	f.assertBothBack(t)
+}
+
+func TestComposeDeployRefusesStaleDependencyBaseline(t *testing.T) {
+	f := newComposeFixture(t)
+	f.write(t, "new/app", imgB)
+	wait, release := beforeBoxLock(t)
+	defer release()
+	done := make(chan error, 1)
+	go func() { done <- runDeploy(f.ctx, []string{"proj", "prod", "web"}) }()
+	wait()
+
+	f.write(t, "img/connectors", imgD)
+	release()
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "rollback baseline changed") {
+		t.Fatalf("stale deploy = %v\n%s", err, f.out)
+	}
+	if calls := f.read(t, "calls"); strings.Contains(calls, "compose up") || strings.Contains(calls, "compose pull") {
+		t.Fatalf("the stale deploy changed the project:\n%s", calls)
+	}
+}
+
+func TestComposeDeployCanBootstrapManagedComposeFiles(t *testing.T) {
+	f := newComposeFixture(t)
+	include := filepath.Join(t.TempDir(), "included.yaml")
+	if err := os.WriteFile(include, []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.extendDeploy(t, "      files:\n        - src: "+include+"\n          dest: included.yaml\n")
+	f.write(t, "needs-include", "")
+	f.write(t, "new/app", imgB)
+
+	err := runDeploy(f.ctx, []string{"proj", "prod", "web"})
+	if err == nil || !strings.Contains(err.Error(), "nothing to roll back to") ||
+		!strings.Contains(f.out.String(), "managed deploy files are missing") {
+		t.Fatalf("bootstrap = %v\n%s", err, f.out)
+	}
+	if got := f.read(t, "img/app"); got != imgB {
+		t.Fatalf("deployed app = %s, want %s", got, imgB)
+	}
+	if _, err := os.Stat(filepath.Join(f.path, "included.yaml")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestComposeMigrationRequiresRollbackCompatibility(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		name := "unknown"
+		if explicit {
+			name = "explicitly compatible"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newComposeFixture(t)
+			f.extendDeploy(t, "      migrate: migrate\n")
+			wantImage, wantMessage := imgB, "migration compatibility is unknown"
+			if explicit {
+				f.extendDeploy(t, "      migrations: none\n")
+				wantImage, wantMessage = imgA, "rolled back to "
+			}
+			f.write(t, "new/app", imgB)
+			err := runDeploy(f.ctx, []string{"proj", "prod", "web"})
+			if err == nil || !strings.Contains(err.Error(), wantMessage) {
+				t.Fatalf("deploy = %v\n%s", err, f.out)
+			}
+			if got := f.read(t, "img/app"); got != wantImage {
+				t.Fatalf("app = %s, want %s", got, wantImage)
+			}
+		})
+	}
 }
 
 // compose `up` stops with an error when a dependency is unhealthy, after it

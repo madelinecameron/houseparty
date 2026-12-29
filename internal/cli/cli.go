@@ -46,9 +46,6 @@ type Context struct {
 	// the revision the service ran before ("" when unknown). Nil measures
 	// nothing.
 	LeadTime func(r history.Record, previous string) (*leadtime.Report, error)
-	// ChangedFiles lists the files changed between two commits of a GitHub
-	// repo, for deploy.migrations of a compose deploy. Nil lists nothing.
-	ChangedFiles func(repo, base, head string) ([]string, error)
 	// PushWatch sends a watch record to the metrics store. Nil sends nothing.
 	PushWatch func(history.Record) error
 	// WatchEvery is the pause between probes of deploy --watch. Zero means
@@ -66,8 +63,6 @@ type Context struct {
 
 	reg    *registry.Registry // lazily loaded
 	regErr error
-	// onBoxHost makes boxCommand run on this host instead of over ssh.
-	onBoxHost bool
 }
 
 // actionRegistry never authorizes an action from a partial registry, even
@@ -118,9 +113,6 @@ var commands = []*Command{
 	cmdDeploy, cmdHistory, cmdTags, cmdValidate, cmdCost, cmdProvenance, cmdMCP, cmdConfig, cmdImport,
 	cmdDev, cmdVerify,
 	cmdPreviews, cmdReap,
-	cmdRestartService,
-	cmdRestoreService,
-	cmdDeployService,
 }
 
 // Main is the entrypoint. It returns a process exit code.
@@ -245,7 +237,6 @@ func Main(args []string) int {
 		return metrics.PushDrain(context.Background(), nil, u, d)
 	}
 	ctx.LeadTime = githubLeadTime
-	ctx.ChangedFiles = githubChangedFiles
 	if err := cmd.Run(ctx, subArgs); err != nil {
 		// An empty message means the command already printed everything useful
 		// and only needs the exit code — `dev check` in CI, for instance.
@@ -269,7 +260,7 @@ func devRunnerArgs(args []string) bool {
 // A new command must explicitly opt in before it can accept the flag.
 func supportsPreview(name string, args []string) bool {
 	switch name {
-	case "join", "run", "deploy", "deploy-service", "restore-service", "restart-service", "provenance", "find", "ls", "validate", "previews", "tags", "history":
+	case "join", "run", "deploy", "provenance", "find", "ls", "validate", "previews", "tags", "history":
 		return true
 	case "config":
 		return len(args) == 0
@@ -388,7 +379,7 @@ func suggest(name string) string {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, ui.Bold("houseparty")+" — unify and operate your dev/prod infra over Tailscale")
+	fmt.Fprintln(w, ui.Bold("houseparty")+" — find, connect to and deploy services by name")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Usage: houseparty [global flags] <command> [args]")
 	fmt.Fprintln(w)

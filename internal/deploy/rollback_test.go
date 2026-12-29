@@ -239,7 +239,7 @@ func TestParseStackPrevious(t *testing.T) {
 		t.Error("an image that is not an id must be rejected")
 	}
 	cmd, err := PreviousCommand(stackService())
-	if err != nil || !strings.Contains(cmd[2], "docker compose ps -a -q |") || !strings.Contains(cmd[2], "config --services") {
+	if err != nil || !strings.Contains(cmd[2], "ids=$(docker compose ps -a -q)") || !strings.Contains(cmd[2], "config --services") {
 		t.Errorf("previous command = %v, %v", cmd, err)
 	}
 	if got := DescribePrevious("app=" + oldImage + ",preflight=" + oldImage2); got != "2 services' previous images" {

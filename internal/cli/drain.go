@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,27 +29,41 @@ const (
 	ExitDeferred = 7
 )
 
-// drainStep is the drain a restart or deploy runs on the box, under the
+// drainStep is the drain a deploy runs on the box, under the
 // deploy lock, before it stops the service.
 type drainStep struct {
 	ref     registry.Ref
 	restart *registry.Restart
-	// target is the unit or container watched for exiting by itself; a zero
-	// target watches nothing.
-	target restartTarget
+	// The unit or Compose service watched for exiting by itself.
+	unit, composeService, composePath string
 	// deferOnTimeout stops a deploy when wait ends with work still running.
-	// A repair restarts anyway.
 	deferOnTimeout bool
 }
 
-func newDrainStep(env *registry.Env, svc *registry.Service, target restartTarget, deferOnTimeout bool) *drainStep {
+var (
+	systemdServiceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._:-]*\.service$`)
+	composeServiceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+)
+
+func newDrainStep(env *registry.Env, svc *registry.Service, deferOnTimeout bool) *drainStep {
 	if !svc.Restart.Drains() {
 		return nil
 	}
-	return &drainStep{
+	d := &drainStep{
 		ref:     registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name},
-		restart: svc.Restart, target: target, deferOnTimeout: deferOnTimeout,
+		restart: svc.Restart, deferOnTimeout: deferOnTimeout,
 	}
+	switch svc.Deploy.Method {
+	case "compose":
+		if composeServiceName.MatchString(svc.Deploy.Service) {
+			d.composeService, d.composePath = svc.Deploy.Service, svc.Deploy.Path
+		}
+	case "files":
+		if svc.Logs != nil && systemdServiceName.MatchString(svc.Logs.Unit) {
+			d.unit = svc.Logs.Unit
+		}
+	}
+	return d
 }
 
 // probeCommand is the shell command that runs p on the box. post sends a POST
@@ -67,17 +82,16 @@ func probeCommand(p *registry.Probe, post bool) string {
 // exited is a shell condition that holds when the watched unit or container
 // has stopped by itself.
 func (d *drainStep) exited() string {
-	t := d.target
-	switch {
-	case t.unit == "":
-		return "false"
-	case t.dir == "":
-		read := shellquote.Join([]string{"systemctl", "show", "--property=ActiveState", "--value", "--", t.unit})
+	if d.unit != "" {
+		read := shellquote.Join([]string{"systemctl", "show", "--property=ActiveState", "--value", "--", d.unit})
 		return fmt.Sprintf(`case "$(%s </dev/null 2>/dev/null 9>&-)" in inactive|failed) true;; *) false;; esac`, read)
+	}
+	if d.composeService == "" {
+		return "false"
 	}
 	// Every replica must have stopped.
 	read := fmt.Sprintf(`cd %s && ids=$(docker compose ps -a -q %s) && [ -n "$ids" ] && docker inspect -f '{{.State.Status}}' $ids`,
-		shellquote.Quote(t.dir), shellquote.Quote(strings.TrimPrefix(t.unit, "compose:")))
+		shellquote.Quote(d.composePath), shellquote.Quote(d.composeService))
 	return fmt.Sprintf(`states=$( (%s) </dev/null 2>/dev/null 9>&-) && ! printf '%%s\n' "$states" | grep -Evq '^(exited|dead)$'`, read)
 }
 
@@ -96,8 +110,7 @@ const readyTrue = `^[[:space:]]*\{[[:space:]]*"ready"[[:space:]]*:[[:space:]]*tr
 
 // shell tells the service a restart is coming and waits until it is ready,
 // exits, or wait ends. A service that has already stopped is not drained.
-// Once drain is sent, the shell calls resume when it exits, however it exits;
-// a restart that went ahead clears that with keepDrained. It prints
+// Once drain is sent, the shell calls resume when it exits. It prints
 // "houseparty: drain <result> <seconds>" on stderr, where drainLog reads it.
 // A deploy that defers exits exitDrainDeferred.
 func (d *drainStep) shell() string {
@@ -142,23 +155,6 @@ func (l *boxLock) drainStep() *drainStep {
 		return nil
 	}
 	return l.drain
-}
-
-// budget is the most time shell can take, for a session that must outlast it.
-func (d *drainStep) budget() time.Duration {
-	if d == nil {
-		return 0
-	}
-	return d.restart.WaitOrDefault() + drainPoll + 3*drainAnswer
-}
-
-// keepDrained is the shell a restart runs once it went ahead: the new
-// process starts unpaused, so the shell no longer resumes on exit.
-func (d *drainStep) keepDrained() string {
-	if d == nil {
-		return ""
-	}
-	return "trap - EXIT HUP INT TERM; "
 }
 
 // drainLog passes stderr through and keeps the drain line shell prints.
