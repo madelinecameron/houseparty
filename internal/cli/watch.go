@@ -46,12 +46,11 @@ const (
 	ExitWatchFailed    = 6
 )
 
-// watchOpts are deploy's --watch, --notify and --work-ref.
+// watchOpts holds deploy flags.
 type watchOpts struct {
 	enabled  bool
 	window   time.Duration
 	all      bool
-	notify   []string
 	workRefs []string
 	prURL    string
 	// force restarts a draining service when its wait ends with work still
@@ -92,15 +91,6 @@ func parseWatchFlags(args *[]string) (watchOpts, error) {
 			o.enabled, o.window = true, d
 		case a == "--force":
 			o.force = true
-		case a == "--notify" || strings.HasPrefix(a, "--notify="):
-			v, err := value(&i, "--notify")
-			if err != nil {
-				return o, err
-			}
-			if v = strings.TrimSpace(v); v == "" || strings.HasPrefix(v, "-") || !strings.Contains(v, ":") {
-				return o, fmt.Errorf("--notify wants a Mailbox address like agent:<name>, got %q", v)
-			}
-			o.notify = append(o.notify, v)
 		case a == "--work-ref" || strings.HasPrefix(a, "--work-ref="):
 			v, err := value(&i, "--work-ref")
 			if err != nil {
@@ -127,8 +117,8 @@ func parseWatchFlags(args *[]string) (watchOpts, error) {
 			rest = append(rest, a)
 		}
 	}
-	if !o.enabled && (len(o.notify) > 0 || len(o.workRefs) > 0 || o.prURL != "") {
-		return o, errors.New("--notify, --work-ref and --pr-url only apply with --watch")
+	if !o.enabled && (len(o.workRefs) > 0 || o.prURL != "") {
+		return o, errors.New("--work-ref and --pr-url only apply with --watch")
 	}
 	*args = rest
 	return o, nil
@@ -166,9 +156,9 @@ type watched struct {
 	previous string // what ran before the deploy, read when it can roll back
 
 	streak      int
-	failures    []string // the last failing probe answers
-	unreachable bool     // the last probe found the box unreachable
-	healthy     bool     // the last probe completed successfully
+	lastFailure string
+	unreachable bool // the last probe found the box unreachable
+	healthy     bool // the last probe completed successfully
 
 	done         bool
 	result       string
@@ -191,7 +181,7 @@ func (ctx *Context) printWatchPlan(svc *registry.Service, o watchOpts) {
 }
 
 // watchAll probes every service of runs until the window ends, one window
-// for all of them, then records, reports and relays each result. A failing
+// for all of them, then records and reports each result. A failing
 // service is handled on its own; the rest keep being watched.
 func (ctx *Context) watchAll(runs []*watched, o watchOpts) error {
 	sig, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -238,7 +228,7 @@ loop:
 	code := 0
 	var summary []string
 	for _, w := range runs {
-		ctx.finishWatch(w, o, took)
+		ctx.finishWatch(w, took)
 		c := watchExitCode(w.result)
 		code = worseExit(code, c)
 		line := w.svc.Name + ": " + w.result
@@ -292,10 +282,7 @@ func (ctx *Context) watchTick(w *watched) {
 	}
 	w.unreachable = false
 	w.streak++
-	w.failures = append(w.failures, err.Error())
-	if len(w.failures) > watchFailStreak {
-		w.failures = w.failures[len(w.failures)-watchFailStreak:]
-	}
+	w.lastFailure = err.Error()
 	fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s unhealthy (%d/%d): %v", w.svc.Name, w.streak, watchFailStreak, err)))
 	if w.streak >= watchFailStreak {
 		ctx.watchFailed(w)
@@ -321,7 +308,7 @@ func (ctx *Context) boxReachable(svc *registry.Service) bool {
 // it opts in to rollback and still runs what this deploy shipped, revert it.
 func (ctx *Context) watchFailed(w *watched) {
 	svc := w.svc
-	reason := fmt.Sprintf("%d failed probes: %s", w.streak, w.failures[len(w.failures)-1])
+	reason := fmt.Sprintf("%d failed probes: %s", w.streak, w.lastFailure)
 	if ok, why := canRevert(svc); !ok {
 		w.end(history.ResultFailed, reason+"; no revert: "+why)
 		return
@@ -362,10 +349,8 @@ func (ctx *Context) watchFailed(w *watched) {
 	w.end(history.ResultRolledBack, reason+"; rolled back to "+short)
 }
 
-// finishWatch records a watch's result and relays it. A passed watch then
-// deletes the service's retired paths, removes a compose service's old
-// images and sends SHIPPED, which a deploy with --watch holds back until now.
-func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
+// finishWatch records the result before cleanup.
+func (ctx *Context) finishWatch(w *watched, took time.Duration) {
 	guarded := w.lock != nil && w.lock.restartUnit != ""
 	if guarded && w.result == history.ResultPassed {
 		if !w.healthy {
@@ -376,11 +361,6 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 	}
 	finished := now(ctx).UTC()
 	ctx.recordWatch(w.rec, w.result, w.reason, w.rolledBackTo, took, finished)
-	var excerpt []string
-	if w.result != history.ResultPassed {
-		excerpt = w.failures
-	}
-	ctx.notify(o.notify, newDeployResult(w.rec, w.result, w.reason, w.rolledBackTo, excerpt))
 	if guarded && w.lock.recovery != nil && w.result == history.ResultRollbackFailed {
 		ctx.writeRollbackEvidence(w.svc, w.lock, finished)
 	}
@@ -395,10 +375,9 @@ func (ctx *Context) finishWatch(w *watched, o watchOpts, took time.Duration) {
 	if cleansImages(w.svc, true) {
 		ctx.cleanImages(w.svc)
 	}
-	announceShipped(ctx, w.svc, w.rec)
 }
 
-// recordWatch appends the watch result and publishes the joined deploy and metric.
+// recordWatch appends the watch result and reports the metric.
 func (ctx *Context) recordWatch(dep history.Record, result, reason, rolledBackTo string, took time.Duration, finished time.Time) {
 	r := history.Record{
 		Kind:         history.KindWatch,
@@ -425,7 +404,6 @@ func (ctx *Context) recordWatch(dep history.Record, result, reason, rolledBackTo
 	if err := history.Append(history.Path(config.ConfigDir()), r); err != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn("could not record the watch in history: "+err.Error()))
 	}
-	ctx.publishDeploy(history.JoinWatch(dep, r))
 	if ctx.PushWatch != nil {
 		if err := ctx.PushWatch(r); err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn("could not push watch metrics: "+err.Error()))

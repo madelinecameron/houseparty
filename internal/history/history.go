@@ -85,7 +85,7 @@ const (
 	WatchUnfinished = "did_not_finish"
 )
 
-// Watch results, as a watch record and the --notify message carry them.
+// Watch results stored in deployment history.
 const (
 	ResultPassed         = "passed"
 	ResultFailed         = "failed"

@@ -1,6 +1,6 @@
 // Package metrics pushes one sample per deploy to a Prometheus-format import
-// endpoint such as VictoriaMetrics'. It is best effort: the deploy log and
-// poppy hold the record; this only feeds trends.
+// endpoint such as VictoriaMetrics'. The local log holds the record even when
+// optional metrics delivery fails.
 //
 // Each deploy writes two samples, both stamped with the deploy's start time:
 //

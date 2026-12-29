@@ -11,10 +11,8 @@ houseparty history acme prod web --local --json -n 5
 ```
 
 A dry run adds no record. Real deployments append to
-`~/.houseparty/deploys.jsonl` by default. If Poppy is on `PATH`, Houseparty
-can publish records through `poppy deploy-record` and combine local results
-with `poppy deploys`. Without that integration a teammate's deployment
-may be missing from your history.
+`~/.houseparty/deploys.jsonl` by default. The history is local to the machine that ran the deployment.
+A teammate's deployment on a different machine will have its own log.
 
 ## Read a record
 
@@ -57,24 +55,8 @@ record cannot confirm subsequent health. Look for a successful rollback
 watch or verified recovery action, then a later linked fix whose watch
 passed. See [timeline logic](../internal/history/recovery.go).
 
-## Notifications
-
-Set `notifier` in `~/.houseparty/config.yaml`. Use `backend: none` to
-disable delivery. The default Mailbox backend uses `MAILBOX_TOKEN` and
-`MAILBOX_URL` or the registered Mailbox service. A webhook destination
-must be trusted with deployment details.
-
-```yaml
-notifier:
-  backend: webhook
-  webhook_url: https://hooks.example.com/houseparty
-```
-
-A successful production deploy with `source.repo` can send `SHIPPED`.
-With a watch, delivery waits for success. Repeat `--notify <address>` for
-watch results, `--work-ref <ref>` for work links, and use `--pr-url` for
-the pull request. Delivery failure produces a warning. Check deployment
-history directly if a notification is missing.
+Use `--work-ref <ref>` with `deploy --watch` to attach work links, and
+`--pr-url` for the pull request. These references stay in the local log.
 
 ## Metrics
 

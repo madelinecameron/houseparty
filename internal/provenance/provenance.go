@@ -5,11 +5,6 @@
 // never runs a process or makes a request — the CLI does the I/O. That keeps
 // the logic unit-testable and lets --dry-run show exactly how each revision
 // would be read.
-//
-// This is Tier 1: houseparty alone, comparing the deployed SHA to the repo tip
-// (in-sync vs drifted). Exact ahead/behind counts and at-risk uncommitted work
-// need the commit graph and poppy's fleet state — that is Tier 2, and arrives
-// once the shared module lands.
 package provenance
 
 import (
@@ -43,11 +38,6 @@ type Result struct {
 	Drift    Drift  `json:"drift"`
 	Note     string `json:"note,omitempty"` // error or extra context (e.g. why unknown)
 
-	// WIP is the Tier 2 enrichment from poppy: at-risk source work for this
-	// service's repository across the fleet. Nil when poppy was not consulted or
-	// has no checkout of the repo; the concrete type is poppybridge.WIP, kept as
-	// any so this package stays free of the bridge dependency.
-	WIP any `json:"wip,omitempty"`
 }
 
 // Short abbreviates a full SHA to 12 chars for display, leaving short SHAs and

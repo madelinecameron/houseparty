@@ -20,10 +20,7 @@ import (
 
 type watchFixture struct {
 	*rollbackFixture
-	sent    []DeployResult
-	to      []string
-	shipped []Shipped
-	probes  int
+	probes int
 }
 
 // newWatchFixture deploys the good first commit without a watch, so a
@@ -38,12 +35,6 @@ func newWatchFixture(t *testing.T) *watchFixture {
 	f.commit(t, "good, again")
 	f.ctx.WatchEvery = 5 * time.Millisecond
 	f.ctx.BoxReachable = func(*registry.Service) bool { return true }
-	f.ctx.SendDeployResult = func(to string, m DeployResult) (string, error) {
-		f.to = append(f.to, to)
-		f.sent = append(f.sent, m)
-		return "", nil
-	}
-	f.ctx.SendShipped = func(m Shipped) error { f.shipped = append(f.shipped, m); return nil }
 	return f
 }
 
@@ -64,7 +55,7 @@ func (f *watchFixture) probeSequence(answers []bool, at map[int]func()) {
 
 func (f *watchFixture) deploy(t *testing.T, extra ...string) error {
 	t.Helper()
-	return runDeploy(f.ctx, append([]string{"proj", "prod", "job", "--notify", "agent:author"}, extra...))
+	return runDeploy(f.ctx, append([]string{"proj", "prod", "job"}, extra...))
 }
 
 func (f *watchFixture) joined(t *testing.T) history.Record {
@@ -96,18 +87,9 @@ func TestWatchPassesAfterACleanWindow(t *testing.T) {
 	if f.probes < 2 {
 		t.Errorf("probed %d times; the watch must keep probing until the window ends", f.probes)
 	}
-	if len(f.sent) != 1 || f.sent[0].Result != history.ResultPassed || f.to[0] != "agent:author" {
-		t.Fatalf("sent = %+v to %v", f.sent, f.to)
-	}
-	m, r := f.sent[0], f.joined(t)
-	if m.HistoryID != r.ID || m.Revision != f.commits[1] || m.Service != "proj/prod/job" || m.Environment != "prod" || m.HealthExcerpt != "" {
-		t.Errorf("message = %+v, deploy = %+v", m, r)
-	}
+	r := f.joined(t)
 	if r.Watch == nil || r.Watch.State != history.WatchDone || r.Watch.Result != history.ResultPassed {
 		t.Errorf("joined deploy = %+v", r)
-	}
-	if len(f.shipped) != 1 || f.shipped[0].HeadSHA != f.commits[1] {
-		t.Errorf("SHIPPED = %+v; a passed watch sends it once", f.shipped)
 	}
 	if got := deployResult(r); !strings.Contains(got, "watch passed") {
 		t.Errorf("history shows %q", got)
@@ -145,32 +127,21 @@ func TestWatchRollsBackAfterThreeFailuresInARow(t *testing.T) {
 	if _, err := os.Stat(old); err != nil {
 		t.Errorf("retire must not run after a rollback: %v", err)
 	}
-	if len(f.shipped) != 0 {
-		t.Errorf("SHIPPED = %+v; it must not be sent after a rollback", f.shipped)
-	}
-	if len(f.sent) != 1 {
-		t.Fatalf("sent = %+v", f.sent)
-	}
-	m, r := f.sent[0], f.joined(t)
-	if m.Result != history.ResultRolledBack || m.RolledBackTo != good || m.Revision != f.commits[2] ||
-		m.HistoryID != r.ID || m.WorkRef != "DD-12" || !strings.Contains(m.HealthExcerpt, "502 Bad Gateway") ||
-		!strings.Contains(m.Reason, "3 failed probes") {
-		t.Errorf("message = %+v", m)
+	r := f.joined(t)
+	if r.Revision != f.commits[2] || r.WorkRef != "DD-12" || r.Watch == nil || r.Watch.RolledBackTo != good || !strings.Contains(r.Watch.Reason, "3 failed probes") {
+		t.Fatalf("unexpected rollback record: %+v", r)
 	}
 	if r.Watch == nil || r.Watch.Result != history.ResultRolledBack {
 		t.Errorf("joined deploy = %+v", r)
 	}
 }
 
-func TestPassedWatchRetiresThenShips(t *testing.T) {
+func TestPassedWatchRetiresAfterHealthChecks(t *testing.T) {
 	f := newWatchFixture(t)
 	old := f.retiring(t)
 	f.probeSequence(nil, map[int]func(){1: func() {
 		if _, err := os.Stat(old); err != nil {
 			t.Errorf("retire ran before the watch passed: %v", err)
-		}
-		if len(f.shipped) != 0 {
-			t.Errorf("SHIPPED sent before the watch passed: %+v", f.shipped)
 		}
 	}})
 	if err := f.deploy(t, "--watch=30ms"); err != nil {
@@ -178,9 +149,6 @@ func TestPassedWatchRetiresThenShips(t *testing.T) {
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Errorf("retire must run once the watch passes: %v", err)
-	}
-	if len(f.shipped) != 1 {
-		t.Errorf("SHIPPED = %+v", f.shipped)
 	}
 }
 
@@ -195,8 +163,8 @@ func TestWatchOnAnUnreachableBoxIsInconclusive(t *testing.T) {
 	if got := f.read(t, "REVISION"); got != f.commits[1] {
 		t.Errorf("REVISION = %s; an unreachable box must not be reverted", got)
 	}
-	if f.sent[0].Result != history.ResultInconclusive || !strings.Contains(f.sent[0].Reason, "unreachable") {
-		t.Errorf("message = %+v", f.sent[0])
+	if f.joined(t).Watch.Result != history.ResultInconclusive || !strings.Contains(f.joined(t).Watch.Reason, "unreachable") {
+		t.Errorf("watch = %+v", f.joined(t).Watch)
 	}
 }
 
@@ -211,8 +179,8 @@ func TestWatchWithoutRollbackReportsAndKeepsTheRevision(t *testing.T) {
 	if got := f.read(t, "REVISION"); got != f.commits[1] {
 		t.Errorf("REVISION = %s; a service without deploy.rollback is not reverted", got)
 	}
-	if m := f.sent[0]; m.Result != history.ResultFailed || !strings.Contains(m.Reason, "deploy.rollback is off") || m.RolledBackTo != "" {
-		t.Errorf("message = %+v", m)
+	if m := f.joined(t).Watch; m.Result != history.ResultFailed || !strings.Contains(m.Reason, "deploy.rollback is off") || m.RolledBackTo != "" {
+		t.Errorf("watch = %+v", m)
 	}
 }
 
@@ -234,8 +202,8 @@ func TestWatchStandsDownWhenTheBoxRunsAnotherRevision(t *testing.T) {
 	if got := f.read(t, "after.log"); got != "untouched" {
 		t.Errorf("after.log = %q; a superseded watch must not roll back", got)
 	}
-	if m := f.sent[0]; !strings.Contains(m.Reason, "superseded") {
-		t.Errorf("message = %+v", m)
+	if m := f.joined(t).Watch; !strings.Contains(m.Reason, "superseded") {
+		t.Errorf("watch = %+v", m)
 	}
 }
 
@@ -265,8 +233,8 @@ func TestNewerDeployMarkerEndsTheOlderWatch(t *testing.T) {
 	if f.probes != 1 {
 		t.Errorf("probed %d times after the marker changed", f.probes)
 	}
-	if m := f.sent[0]; m.Reason != "superseded by newer0000000000" {
-		t.Errorf("message = %+v", m)
+	if m := f.joined(t).Watch; m.Reason != "superseded by newer0000000000" {
+		t.Errorf("watch = %+v", m)
 	}
 }
 
@@ -286,25 +254,12 @@ func TestRollbackRefusesWhenANewerDeployTookTheBox(t *testing.T) {
 	if got := f.read(t, "REVISION"); got != f.commits[1] {
 		t.Errorf("REVISION = %s; the guarded rollback must not run", got)
 	}
-	if m := f.sent[0]; !strings.Contains(m.Reason, "superseded") {
-		t.Errorf("message = %+v", m)
+	if m := f.joined(t).Watch; !strings.Contains(m.Reason, "superseded") {
+		t.Errorf("watch = %+v", m)
 	}
 }
 
-func TestFailedNotifyIsOnlyAWarning(t *testing.T) {
-	f := newWatchFixture(t)
-	f.ctx.SendDeployResult = func(string, DeployResult) (string, error) { return "", errors.New("MAILBOX_TOKEN is unset") }
-	f.probeSequence([]bool{false, false, false}, nil)
-	err := f.deploy(t, "--watch=5s")
-	if code := exitCode(err); code != ExitRolledBack {
-		t.Fatalf("exit %d, err = %v\n%s", code, err, f.out)
-	}
-	if !strings.Contains(f.out.String(), "could not send DEPLOY_RESULT to agent:author") {
-		t.Errorf("no warning:\n%s", f.out)
-	}
-}
-
-func TestFailedDeployWithWatchRelaysTheFailure(t *testing.T) {
+func TestFailedDeployWithWatchSkipsProbes(t *testing.T) {
 	f := newWatchFixture(t)
 	f.commit(t, "bad")
 	f.probeSequence(nil, nil)
@@ -315,9 +270,6 @@ func TestFailedDeployWithWatchRelaysTheFailure(t *testing.T) {
 	if f.probes != 0 {
 		t.Errorf("a failed deploy is not watched")
 	}
-	if len(f.sent) != 1 || f.sent[0].Result != history.ResultRolledBack || !strings.HasPrefix(f.sent[0].Reason, "deploy failed: ") {
-		t.Errorf("sent = %+v", f.sent)
-	}
 	if r := f.joined(t); r.Watch != nil {
 		t.Errorf("a failed deploy has no watch: %+v", r.Watch)
 	}
@@ -326,10 +278,10 @@ func TestFailedDeployWithWatchRelaysTheFailure(t *testing.T) {
 func TestDryRunPrintsTheWatchPlan(t *testing.T) {
 	f := newRollbackFixture(t)
 	f.ctx.DryRun = true
-	if err := runDeploy(f.ctx, []string{"proj", "prod", "job", "--watch=5m", "--notify", "agent:a"}); err != nil {
+	if err := runDeploy(f.ctx, []string{"proj", "prod", "job", "--watch=5m"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"then watches job health every 15s for 5m0s; 3 failed probes in a row roll it back", "then sends DEPLOY_RESULT to agent:a"} {
+	for _, want := range []string{"then watches job health every 15s for 5m0s; 3 failed probes in a row roll it back"} {
 		if !strings.Contains(f.out.String(), want) {
 			t.Errorf("dry run is missing %q:\n%s", want, f.out)
 		}
@@ -359,17 +311,12 @@ func TestParseWatchFlags(t *testing.T) {
 		in      []string
 		rest    []string
 		window  time.Duration
-		notify  []string
 		wantErr string
 	}{
 		{in: []string{"p", "prod", "--watch", "web"}, rest: []string{"p", "prod", "web"}, window: DefaultWatchWindow},
 		{in: []string{"--watch=5m", "p", "prod"}, rest: []string{"p", "prod"}, window: 5 * time.Minute},
-		{in: []string{"p", "--watch", "--notify", "agent:a", "--notify=role:b"}, rest: []string{"p"}, window: DefaultWatchWindow, notify: []string{"agent:a", "role:b"}},
 		{in: []string{"p"}, rest: []string{"p"}},
-		{in: []string{"p", "--notify", "agent:a"}, wantErr: "only apply with --watch"},
 		{in: []string{"--watch=soon"}, wantErr: "wants a duration"},
-		{in: []string{"--watch", "--notify", "--dry-run"}, wantErr: "wants a Mailbox address"},
-		{in: []string{"--watch", "--notify"}, wantErr: "needs a value"},
 	}
 	for _, c := range cases {
 		args := append([]string(nil), c.in...)
@@ -384,8 +331,8 @@ func TestParseWatchFlags(t *testing.T) {
 			t.Errorf("%v: %v", c.in, err)
 			continue
 		}
-		if strings.Join(args, " ") != strings.Join(c.rest, " ") || o.window != c.window || strings.Join(o.notify, ",") != strings.Join(c.notify, ",") {
-			t.Errorf("%v: rest %v window %v notify %v", c.in, args, o.window, o.notify)
+		if strings.Join(args, " ") != strings.Join(c.rest, " ") || o.window != c.window {
+			t.Errorf("%v: rest %v window %v", c.in, args, o.window)
 		}
 	}
 }
@@ -410,15 +357,6 @@ func TestWatchExitCodes(t *testing.T) {
 	}
 }
 
-func TestHealthExcerptKeepsTheNewestKilobyte(t *testing.T) {
-	got := healthExcerpt([]string{strings.Repeat("a", 2000), "newest"})
-	if len(got) != maxExcerpt || !strings.HasSuffix(got, "\nnewest") {
-		t.Errorf("excerpt is %d bytes, ends %q", len(got), got[len(got)-10:])
-	}
-}
-
-// The locked shell writes the marker for a deploy and, for a rollback,
-// refuses with exitSuperseded once the marker names another deploy.
 func TestLockedShellMarksAndGuards(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	l := &boxLock{key: "p.prod.web", service: "p/prod/web", deployID: "aaa", revision: "rev1"}
@@ -452,34 +390,22 @@ func TestLockedShellMarksAndGuards(t *testing.T) {
 	}
 }
 
-func TestWatchPublishesSameAttemptWithWorkLinks(t *testing.T) {
+func TestWatchPreservesWorkLinks(t *testing.T) {
 	f := newWatchFixture(t)
 	f.probeSequence(nil, nil)
-	var published []history.Record
-	f.ctx.PublishDeploy = func(record history.Record) error {
-		published = append(published, record)
-		return nil
-	}
-
 	issue := "https://github.com/example/service/issues/31"
 	another := "https://github.com/example/service/issues/32"
 	pr := "https://github.com/example/service/pull/43"
 	if err := f.deploy(t, "--watch=35ms", "--work-ref", issue, "--work-ref", another, "--pr-url", pr); err != nil {
 		t.Fatal(err)
 	}
-	if len(published) != 2 {
-		t.Fatalf("published %d records, want one pending and one completed snapshot", len(published))
-	}
-	pending, complete := published[0], published[1]
-	if pending.ID == "" || pending.ID != complete.ID || pending.ID != f.sent[0].HistoryID ||
-		pending.Watch.State != history.WatchWatching || complete.Watch.Result != history.ResultPassed ||
-		complete.Watch.FinishedAt == nil || !pending.Time.Equal(complete.Time) ||
-		complete.IsWatch() || !complete.OK {
-		t.Fatalf("pending=%+v complete=%+v mail=%+v", pending, complete, f.sent)
+	complete := f.joined(t)
+	if complete.ID == "" || complete.Watch == nil || complete.Watch.Result != history.ResultPassed || complete.Watch.FinishedAt == nil || !complete.OK {
+		t.Fatalf("complete=%+v", complete)
 	}
 	if complete.WorkRef != issue || complete.PRURL != pr || len(complete.WorkRefs) != 2 ||
-		complete.WorkRefs[1] != another || f.sent[0].WorkRef != issue || f.sent[0].PRURL != pr {
-		t.Fatalf("links lost or replaced: %+v mail=%+v", complete, f.sent)
+		complete.WorkRefs[1] != another {
+		t.Fatalf("links lost or replaced: %+v", complete)
 	}
 }
 

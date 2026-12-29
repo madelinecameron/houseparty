@@ -180,18 +180,18 @@ func TestRollbackFailedWatchAttestsTheExactPublishedAttempt(t *testing.T) {
 		Watch: &history.Watch{State: history.WatchWatching},
 	}
 	var published history.Record
-	watch.ctx.PublishDeploy = func(r history.Record) error {
+	watch.ctx.PushWatch = func(r history.Record) error {
 		if got := fixtureRead(t, f.evidence); got != expectedRecovery("pending") {
 			t.Fatalf("published watch after the evidence write: %q", got)
 		}
-		published = r
+		published = history.JoinWatch(rec, r)
 		return nil
 	}
 	run := &watched{
 		svc: svc, rec: rec, lock: f.lock, done: true,
 		result: history.ResultRollbackFailed, reason: "fixture rollback failure",
 	}
-	watch.ctx.finishWatch(run, watchOpts{}, time.Second)
+	watch.ctx.finishWatch(run, time.Second)
 	if published.Watch == nil || published.Watch.Result != history.ResultRollbackFailed ||
 		published.Watch.FinishedAt == nil || published.ID != guardDeploy {
 		t.Fatalf("published watch = %+v", published)
