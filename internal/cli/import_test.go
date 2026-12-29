@@ -1,12 +1,68 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/providers"
 	"github.com/madelinecameron/houseparty/internal/registry"
 )
+
+func TestImportApplyReportsWriteErrorsAfterProgress(t *testing.T) {
+	bin := t.TempDir()
+	aws := `#!/bin/sh
+case "$1" in
+  ec2) printf '%s\n' '{"Reservations":[{"Instances":[{"InstanceId":"i-1","Tags":[{"Key":"Name","Value":"acme-prod-worker"}]},{"InstanceId":"i-2","Tags":[{"Key":"Name","Value":"beta-prod-worker"}]}]}]}' ;;
+  rds) printf '%s\n' '{"DBInstances":[]}' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "aws"), []byte(aws), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("HOUSEPARTY_AWS_PROFILES", "fixture")
+	t.Setenv("HOUSEPARTY_AWS_REGIONS", "us-east-1")
+
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			ctx, path, before := registrationContext(t)
+			ctx.JSON = format == "json"
+			lock := filepath.Join(filepath.Dir(path), ".prod.yaml.lock")
+			if err := os.WriteFile(lock, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := runImport(ctx, []string{"aws", "--apply"})
+			if err == nil || !strings.Contains(err.Error(), "registration lock") {
+				t.Fatalf("apply returned %v", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != before {
+				t.Fatalf("locked manifest changed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(ctx.Cfg.RegistryPath, "beta", "prod.yaml")); err != nil {
+				t.Fatalf("the second environment was not applied: %v", err)
+			}
+			out := ctx.Out.(*bytes.Buffer)
+			if ctx.JSON {
+				var plan importPlan
+				if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
+					t.Fatal(err)
+				}
+				if len(plan.Imported) != 2 || plan.Imported[0].Applied || !plan.Imported[1].Applied {
+					t.Fatalf("import plan = %+v", plan)
+				}
+			} else if !strings.Contains(out.String(), "written") || !strings.Contains(out.String(), "skipped") {
+				t.Fatalf("apply did not report progress: %s", out.String())
+			}
+		})
+	}
+}
 
 func TestParseResourceName(t *testing.T) {
 	cases := []struct {

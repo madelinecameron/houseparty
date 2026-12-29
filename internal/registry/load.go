@@ -1,7 +1,10 @@
 package registry
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -116,11 +119,22 @@ func loadFile(path string) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeManifest(data, path)
+}
+
+func decodeManifest(data []byte, path string) (*Env, error) {
 	var env Env
-	dec := yaml.NewDecoder(strings.NewReader(string(data)))
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true) // surface typos in field names rather than silently dropping
 	if err := dec.Decode(&env); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("parse: %w", err)
+		}
+		return nil, fmt.Errorf("parse: expected a single YAML document")
 	}
 	env.SourceFile = path
 	if err := env.Validate(); err != nil {
