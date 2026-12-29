@@ -9,39 +9,59 @@ import (
 	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
-// Tool naming and classification
-//
-// Every tool is named houseparty_<family>_<operation>, and every description
-// opens with one of three class markers so an agent can tell what a call will
-// do before it makes it:
-//
-//	[read]  observes; changes nothing, anywhere.
-//	[plan]  returns a command for the caller to run; changes nothing itself.
-//	[act]   changes something — a manifest, a running process, a stored file.
-//
-// The marker is the contract, not the name: an earlier catalog encoded it in
-// suffixes (_command, _plan) on two tools and nowhere else, which meant the
-// other seven had to be guessed at.
-//
-// A verb enum appears only where the operations are genuinely the same call
-// with a different string (houseparty_dev_run). Operations with different
-// arguments get their own tool.
 const (
 	classRead = "[read] "
 	classPlan = "[plan] "
 	classAct  = "[act] "
 )
 
-// toolDefs returns the MCP tool catalog with JSON Schemas.
-func toolDefs() []map[string]any {
+func (s *Server) authorizeTool(name string) error {
+	p := s.Permissions
+	switch name {
+	case "houseparty_ls", "houseparty_find", "houseparty_join", "houseparty_deploy",
+		"houseparty_provenance", "houseparty_previews", "houseparty_reap":
+		return nil
+	case "houseparty_register":
+		if p.RegistryWrites {
+			return nil
+		}
+		return fmt.Errorf("%s requires --allow-registry-writes", name)
+	case "houseparty_dev_run":
+		if p.LocalExec {
+			return nil
+		}
+		return fmt.Errorf("%s requires --allow-local-exec", name)
+	case "houseparty_dev_list", "houseparty_dev_check":
+		if p.WorktreeReads {
+			return nil
+		}
+		return fmt.Errorf("%s requires --allow-worktree-reads", name)
+	case "houseparty_status", "houseparty_cost":
+		if p.LiveInventory {
+			return nil
+		}
+		return fmt.Errorf("%s requires --allow-live-inventory", name)
+	default:
+		return fmt.Errorf("unknown tool %q", name)
+	}
+}
+
+// toolDefs lists the tools this server can dispatch and their JSON schemas.
+func (s *Server) toolDefs() []map[string]any {
 	defs := append(registryToolDefs(), devToolDefs()...)
+	enabled := make([]map[string]any, 0, len(defs))
 	for _, def := range defs {
+		name, _ := def["name"].(string)
+		if s.authorizeTool(name) != nil {
+			continue
+		}
 		description, _ := def["description"].(string)
 		def["annotations"] = map[string]any{
 			"readOnlyHint": strings.HasPrefix(description, classRead) || strings.HasPrefix(description, classPlan),
 		}
+		enabled = append(enabled, def)
 	}
-	return defs
+	return enabled
 }
 
 func registryToolDefs() []map[string]any {
@@ -54,7 +74,7 @@ func registryToolDefs() []map[string]any {
 		},
 		{
 			"name":        "houseparty_find",
-			"description": classRead + "Get full details for an environment, or a single service, including hosts, connect method, deploy config, and secret pointers (never secret values). Project/env/service may be unambiguous prefixes.",
+			"description": classRead + "Look up an environment or service, including service names, roles, hosts, connection methods and lifecycle status. Project/env/service may be unambiguous prefixes.",
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
 		{
@@ -81,13 +101,13 @@ func registryToolDefs() []map[string]any {
 		},
 		{
 			"name":        "houseparty_join",
-			"description": classPlan + "Return the exact command to connect to a service (tailscale ssh / render ssh / psql / redis-cli), with any secret redacted. Does NOT connect — the caller runs it. Omit service to target the env's primary box.",
-			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
+			"description": classPlan + "Plan a connection using exact project, environment and service names. Omit service to use an unambiguous primary service. Secret values are redacted.",
+			"inputSchema": actionPlanSchema(false),
 		},
 		{
 			"name":        "houseparty_deploy",
-			"description": classPlan + "Return the deploy command(s) for a service or an entire env. Does NOT deploy — the caller runs it. Omit service to plan every deployable service.",
-			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
+			"description": classPlan + "Plan a deployment using exact project, environment and service names. Set all=true without a service name to plan every deployable service in the environment.",
+			"inputSchema": actionPlanSchema(true),
 		},
 		{
 			"name":        "houseparty_cost",
@@ -100,18 +120,13 @@ func registryToolDefs() []map[string]any {
 			"inputSchema": obj(props{"project": str, "env": str, "service": str}, []string{"project", "env"}),
 		},
 		{
-			"name":        "houseparty_fleet",
-			"description": classRead + "Reconcile the workplace toolchain contract (which tools/versions every machine should carry) against what each machine reports installed via poppy. Reports per-machine drift: behind, missing, ahead, or unmanaged tools. Requires workplace-protocols.yaml; the installed side needs poppy on PATH. Takes no arguments.",
-			"inputSchema": obj(props{}, nil),
-		},
-		{
 			"name":        "houseparty_previews",
 			"description": classRead + "List declared preview expiry and automatic reaping policy. Optionally return expired previews only.",
 			"inputSchema": obj(props{"expired": map[string]any{"type": "boolean"}}, nil),
 		},
 		{
 			"name":        "houseparty_reap",
-			"description": classPlan + "Return exact commands for expired preview cleanup. A named preview may be manual; bulk mode returns only previews with auto_reap enabled. Does NOT execute them.",
+			"description": classPlan + "List expired previews selected for cleanup. Bulk mode selects only previews with auto_reap enabled. No commands are returned or run.",
 			"inputSchema": obj(props{"project": str, "env": str, "expired": map[string]any{"type": "boolean"}}, nil),
 		},
 	}
@@ -125,6 +140,17 @@ func obj(properties props, required []string) map[string]any {
 		m["required"] = required
 	}
 	return m
+}
+
+func actionPlanSchema(bulk bool) map[string]any {
+	name := map[string]any{"type": "string", "minLength": 1}
+	properties := props{"project": name, "env": name, "service": name}
+	if bulk {
+		properties["all"] = map[string]any{"type": "boolean"}
+	}
+	schema := obj(properties, []string{"project", "env"})
+	schema["additionalProperties"] = false
+	return schema
 }
 
 func enumStr(vals ...string) map[string]any {

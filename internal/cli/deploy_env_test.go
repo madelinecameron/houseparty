@@ -32,7 +32,7 @@ func TestInventoryRejectsCredentialsInDeployEnv(t *testing.T) {
 		if err := s.Serve(strings.NewReader(input), &response); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(response.String(), "deploy.env") || strings.Contains(response.String(), value) {
+		if !strings.Contains(response.String(), "houseparty validate") || strings.Contains(response.String(), value) {
 			t.Fatalf("unexpected MCP response %q", response.String())
 		}
 	}

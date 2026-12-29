@@ -50,7 +50,8 @@ stops the project to exercise its behavior. It tests immediate readiness,
 repeated startup and repeated shutdown.
 
 `houseparty dev init` writes a Makefile and supporting files.
-`--register` also updates the registry. Review the inferred template
+`--register` creates a new development manifest. Existing manifests are
+protected even with `--force`. Review the inferred template
 before accepting it.
 
 | Template | When to use it |
@@ -86,7 +87,8 @@ reset can leave stale entries. Use the least-privileged test account
 and keep credentials out of shared shell history and logs.
 
 For OAuth-only applications, use a development identity provider or a
-dedicated test account. Review [MCP access](mcp.md) before exposing
-stored logins to a client.
+dedicated test account. The CLI stores passwords and optional two-factor
+seeds in an owner-only JSON file in plain text. `HOUSEPARTY_HOME` selects
+a separate `auth.json` in that directory. [MCP](mcp.md) has no login tools.
 
 [Commands](commands.md) · [Security](../SECURITY.md)

@@ -1,43 +1,55 @@
 # Use Houseparty from an MCP client
 
-Houseparty can run as a local Model Context Protocol (MCP) server over
-standard input and output. You can use the CLI independently of MCP.
-
-**Connect only a trusted client.** Some tools run commands in a checkout,
-change manifests or return saved development credentials. The tool
-classes describe behavior. Enforce permissions in your client and
-operating environment.
+Houseparty runs as a local Model Context Protocol (MCP) server over
+standard input and output. By default, it reads the registry and returns
+catalog entries and plans. Use a trusted client and registry.
 
 ## Start with the fictional registry
 
-Build the CLI with `make build`. Configure your client's stdio server
-entry with the absolute path to `bin/houseparty`. Use the arguments
-`--registry`, the absolute path to `examples/registry` and `mcp` in that
-order. Use a separate `HOUSEPARTY_HOME` and limit inherited credentials.
+Build the CLI with `make build`. Set your client's stdio command to
+the absolute path to `bin/houseparty`. Pass these three arguments in order.
+
+```text
+--registry /absolute/path/to/examples/registry mcp
+```
 
 Start with `houseparty_ls` and `houseparty_find` for `acme/prod`.
 Ask `houseparty_join` for the plan for `web`. Expect a Tailscale SSH
-command. The server returns the plan without opening a terminal.
-Even with example manifests, live inventory tools can use locally
-available provider credentials.
+command that you can review and run yourself.
 
-## Tools and effects
+## Default tools
 
-| Class | Tools | Scope |
+| Tools | Effect |
+| --- | --- |
+| `houseparty_ls`, `houseparty_find` | Registry catalog including service identities, destinations and lifecycle status |
+| `houseparty_previews` | Preview expiry and automatic cleanup policy |
+| `houseparty_join`, `houseparty_deploy` | Connection and deployment plans |
+| `houseparty_provenance`, `houseparty_reap` | Revision lookup and preview cleanup plans |
+
+For `houseparty_deploy`, pass exact project and environment names and
+either a service name or `"all": true`. Deployment and cleanup plans
+identify targets without returning scripts, hooks or cleanup arguments.
+Use the CLI to inspect the actual commands locally. Secret references
+stay unresolved. Keep credentials out of literal manifest values.
+
+If registry validation fails, run `houseparty validate` locally for details.
+
+## Optional tools
+
+Add each flag after `mcp` in the server launch arguments. The server
+uses these permissions for both `tools/list` and direct `tools/call`
+requests.
+
+| Flag | Tools | Effect |
 | --- | --- | --- |
-| Read | `houseparty_ls`, `houseparty_find`, `houseparty_previews` | Registry details, ordinary environment values and preview expiry |
-| Read | `houseparty_status`, `houseparty_cost`, `houseparty_fleet` | Live inventory, costs and installed tools where configured |
-| Read | `houseparty_dev_list`, `houseparty_dev_check` | Working copies and development checks |
-| Read | `houseparty_auth_get` | **Stored development password and any TOTP seed** |
-| Plan | `houseparty_join`, `houseparty_deploy` | Connection and deployment commands |
-| Plan | `houseparty_provenance`, `houseparty_reap` | How to read a revision or clean up a preview |
-| Act | `houseparty_register` | Write a registry manifest |
-| Act | `houseparty_dev_run` | Execute a project command in a local checkout |
-| Act | `houseparty_auth_add`, `houseparty_auth_worked` | Create or update login cache entries |
+| `--allow-registry-writes` | `houseparty_register` | Add new services to a valid registry. Edit existing services directly in Git. |
+| `--allow-worktree-reads` | `houseparty_dev_list`, `houseparty_dev_check` | Inspect local working copies and read their development contracts |
+| `--allow-local-exec` | `houseparty_dev_run` | Run a supported Make target for one named project with the server process’s environment and filesystem access |
+| `--allow-live-inventory` | `houseparty_status`, `houseparty_cost` | Query configured services and provider APIs using available credentials. May invoke native inventory clients such as Tailscale and AWS |
 
-Review plans before running them. An MCP client with its own shell
-access can also execute commands outside these tools. Limit access to
-the working copies and accounts it needs. Use disposable development
-accounts and review what the client stores in its logs.
+Development login management is available through `houseparty dev auth`
+in the CLI. `HOUSEPARTY_HOME` selects an isolated `auth.json` for the
+CLI. With that variable unset, the CLI honors `HOUSEPARTY_AUTH_FILE` or
+uses the OS user config directory.
 
 [Core tool definitions](../internal/mcp/tools.go) · [Development tools](../internal/mcp/devtools.go) · [Security](../SECURITY.md)

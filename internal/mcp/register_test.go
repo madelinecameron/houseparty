@@ -10,7 +10,7 @@ import (
 
 func TestRegisterViaMCPCannotReplaceService(t *testing.T) {
 	s := testServer(t)
-
+	s.Permissions.RegistryWrites = true
 	path := filepath.Join(s.Cfg.RegistryPath, "acme", "prod.yaml")
 	before, err := os.ReadFile(path)
 	if err != nil {

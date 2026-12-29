@@ -9,11 +9,9 @@
 // git would buy nothing and add a key-management story to something that is
 // cheaper to recreate than to protect.
 //
-// So this is a plain file in the user config directory (~/.config/houseparty
-// on Linux, ~/Library/Application Support/houseparty on macOS; override with
-// HOUSEPARTY_AUTH_FILE), mode 0600, never committed. A fresh machine has no credentials, the agent signs up through the
-// app's own registration flow, and records what it used. That is the whole
-// lifecycle.
+// The cache is a private JSON file, mode 0600. HOUSEPARTY_HOME selects
+// auth.json in that directory. Otherwise HOUSEPARTY_AUTH_FILE can select
+// a file, with the OS user config directory as the default.
 //
 // # Why it must be easy to disbelieve
 //
@@ -99,6 +97,9 @@ type Store struct {
 
 // DefaultPath is where the store lives when nothing overrides it.
 func DefaultPath() (string, error) {
+	if dir := os.Getenv("HOUSEPARTY_HOME"); dir != "" {
+		return filepath.Join(dir, "auth.json"), nil
+	}
 	if p := os.Getenv("HOUSEPARTY_AUTH_FILE"); p != "" {
 		return p, nil
 	}
