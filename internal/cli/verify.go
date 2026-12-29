@@ -30,7 +30,7 @@ and runs ` + "`make verify`" + ` (or ` + "`make verify-full`" + ` with --full) w
 child's environment only. The database is dropped on every exit path.
 
   houseparty verify                          # find the project from origin
-  houseparty verify --full widgets web   # name the project and service
+  houseparty verify --full gpt-dresser web   # name the project and service
   houseparty verify --full --status owner/repo@<sha>
   houseparty verify --sweep                  # drop old leftover databases
 

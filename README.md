@@ -1369,8 +1369,8 @@ forms, exactly as a person does, and `houseparty auth` remembers what it used:
 
 ```sh
 houseparty dev auth get acme      # least-privileged seat by default
-houseparty dev auth add acme agent@example.invalid <password> --role member
-houseparty dev auth worked acme agent@example.invalid
+houseparty dev auth add acme agent@dev.local <password> --role member
+houseparty dev auth worked acme agent@dev.local
 houseparty dev auth list
 ```
 

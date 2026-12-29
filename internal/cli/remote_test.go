@@ -122,7 +122,7 @@ func TestRunCommandArgumentsArriveIntact(t *testing.T) {
 	}
 }
 
-// With deploy.path missing on the box, `cd path && tmp=; ...` skipped
+// #139: with deploy.path missing on the box, `cd path && tmp=; ...` skipped
 // only the first step and wrote app.env and the deploy files into the login
 // directory, then ran compose there. The script has to stop at the cd.
 func TestRemoteShellStopsWhenThePathIsMissing(t *testing.T) {
