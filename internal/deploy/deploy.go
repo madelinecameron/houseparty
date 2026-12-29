@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/registry"
 )
 
@@ -55,6 +56,12 @@ func Build(svc *registry.Service) (*Plan, error) {
 	}
 	switch d.Method {
 	case "compose":
+		if !svc.Shellable() {
+			return nil, fmt.Errorf("service %q needs an SSH connection for a compose deploy", svc.Name)
+		}
+		if _, err := connect.Build(svc, connect.Options{}); err != nil {
+			return nil, err
+		}
 		// docker compose pull + up -d, executed on the target box via ssh. When
 		// deploy.service names a compose service, only that container is pulled and
 		// recreated — several registry services usually share one compose file.

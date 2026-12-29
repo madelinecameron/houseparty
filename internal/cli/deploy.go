@@ -23,18 +23,22 @@ import (
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
+const deployTargetUsage = "<project> <env> (<service> | --all)"
+
 var cmdDeploy = &Command{
 	Name:  "deploy",
-	Args:  "<project> <env> [service] [--force] [--watch[=<dur>]] [--notify <address>]...",
+	Args:  deployTargetUsage + " [--force] [--watch[=<dur>]] [--notify <address>]...",
 	Short: "Deploy a service (or every deployable service in an env)",
 	Long: `Run the deploy method declared on a service: docker compose (over ssh on the
 target box), a Render deploy, a custom script, or files (a git archive of
-origin/<branch> unpacked on the box). With no service, deploy every
-service in the env that declares a deploy config.
+origin/<branch> unpacked on the box). Use exact project, environment,
+and service names. Use --all to deploy every service in the environment
+that declares a deploy config.
 
 Always preview first:
 
-  houseparty deploy acme prod --dry-run
+  houseparty deploy acme prod web --dry-run
+  houseparty deploy acme prod --all --dry-run
   houseparty deploy acme prod web
 
 Deploy and rollback take a per-service lock on the box (flock), and each
@@ -82,22 +86,24 @@ func runDeploy(ctx *Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	m, err := ctx.resolve(args, "optional")
+	wantArgs := 3
+	if wo.all {
+		wantArgs = 2
+	}
+	if err := actionArgs(args, "houseparty deploy "+deployTargetUsage, wantArgs, wantArgs); err != nil {
+		return err
+	}
+	reg, err := ctx.actionRegistry()
 	if err != nil {
 		return err
 	}
-	var targets []*registry.Service
-	if m.Service != nil {
-		targets = []*registry.Service{m.Service}
-	} else {
-		for _, s := range m.Env.Services {
-			if s.Deploy != nil {
-				targets = append(targets, s)
-			}
-		}
-		if len(targets) == 0 {
-			return fmt.Errorf("%s has no services with a deploy config", m.Env.Key())
-		}
+	service := ""
+	if !wo.all {
+		service = args[2]
+	}
+	env, targets, err := reg.DeployTargets(args[0], args[1], service, wo.all)
+	if err != nil {
+		return err
 	}
 	if wo.enabled {
 		for _, svc := range targets {
@@ -107,25 +113,38 @@ func runDeploy(ctx *Context, args []string) error {
 		}
 	}
 
-	// Every secret and file for every target is resolved and read before any
-	// box is touched, so a bad pointer cannot leave an env half deployed.
 	plans := make([]*deploy.Plan, len(targets))
-	stdins := make([][]byte, len(targets))
 	for i, svc := range targets {
 		plan, err := deploy.Build(svc)
 		if err != nil {
-			return fmt.Errorf("deploy %s: %w", svc.Name, err)
+			return fmt.Errorf("deploy %s/%s: %w", env.Key(), svc.Name, err)
 		}
 		plans[i] = plan
-		if !plan.HasStdin() || ctx.DryRun {
+	}
+
+	out := ctx.Err
+	if ctx.DryRun {
+		out = ctx.Out
+	}
+	fmt.Fprintf(out, "# Deploy targets (%d)\n", len(targets))
+	for _, svc := range targets {
+		fmt.Fprintf(out, "# %s/%s (%s)\n", env.Key(), svc.Name, svc.Deploy.Method)
+	}
+
+	// Prepare every target's inputs before connecting to the first box.
+	stdins := make([][]byte, len(targets))
+	for i, plan := range plans {
+		if ctx.DryRun || !plan.HasStdin() {
 			continue
 		}
+		svc := targets[i]
 		if a := plan.Archive; a != nil {
 			if err := a.Fetch(runGit); err != nil {
 				return fmt.Errorf("deploy %s: nothing was changed on %s: %w", svc.Name, svc.Host, err)
 			}
 		}
-		if stdins[i], err = plan.RenderStdin(ctx.Resolver, os.ReadFile); err != nil {
+		stdins[i], err = plan.RenderStdin(ctx.Resolver, os.ReadFile)
+		if err != nil {
 			return fmt.Errorf("deploy %s: nothing was changed on %s: %w", svc.Name, svc.Host, err)
 		}
 	}
@@ -135,15 +154,14 @@ func runDeploy(ctx *Context, args []string) error {
 	if restartErr != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn(restartErr.Error()))
 	}
-	reg, _ := ctx.Registry()
 	var deferred error
 	for i, svc := range targets {
 		start := now(ctx)
-		lock := newBoxLock(m.Env, svc, deployID(m.Env, svc, start))
-		lock.setRestart(restarts.target(reg, m.Env, svc))
+		lock := newBoxLock(env, svc, deployID(env, svc, start))
+		lock.setRestart(restarts.target(reg, env, svc))
 		if plans[i].Remote != nil {
-			ref := registry.Ref{Project: m.Env.Project, Env: m.Env.Env, Service: svc.Name}.String()
-			lock.drain = newDrainStep(m.Env, svc, restarts.unitOf(ref, svc), !wo.force)
+			ref := registry.Ref{Project: env.Project, Env: env.Env, Service: svc.Name}.String()
+			lock.drain = newDrainStep(env, svc, restarts.unitOf(ref, svc), !wo.force)
 		}
 		if a := plans[i].Archive; a != nil {
 			lock.revision = a.Rev
@@ -202,7 +220,7 @@ func runDeploy(ctx *Context, args []string) error {
 		if wo.enabled && err == nil {
 			opts.Watch = &history.Watch{State: history.WatchWatching, Until: now(ctx).Add(wo.window + watchGrace).UTC()}
 		}
-		rec, _ := recordDeploy(ctx, m.Env, svc, plans[i], start, err, rolledBackTo, rolledBack, opts)
+		rec, _ := recordDeploy(ctx, env, svc, plans[i], start, err, rolledBackTo, rolledBack, opts)
 		if err != nil {
 			if wo.enabled {
 				ctx.relayDeployFailure(wo, rec, err, rolledBackTo, rolledBack, runs)

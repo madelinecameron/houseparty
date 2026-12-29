@@ -164,7 +164,7 @@ func runVerify(ctx *Context, args []string) error {
 	if err != nil {
 		return setupFailure(err)
 	}
-	reg, err := ctx.Registry()
+	reg, err := ctx.actionRegistry()
 	if err != nil {
 		return setupFailure(err)
 	}

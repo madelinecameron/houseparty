@@ -117,6 +117,8 @@ exit 0
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	manifest := `project: proj
 env: prod
+machines:
+  - {name: core-box, class: internal, provider: physical}
 services:
   - name: web
     role: app

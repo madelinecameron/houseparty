@@ -43,3 +43,23 @@ func TestDevInitForcePreservesRegistry(t *testing.T) {
 		t.Fatalf("existing manifest changed: %v", err)
 	}
 }
+
+func TestDevRefusesAmbiguousWorkingCopies(t *testing.T) {
+	root := t.TempDir()
+	for _, env := range []string{"dev", "staging"} {
+		data := "project: demo\nenv: " + env + "\ndev: {path: .}\nservices: [{name: app, role: app, connect: ssh, host: demo.example}]\n"
+		if err := os.WriteFile(filepath.Join(root, env+".yaml"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(root)
+	ctx := &Context{Cfg: &config.Config{RegistryPath: root}, Out: io.Discard, Err: io.Discard, DryRun: true}
+	if _, err := ctx.actionRegistry(); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"up", "demo"}, {"down"}, {"test", "demo", "extra"}} {
+		if err := runDev(ctx, args); err == nil {
+			t.Errorf("accepted ambiguous target %q", args)
+		}
+	}
+}

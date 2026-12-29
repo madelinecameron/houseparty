@@ -50,6 +50,7 @@ const (
 type watchOpts struct {
 	enabled  bool
 	window   time.Duration
+	all      bool
 	notify   []string
 	workRefs []string
 	prURL    string
@@ -79,9 +80,8 @@ func parseWatchFlags(args *[]string) (watchOpts, error) {
 	for i := 0; i < len(in); i++ {
 		a := in[i]
 		switch {
-		case a == "--":
-			rest = append(rest, in[i:]...)
-			i = len(in)
+		case a == "--all":
+			o.all = true
 		case a == "--watch":
 			o.enabled, o.window = true, DefaultWatchWindow
 		case strings.HasPrefix(a, "--watch="):
@@ -121,6 +121,8 @@ func parseWatchFlags(args *[]string) (watchOpts, error) {
 				return o, errors.New("--pr-url needs a canonical GitHub pull request URL")
 			}
 			o.prURL = v
+		case strings.HasPrefix(a, "-"):
+			return o, fmt.Errorf("unknown deploy option %q", a)
 		default:
 			rest = append(rest, a)
 		}

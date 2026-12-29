@@ -391,16 +391,13 @@ func (ctx *Context) guardedService(command string, args []string) (*registry.Mat
 // exactService resolves the service args name exactly, and reads the restart
 // policy beside the registry.
 func (ctx *Context) exactService(command string, args []string) (*registry.Registry, *registry.Match, *restartPolicy, error) {
-	reg, err := ctx.Registry()
+	reg, err := ctx.actionRegistry()
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	m, err := reg.Resolve(args[0], args[1], args[2])
+	m, err := reg.ResolveExact(args[0], args[1], args[2])
 	if err != nil {
-		return nil, nil, nil, err
-	}
-	if m.Env.Project != args[0] || m.Env.Env != args[1] || m.Service.Name != args[2] {
-		return nil, nil, nil, fmt.Errorf("%s requires exact project, environment and service names", command)
+		return nil, nil, nil, fmt.Errorf("%s: %w", command, err)
 	}
 	policy, err := loadRestartPolicy(ctx.Cfg.RegistryPath)
 	if err != nil {

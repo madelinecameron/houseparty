@@ -46,7 +46,7 @@ See [live inventory](inventory.md) for credentials and
 | --- | --- |
 | `join PROJECT ENV [SERVICE]` | Open SSH or a database client. `--dry-run` previews the connection. |
 | `run PROJECT ENV SERVICE -- COMMAND` | Execute a command remotely without opening an interactive shell |
-| `deploy PROJECT ENV [SERVICE]` | Run a deployment. Without a service, target all deployable services in that environment. Preview with `--dry-run`. |
+| `deploy PROJECT ENV SERVICE` | Deploy one exact service. Replace `SERVICE` with `--all` for every deployable service. Preview with `--dry-run`. |
 | `restart-service` | Restart a qualifying failed or unhealthy service |
 | `restore-service` | Recover the previous version after a failed automatic rollback |
 | `deploy-service` | Deploy against an expected revision and record a receipt |

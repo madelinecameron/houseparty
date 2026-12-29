@@ -246,3 +246,130 @@ func TestDeployAbortsBeforeSSHWhenTheRegistryPasswordDoesNotResolve(t *testing.T
 		t.Error("ssh ran even though the password did not resolve")
 	}
 }
+
+func TestDeployRequiresExactScope(t *testing.T) {
+	ctx, out := deployCtx(t, refusingResolver{t})
+	ctx.DryRun = true
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"omitted", []string{"proj", "prod"}, "usage"},
+		{"empty", []string{"proj", "prod", ""}, "nonempty"},
+		{"extra", []string{"proj", "prod", "web", "worker"}, "usage"},
+		{"unknown option", []string{"proj", "prod", "web", "--wacth"}, "unknown deploy option"},
+		{"fuzzy project", []string{"prj", "prod", "web"}, "no exact match"},
+		{"fuzzy env", []string{"proj", "pd", "web"}, "no exact match"},
+		{"fuzzy service", []string{"proj", "prod", "wb"}, "no exact match"},
+		{"mixed targets", []string{"proj", "prod", "web", "--all"}, "usage"},
+		{"empty with all", []string{"proj", "prod", "", "--all"}, "nonempty"},
+		{"leftover flag", []string{"proj", "prod", "web", "--", "--watch"}, "unknown deploy option"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out.Reset()
+			err := runDeploy(ctx, tc.args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("deploy %v returned %v, want %q", tc.args, err, tc.want)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("invalid target produced output %q", out)
+			}
+		})
+	}
+	for _, args := range [][]string{{"proj", "prod", "web"}, {"proj", "prod", "--all"}} {
+		out.Reset()
+		if err := runDeploy(ctx, args); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(out.String(), "# Deploy targets (1)\n# proj/prod/web (compose)\n") {
+			t.Fatalf("deploy %v omitted resolved scope from its preview: %s", args, out)
+		}
+	}
+}
+
+func TestActionsRefuseIncompleteRegistryAfterDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		manifest string
+		issue    string
+	}{
+		{"duplicate", secretsManifest, "duplicate env"},
+		{"malformed", "project: broken\nunknown_field: true\n", "unknown_field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, out := deployCtx(t, refusingResolver{t})
+			ctx.DryRun = true
+			if err := os.WriteFile(filepath.Join(ctx.Cfg.RegistryPath, "second.yaml"), []byte(tc.manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := runFind(ctx, []string{"proj", "prod", "web"}); err != nil {
+				t.Fatalf("find could not browse the partial registry: %v", err)
+			}
+			if !strings.Contains(out.String(), "incomplete registry") {
+				t.Fatalf("discovery omitted the warning: %s", out)
+			}
+			out.Reset()
+			for _, err := range []error{
+				runJoin(ctx, []string{"proj", "prod", "web"}),
+				runRun(ctx, []string{"proj", "prod", "web", "--", "true"}),
+				runDeploy(ctx, []string{"proj", "prod", "web"}),
+			} {
+				if err == nil || !strings.Contains(err.Error(), tc.issue) {
+					t.Errorf("action returned %v, want %q", err, tc.issue)
+				}
+			}
+			if out.Len() != 0 {
+				t.Errorf("invalid registry produced an action plan: %s", out)
+			}
+		})
+	}
+}
+
+func TestActionsRejectInactiveServices(t *testing.T) {
+	for _, status := range []string{"suspended", "retired"} {
+		t.Run(status, func(t *testing.T) {
+			ctx, out := deployCtx(t, refusingResolver{t})
+			ctx.DryRun = true
+			manifest := strings.Replace(secretsManifest, "    role: app\n", "    role: app\n    status: "+status+"\n    status_reason: maintenance\n", 1)
+			if err := os.WriteFile(filepath.Join(ctx.Cfg.RegistryPath, "prod.yaml"), []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, err := range []error{
+				runJoin(ctx, []string{"proj", "prod"}),
+				runJoin(ctx, []string{"proj", "prod", "web"}),
+				runRun(ctx, []string{"proj", "prod", "web", "--", "true"}),
+				runDeploy(ctx, []string{"proj", "prod", "web"}),
+				runDeploy(ctx, []string{"proj", "prod", "--all"}),
+			} {
+				want := "proj/prod/web is " + status
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("action returned %v, want %q", err, want)
+				}
+			}
+			if out.Len() != 0 {
+				t.Errorf("inactive service produced an action plan: %s", out)
+			}
+		})
+	}
+}
+
+func TestBulkDeployValidatesEveryPlanBeforeResolvingInputs(t *testing.T) {
+	ctx, out := deployCtx(t, refusingResolver{t})
+	manifest := secretsManifest + `  - name: db
+    role: postgres
+    connect: provider-api
+    host: db.local
+    deploy: {method: compose, path: /srv/db}
+`
+	if err := os.WriteFile(filepath.Join(ctx.Cfg.RegistryPath, "prod.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runDeploy(ctx, []string{"proj", "prod", "--all"})
+	if err == nil || !strings.Contains(err.Error(), "needs an SSH connection") {
+		t.Fatalf("bulk deploy returned %v, want invalid compose connection", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("invalid plan produced a partial deploy preview: %s", out)
+	}
+}

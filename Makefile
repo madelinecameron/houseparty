@@ -176,7 +176,7 @@ define verify_fast
 	$(call verify_step,test,go test -coverprofile=$(VERIFY_DIR)/coverage.out ./...)
 	$(call verify_step,build,go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/houseparty)
 	$(call verify_step,cross,for p in $(FLEET_PLATFORMS); do GOOS=$${p%-*} GOARCH=$${p#*-} CGO_ENABLED=0 go build -o /dev/null ./cmd/houseparty || exit 1; done)
-	$(call verify_step,smoke,$(SMOKE) validate && $(SMOKE) ls && $(SMOKE) deploy acme dev --dry-run)
+	$(call verify_step,smoke,$(SMOKE) validate && $(SMOKE) ls && $(SMOKE) deploy acme dev --all --dry-run)
 endef
 
 ## verify: fast gate (deps, fmt, vet, test, build, cross, smoke); writes .verify/summary.md

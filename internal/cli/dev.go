@@ -99,22 +99,33 @@ func runDev(ctx *Context, args []string) error {
 // devEnvFor finds the env carrying a dev block, either by project name or by
 // which working copy contains the current directory.
 func devEnvFor(ctx *Context, name []string) (*registry.Env, error) {
-	reg, err := ctx.Registry()
+	if len(name) > 1 || (len(name) == 1 && strings.TrimSpace(name[0]) == "") {
+		return nil, fmt.Errorf("provide at most one nonempty development project name")
+	}
+	reg, err := ctx.actionRegistry()
 	if err != nil {
 		return nil, err
 	}
 
 	if len(name) > 0 {
 		project := name[0]
+		var match *registry.Env
 		var withoutDev []string
 		for _, e := range reg.Envs {
-			if !strings.EqualFold(e.Project, project) {
+			if e.Project != project {
 				continue
 			}
 			if e.Dev != nil {
-				return e, nil
+				if match != nil {
+					return nil, fmt.Errorf("project %q matches more than one working copy", project)
+				}
+				match = e
+				continue
 			}
 			withoutDev = append(withoutDev, e.Env)
+		}
+		if match != nil {
+			return match, nil
 		}
 		if len(withoutDev) > 0 {
 			return nil, fmt.Errorf("%s has no dev block (envs: %s); add one naming the working copy",
@@ -127,16 +138,17 @@ func devEnvFor(ctx *Context, name []string) (*registry.Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	if env := envContaining(ctx, reg, cwd); env != nil {
-		return env, nil
+	if env, err := envContaining(ctx, reg, cwd); env != nil || err != nil {
+		return env, err
 	}
 	return nil, fmt.Errorf("no project named, and %s is not inside any registered working copy", cwd)
 }
 
 // envContaining returns the env whose working copy contains dir, preferring the
 // deepest match so a repository nested inside another resolves to itself.
-func envContaining(ctx *Context, reg *registry.Registry, dir string) *registry.Env {
+func envContaining(ctx *Context, reg *registry.Registry, dir string) (*registry.Env, error) {
 	var best *registry.Env
+	var tied bool
 	bestLen := -1
 	for _, e := range reg.Envs {
 		if e.Dev == nil {
@@ -151,10 +163,15 @@ func envContaining(ctx *Context, reg *registry.Registry, dir string) *registry.E
 			continue
 		}
 		if len(root) > bestLen {
-			best, bestLen = e, len(root)
+			best, bestLen, tied = e, len(root), false
+		} else if len(root) == bestLen {
+			tied = true
 		}
 	}
-	return best
+	if tied {
+		return nil, fmt.Errorf("more than one working copy matches %s. Specify a project", dir)
+	}
+	return best, nil
 }
 
 // devDir resolves a dev block's path: `~` expanded, relative paths taken

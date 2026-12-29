@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/ui"
@@ -23,10 +24,17 @@ interactive shell. Everything after -- is the remote command.
 
 func runRun(ctx *Context, args []string) error {
 	pos, cmd := splitDashDash(args)
-	if len(cmd) == 0 {
+	if len(cmd) == 0 || strings.TrimSpace(cmd[0]) == "" {
 		return fmt.Errorf("no command given; usage: houseparty run <project> <env> <service> -- <command>")
 	}
-	m, err := ctx.resolve(pos, "service")
+	if err := actionArgs(pos, "houseparty run <project> <env> <service> -- <command>", 3, 3); err != nil {
+		return err
+	}
+	reg, err := ctx.actionRegistry()
+	if err != nil {
+		return err
+	}
+	m, err := reg.ActionTarget(pos[0], pos[1], pos[2])
 	if err != nil {
 		return err
 	}

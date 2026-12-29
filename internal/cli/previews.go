@@ -88,7 +88,11 @@ func runPreviews(ctx *Context, args []string) error {
 func runReap(ctx *Context, args []string) error {
 	allExpired := popFlag(&args, "--expired")
 	execute := popFlag(&args, "--execute")
-	entries, err := previewEntries(ctx)
+	reg, err := ctx.actionRegistry()
+	if err != nil {
+		return err
+	}
+	entries, err := preview.List(reg, now(ctx))
 	if err != nil {
 		return err
 	}
