@@ -58,8 +58,11 @@ func (e *Env) Validate() error {
 	} else if !nameRe.MatchString(e.Env) {
 		add("env %q: must be lowercase alphanumeric/hyphen", e.Env)
 	}
-	if len(e.Services) == 0 && len(e.Machines) == 0 && len(e.Jobs) == 0 {
-		add("services, machines or jobs: at least one required")
+	if len(e.Services) == 0 && len(e.Machines) == 0 && len(e.Jobs) == 0 && e.Dev == nil {
+		add("services, machines or jobs: at least one required without a dev working copy")
+	}
+	if e.Dev != nil && strings.TrimSpace(e.Dev.Path) == "" {
+		add("dev.path: required for a working copy")
 	}
 	validateLifecycle(add, e)
 	validateMachines(add, e)

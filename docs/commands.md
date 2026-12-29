@@ -79,6 +79,9 @@ before operating on live resources.
 - Remove `dev.auth` and `dev.signup` from development manifests.
   `dev auth` has been removed. Existing login files stay on disk.
   See [local credential cleanup](../SECURITY.md#old-development-logins).
+- `dev init` now inspects the checkout by default. Request
+  [each file explicitly](development.md#adopt-the-development-commands).
+  The command no longer accepts `--force` or `--signup`.
 
 Use your infrastructure provider to create servers and register them
 once they exist. The top-level `init`, `fleet`, `brief` and

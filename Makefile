@@ -2,20 +2,11 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 BIN := bin/houseparty
 
-# Where `make install` puts the binary.
-#
-# Not GOBIN. mise points GOBIN at its own toolchain bin, which sits behind
-# ~/.local/bin on PATH, so `go install` wrote a copy that a months-old binary
-# earlier on PATH silently shadowed — `dev init` kept generating a pre-stack-hint
-# scaffold long after the feature landed. Installing to an explicit prefix is
-# what makes `make install` mean the binary you get when you type `houseparty`.
+# Install in a predictable location even when GOBIN points into a toolchain.
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 
-# ../go.work wires together local workplace modules but deliberately does not
-# use this module. Go still discovers that workspace by walking parent
-# directories, which makes this module's commands fail before they can honor
-# go.mod. Opting out keeps builds pinned to published dependencies.
+# Resolve published dependencies independently of any parent workspace.
 export GOWORK := off
 
 .PHONY: all build install test race vet fmt lint clean run tidy

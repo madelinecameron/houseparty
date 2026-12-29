@@ -33,9 +33,19 @@ Expo underneath.
   houseparty dev contract           # what the verbs mean and must guarantee
   houseparty dev check [project]    # does this repo conform (--run to exercise it)
   houseparty dev check --path .     # ...or any directory, no registry needed
-  houseparty dev init [dir]         # scaffold the contract and the stack hint
-                                    # into a repository (--dry-run first;
-                                    # --register writes the registry entry too)
+  houseparty dev init [dir]         # check a working copy's Makefile
+  houseparty dev init [dir] --makefile --run 'command'
+
+Init flags:
+  --makefile  create a Makefile if one is missing
+  --shape     process (default), compose, or hybrid
+  --run       start command for a process or hybrid Makefile
+  --test      test command for a generated Makefile
+  --port      local app port (default: 8080)
+  --health    health path (default: /healthz)
+  --ci        create a GitHub Actions contract check
+  --register  create a registry manifest for the working copy
+  --project   registry project name (defaults to the directory name)
 
 With no project, a verb applies to the project whose working copy contains the
 current directory.`,
@@ -58,7 +68,6 @@ func runDev(ctx *Context, args []string) error {
 		return devCheck(ctx, rest)
 	case "init":
 		return devInit(ctx, rest)
-
 	}
 
 	if _, err := devkit.Lookup(verb); err != nil {

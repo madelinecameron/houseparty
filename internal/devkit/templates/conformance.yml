@@ -20,6 +20,14 @@ jobs:
           go-version: '1.26.12'
           cache: false
       - name: Install houseparty
-        run: go install github.com/madelinecameron/houseparty/cmd/houseparty@main
+        run: go install github.com/madelinecameron/houseparty/cmd/houseparty@89be095a8643e0e8520ff2a5d635231584f71db2
       - name: Check the contract
-        run: houseparty dev check --path .
+        run: |
+          for file in GNUmakefile makefile; do
+            if [ -f "$file" ]; then
+              check_dir=$(mktemp -d)
+              cp "$file" "$check_dir/Makefile"
+              exec houseparty dev check --path "$check_dir"
+            fi
+          done
+          houseparty dev check --path .
