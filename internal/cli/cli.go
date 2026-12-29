@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/madelinecameron/houseparty/internal/config"
+	"github.com/madelinecameron/houseparty/internal/devkit"
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/metrics"
@@ -151,26 +153,30 @@ func Main(args []string) int {
 	fs := flag.NewFlagSet("houseparty", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var (
-		registryPath = fs.String("registry", "", "path to the registry directory")
+		registryPath string
 		noColor      = fs.Bool("no-color", false, "disable colored output")
-		dryRun       = fs.Bool("dry-run", false, "print what would run without executing")
+		dryRun       bool
 		asJSON       = fs.Bool("json", false, "machine-readable JSON output where supported")
 		showVer      = fs.Bool("version", false, "print version and exit")
 		help         = fs.Bool("help", false, "show help")
 	)
 	fs.BoolVar(help, "h", false, "show help")
+	fs.Func("registry", "path to the registry directory", func(path string) error {
+		if path == "" {
+			return errors.New("--registry requires a directory")
+		}
+		registryPath = path
+		return nil
+	})
 
-	// Split global flags (before the subcommand) from subcommand args.
+	fs.BoolFunc("dry-run", "print what would run without executing", func(value string) error {
+		if value != "true" {
+			return errors.New("use --dry-run without a value to preview")
+		}
+		dryRun = true
+		return nil
+	})
 	globalArgs, rest := splitArgs(args)
-	// Global modifier flags may also trail the subcommand and its positional
-	// args (e.g. `houseparty join acme prod --dry-run`); pull those out too so
-	// they work in either position.
-	if len(rest) > 1 {
-		cmd := rest[0]
-		trailing, subArgs := extractModifiers(rest[1:])
-		globalArgs = append(globalArgs, trailing...)
-		rest = append([]string{cmd}, subArgs...)
-	}
 	if err := fs.Parse(globalArgs); err != nil {
 		ui.Errorf("%v", err)
 		return 2
@@ -224,7 +230,16 @@ func Main(args []string) int {
 		return 0
 	}
 
-	cfg, err := config.Load(*registryPath)
+	passesArgs := name == "run" || (name == "dev" && devRunnerArgs(subArgs))
+	if !passesArgs && slices.Contains(subArgs, "--") {
+		ui.Errorf("%s does not accept arguments after --", name)
+		return 2
+	}
+	if dryRun && !supportsPreview(cmd.Name, subArgs) {
+		ui.Errorf("%s does not support --dry-run with these arguments", cmd.Name)
+		return 2
+	}
+	cfg, err := config.Load(registryPath)
 	if err != nil {
 		ui.Errorf("%v", err)
 		return 1
@@ -234,7 +249,7 @@ func Main(args []string) int {
 		In:       os.Stdin,
 		Out:      os.Stdout,
 		Err:      os.Stderr,
-		DryRun:   *dryRun,
+		DryRun:   dryRun,
 		JSON:     *asJSON,
 		Resolver: secrets.Default(),
 		PublishDeploy: func(r history.Record) error {
@@ -310,6 +325,34 @@ func Main(args []string) int {
 	return 0
 }
 
+func devRunnerArgs(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	_, err := devkit.Lookup(args[0])
+	return err == nil
+}
+
+// Only handlers that plan without side effects may receive --dry-run.
+// A new command must explicitly opt in before it can accept the flag.
+func supportsPreview(name string, args []string) bool {
+	switch name {
+	case "join", "run", "deploy", "deploy-service", "restore-service", "restart-service", "provenance", "find", "ls", "validate", "previews", "tags", "history":
+		return true
+	case "config":
+		return len(args) == 0
+	case "dev":
+		return devRunnerArgs(args) || (len(args) > 0 && (args[0] == "init" || args[0] == "list" || args[0] == "contract"))
+	case "import":
+		return !slices.Contains(args, "--apply")
+	case "verify":
+		return !slices.Contains(args, "--sweep") && !slices.Contains(args, "-sweep")
+	case "reap":
+		return !slices.Contains(args, "--execute")
+	}
+	return false
+}
+
 // ExitError carries a specific process exit code out of a command. A nil Err
 // means the command already printed everything it had to say.
 type ExitError struct {
@@ -366,11 +409,16 @@ func splitArgs(args []string) (global, rest []string) {
 			rest = append(rest, a)
 		case a == "-registry" || a == "--registry":
 			global = append(global, a)
-			if i+1 < len(args) {
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 				global = append(global, args[i])
+			} else {
+				// An absent path must not absorb the next global flag.
+				global = append(global, "")
 			}
 		case strings.HasPrefix(a, "-registry=") || strings.HasPrefix(a, "--registry="):
+			global = append(global, a)
+		case strings.HasPrefix(a, "--dry-run=") || strings.HasPrefix(a, "-dry-run="):
 			global = append(global, a)
 		case globalBoolFlags[a]:
 			global = append(global, a)
@@ -379,45 +427,6 @@ func splitArgs(args []string) (global, rest []string) {
 		}
 	}
 	return global, rest
-}
-
-// extractModifiers pulls position-independent global flags (--dry-run, --json,
-// --no-color, --registry) out of a subcommand's arguments so they work whether
-// they lead the command line or trail its positional args. Scanning stops at a
-// "--" separator, so a remote command (e.g. `run svc -- cmd --json`) keeps its
-// own flags intact. Terminal flags like --help/-h/--version are deliberately
-// left in place so per-command help continues to work.
-func extractModifiers(args []string) (global, rest []string) {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			rest = append(rest, args[i:]...)
-			break
-		}
-		switch {
-		case a == "-registry" || a == "--registry":
-			global = append(global, a)
-			if i+1 < len(args) {
-				i++
-				global = append(global, args[i])
-			}
-		case strings.HasPrefix(a, "--registry=") || strings.HasPrefix(a, "-registry="):
-			global = append(global, a)
-		case isModifierFlag(a):
-			global = append(global, a)
-		default:
-			rest = append(rest, a)
-		}
-	}
-	return global, rest
-}
-
-func isModifierFlag(a string) bool {
-	switch a {
-	case "-no-color", "--no-color", "-dry-run", "--dry-run", "-json", "--json":
-		return true
-	}
-	return false
 }
 
 func lookup(name string) *Command {
@@ -461,7 +470,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, ui.Bold("Global flags:"))
 	fmt.Fprintln(w, "  --registry PATH   registry directory (default: ./registry or ~/.houseparty/registry)")
 	fmt.Fprintln(w, "  --json            machine-readable output (find, ls, status)")
-	fmt.Fprintln(w, "  --dry-run         print commands without executing (join, deploy)")
+	fmt.Fprintln(w, "  --dry-run         preview supported commands without changing state")
 	fmt.Fprintln(w, "  --no-color        disable ANSI color")
 	fmt.Fprintln(w, "  --version         print version")
 	fmt.Fprintln(w)

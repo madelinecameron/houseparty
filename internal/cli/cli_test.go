@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestExtractModifiers(t *testing.T) {
+func TestSplitArgs(t *testing.T) {
 	cases := []struct {
 		name       string
 		in         []string
@@ -49,10 +49,10 @@ func TestExtractModifiers(t *testing.T) {
 			wantRest:   []string{"acme", "--orphans"},
 		},
 		{
-			name:       "per-command help is left in place",
+			name:       "help is handled globally",
 			in:         []string{"--help"},
-			wantGlobal: nil,
-			wantRest:   []string{"--help"},
+			wantGlobal: []string{"--help"},
+			wantRest:   nil,
 		},
 		{
 			name:       "everything after -- is passthrough, including its own flags",
@@ -69,7 +69,7 @@ func TestExtractModifiers(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			gotGlobal, gotRest := extractModifiers(c.in)
+			gotGlobal, gotRest := splitArgs(c.in)
 			if !reflect.DeepEqual(gotGlobal, c.wantGlobal) {
 				t.Errorf("global = %v, want %v", gotGlobal, c.wantGlobal)
 			}

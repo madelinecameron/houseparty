@@ -11,7 +11,7 @@ In the tables, brackets mark optional arguments. Use full names in scripts.
 | `--json` | Request machine-readable output for commands that support it |
 | `--no-color` | Disable ANSI color |
 | `--version` | Print the installed version |
-| `--dry-run` | Preview supported operations. Check each command's effects below. |
+| `--dry-run` | Preview a supported operation. Unsupported previews and conflicting execution flags fail before dispatch. |
 
 ## Look up a service
 
