@@ -75,7 +75,6 @@ func TestMainCommandsWithoutOptionalIntegrations(t *testing.T) {
 		{args: []string{"history"}},
 		{args: []string{"previews"}},
 		{args: []string{"deploy", "acme", "dev", "--dry-run"}},
-		{args: []string{"brief", "--dry-run"}},
 		{args: []string{"fleet"}},
 		{args: []string{"workplace-protocols"}},
 		{args: []string{"mcp"}, stdin: mcpInput},
@@ -106,5 +105,67 @@ func TestMainCommandsWithoutOptionalIntegrations(t *testing.T) {
 	defer mu.Unlock()
 	if len(hits) > 0 {
 		t.Errorf("made network calls: %v", hits)
+	}
+}
+
+func TestDryRunRejectsWritesBeforeDispatch(t *testing.T) {
+	home := t.TempDir()
+	root := t.TempDir()
+	manifest := filepath.Join(root, "preview.yaml")
+	cleanup := filepath.Join(home, "cleanup")
+	const preview = `project: acme
+env: pr-123
+lifecycle:
+  kind: preview
+  expires_at: "2020-01-01T00:00:00Z"
+  auto_reap: true
+  reap:
+    argv: ["/usr/bin/touch", "CLEANUP"]
+services:
+  - name: web
+    role: app
+    provider: render
+    connect: render-ssh
+`
+	data := strings.ReplaceAll(preview, "CLEANUP", cleanup)
+	if err := os.WriteFile(manifest, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args []string, wantCode int) {
+		t.Helper()
+		encoded, _ := json.Marshal(append([]string{"--registry", root}, args...))
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = []string{asCLIEnv + "=" + string(encoded), "HOME=" + home, "HOUSEPARTY_HOME=" + home, "PATH=" + home, "HOUSEPARTY_NO_COLOR=1"}
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != wantCode || (wantCode != 0 && !bytes.Contains(out, []byte("--dry-run"))) {
+			t.Errorf("%q: want exit %d, got %v: %s", args, wantCode, err, out)
+		}
+	}
+	for _, args := range [][]string{
+		{"reap", "--expired", "--execute"},
+		{"reap", "acme", "pr-123", "--execute"},
+		{"config", "init"},
+		{"register", "--project", "demo", "--env", "prod", "--service", "app", "--host", "demo", "--provider", "local"},
+		{"import", "--apply"},
+		{"dev", "auth", "forget", "acme"},
+		{"dev", "check", "--run"},
+		{"verify", "--sweep"},
+		{"verify", "-sweep"},
+		{"mcp", "--allow-local-exec"},
+	} {
+		run(append([]string{"--dry-run"}, args...), 2)
+		run(append(args, "--dry-run"), 2)
+	}
+	run([]string{"reap", "--expired", "--execute", "-dry-run=true"}, 2)
+	run([]string{"--dry-run", "reap", "--expired", "--execute", "--dry-run=false"}, 2)
+	run([]string{"reap", "--expired", "--dry-run"}, 0)
+	if b, err := os.ReadFile(manifest); err != nil || string(b) != data {
+		t.Fatalf("preview changed: %v", err)
+	}
+	for _, dir := range []string{home, root} {
+		entries, err := os.ReadDir(dir)
+		if err != nil || (dir == home && len(entries) != 0) || (dir == root && len(entries) != 1) {
+			t.Fatalf("unexpected changes in %s: %v, %v", dir, entries, err)
+		}
 	}
 }

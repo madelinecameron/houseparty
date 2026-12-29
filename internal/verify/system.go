@@ -105,7 +105,7 @@ func (g ExecGit) Origin(dir string) (string, error) {
 }
 
 func (g ExecGit) Dirty(dir string) (bool, error) {
-	cmd := exec.Command("git", "-C", dir, "status", "--porcelain")
+	cmd := exec.Command("git", "--no-optional-locks", "-C", dir, "status", "--porcelain")
 	out, err := cmd.Output()
 	if err != nil {
 		return false, fmt.Errorf("git status: %w", err)

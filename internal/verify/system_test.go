@@ -77,3 +77,40 @@ func TestSlotsLimitConcurrency(t *testing.T) {
 	}
 	r2()
 }
+
+func TestDirtyKeepsGitIndexUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_INDEX_FILE", dir+"/.git/index")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	git("init", "-q")
+	path := dir + "/file"
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "file")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture")
+	index := func() []byte {
+		b, err := os.ReadFile(dir + "/.git/index")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	before := index()
+	when := time.Unix(1000000000, 0)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := (ExecGit{}).Dirty(dir); err != nil || dirty {
+		t.Fatalf("dirty=%v, err=%v", dirty, err)
+	}
+	if !bytes.Equal(index(), before) {
+		t.Fatal("status rewrote the index")
+	}
+}
