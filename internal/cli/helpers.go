@@ -15,7 +15,7 @@ func (c *Context) resolve(args []string, want string) (*registry.Match, error) {
 		return nil, err
 	}
 	if len(reg.Envs) == 0 {
-		return nil, fmt.Errorf("registry at %s is empty — add a manifest or run `houseparty init`", c.Cfg.RegistryPath)
+		return nil, fmt.Errorf("registry at %s is empty — add a manifest or run `houseparty register`", c.Cfg.RegistryPath)
 	}
 	if len(args) < 2 {
 		return nil, fmt.Errorf("need <project> <env>%s", serviceSuffix(want))

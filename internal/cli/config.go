@@ -38,7 +38,6 @@ func runConfig(ctx *Context, args []string) error {
 	}
 	fmt.Fprintf(w, "%-18s %s\n", "config file", src)
 	fmt.Fprintf(w, "%-18s %s\n", "registry_path", ctx.Cfg.RegistryPath)
-	fmt.Fprintf(w, "%-18s %s\n", "stack_dir", orDash(ctx.Cfg.StackDir))
 	fmt.Fprintf(w, "%-18s %s\n", "tailnet", orDash(ctx.Cfg.Tailnet))
 	fmt.Fprintf(w, "%-18s %s\n", "default_ssh_user", orDash(ctx.Cfg.DefaultSSHUser))
 	fmt.Fprintf(w, "%-18s %s / %s / %s\n", "provider creds",

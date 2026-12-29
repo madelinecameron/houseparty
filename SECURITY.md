@@ -25,7 +25,6 @@ unsanitized logs out of public issues.
 | --- | --- |
 | Managed database connection | The resolved URL can be passed to the database client in its process arguments. Use a trusted local machine. |
 | Compose or files deployment | The target's `app.env` and any subset files can contain resolved values. Protect the account, backups and Docker login state. |
-| Server generation | `init --dry-run` writes nothing. Keep any bootstraps generated with older versions private and check them for embedded Tailscale keys. Current scripts read `TS_AUTHKEY` at runtime. |
 | Local development | Protect test login caches, verification output, generated files and runtime logs. Use disposable accounts. |
 | Integrations | Check where deployment records, metrics, webhook payloads and client transcripts are sent or retained. |
 

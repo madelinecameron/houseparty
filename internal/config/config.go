@@ -20,8 +20,6 @@ type Config struct {
 	// Tailnet is the MagicDNS suffix, e.g. "tail1234.ts.net". Used to expand
 	// short hostnames to FQDNs when needed.
 	Tailnet string `yaml:"tailnet,omitempty"`
-	// StackDir holds override stack templates; empty falls back to ./stacks.
-	StackDir string `yaml:"stack_dir,omitempty"`
 	// WorkplaceProtocolsPath is the workplace-protocols.yaml holding tailnet-level facts and the
 	// toolchain contract. Empty resolves to a default alongside the registry
 	// or in ~/.houseparty.
@@ -135,11 +133,6 @@ func Load(registryFlag string) (*Config, error) {
 	}
 	if abs, err := filepath.Abs(cfg.RegistryPath); err == nil {
 		cfg.RegistryPath = abs
-	}
-	if cfg.StackDir == "" {
-		if fi, err := os.Stat("stacks"); err == nil && fi.IsDir() {
-			cfg.StackDir = "stacks"
-		}
 	}
 	return cfg, nil
 }

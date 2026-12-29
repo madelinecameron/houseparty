@@ -17,8 +17,7 @@ before editing the registry or changing a server.
 ## Connect only the sources you need
 
 The bundled examples, `ls`, `find` and `validate` work without provider
-access. Use read-only access for discovery wherever possible. Live
-inventory and provisioning have different permission requirements.
+access. Use read-only access for discovery wherever possible.
 
 | Source | How to enable inventory |
 | --- | --- |
@@ -27,7 +26,7 @@ inventory and provisioning have different permission requirements.
 | Vultr | Supply `VULTR_API_KEY`. |
 | Render | Supply `RENDER_API_KEY`. |
 | AWS | Configure the AWS CLI, then explicitly select profiles and regions below. |
-| Proxmox | Configure the [node and API credentials](provisioning.md#proxmox). |
+| Proxmox | Set `PVE_URL`, `PVE_NODE`, `PVE_TOKEN_ID` and `PVE_TOKEN_SECRET` for a read-only inventory account. |
 
 For AWS the CLI checks each selected profile and region combination.
 EC2 uses the `Name` tag and skips terminated instances. RDS discovery
