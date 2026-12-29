@@ -70,11 +70,15 @@ before operating on live resources.
 
 | Command | What it does |
 | --- | --- |
-| `dev` | Run project Makefile targets, check conventions, generate files or manage development logins |
+| `dev` | Run project Makefile targets, check conventions or opt into setup files |
 | `verify` | Test a registered checkout with temporary database and port allocation |
 | `mcp` | Start the local MCP server over standard input and output |
 
 ## Upgrading an existing installation
+
+- Remove `dev.auth` and `dev.signup` from development manifests.
+  `dev auth` has been removed. Existing login files stay on disk.
+  See [local credential cleanup](../SECURITY.md#old-development-logins).
 
 Use your infrastructure provider to create servers and register them
 once they exist. The top-level `init`, `fleet`, `brief` and

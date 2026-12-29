@@ -110,16 +110,6 @@ type Dev struct {
 	// somewhere to say so.
 	Runner string `yaml:"runner,omitempty" json:"runner,omitempty"`
 
-	// Auth names the login seat an agent should ask for by default. Empty means
-	// the least privileged credential stored for the project.
-	Auth string `yaml:"auth,omitempty" json:"auth,omitempty"`
-
-	// Signup is where an agent registers when it has no credential — the app's
-	// own registration page. Recording it here saves the agent hunting for it,
-	// and makes explicit that signing up through the front door is the intended
-	// path rather than seeding a database.
-	Signup string `yaml:"signup,omitempty" json:"signup,omitempty"`
-
 	// Ports names the env vars, besides PORT, that `houseparty verify` sets to
 	// a free port for each run, for example [WS_PORT].
 	Ports []string `yaml:"ports,omitempty" json:"ports,omitempty"`

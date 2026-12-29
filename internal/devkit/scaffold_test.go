@@ -273,9 +273,9 @@ func TestComposeShapesAreWarnedAboutTheHealthcheck(t *testing.T) {
 
 func TestManifestNamesThePathAndHealthEndpoint(t *testing.T) {
 	m := Manifest(Scaffold{Dir: "/code/thing", Shape: ShapeCompose, Project: "thing",
-		Port: 3000, Health: "/health", Signup: "http://localhost:3000/sign-up"})
+		Port: 3000, Health: "/health"})
 	for _, want := range []string{"project: thing", "/code/thing", "port: 3000",
-		"http://localhost:3000/health", "sign-up"} {
+		"http://localhost:3000/health"} {
 		if !strings.Contains(m, want) {
 			t.Errorf("manifest missing %q:\n%s", want, m)
 		}
