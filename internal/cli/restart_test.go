@@ -489,6 +489,7 @@ func TestRestartOnBoxRunsWithoutSSHOnTheServiceMachineOnly(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, machine, refusal string }{
 		{"the service's machine", here, ""},
+		{"incomplete registry", here, "broken.yaml"},
 		{"another machine", "other-box", "runs on other-box"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -497,7 +498,9 @@ func TestRestartOnBoxRunsWithoutSSHOnTheServiceMachineOnly(t *testing.T) {
 			allowRestarts(t, f)
 			f.setManifest(t, "{name: box, class: internal", "{name: "+tc.machine+", class: internal")
 			f.setManifest(t, "    host: box\n    machine: box", "    host: "+tc.machine+"\n    machine: "+tc.machine)
-			fixtureWrite(t, filepath.Join(f.ctx.Cfg.RegistryPath, "broken.yaml"), "project: broken\nenv: dev\n")
+			if tc.name == "incomplete registry" {
+				fixtureWrite(t, filepath.Join(f.ctx.Cfg.RegistryPath, "broken.yaml"), "project: broken\nenv: dev\n")
+			}
 			t.Setenv("HOME", t.TempDir())
 			guardedBoxMark(t, "")
 			marker := filepath.Join(os.Getenv("HOME"), ".houseparty", "deploys", "proj.prod.job.marker")

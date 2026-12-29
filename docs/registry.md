@@ -72,8 +72,16 @@ The database has no `deploy` block, so deploying this environment skips it.
 | `provider-api` | `psql` for Postgres or `redis-cli` for Redis | Database client, matching `role` and `connection_secret` |
 
 `houseparty join acme prod db --dry-run` shows which client and secret
-reference it would use. Omitting the service selects the environment's
-primary service. Name it explicitly when several targets share a host.
+reference it would use. Use exact names for connections and deployments.
+Without a service name, `join` selects the primary service only when
+there is a unique first choice. Name the service to resolve a tie.
+
+Keep one YAML document per manifest. Registration adds new services.
+Registration requires a valid registry and uses `<project>/<env>.yaml`.
+If an environment lives elsewhere, edit that file directly. To update
+an existing service, edit its entry, review `git diff` and run
+`houseparty validate`. If an interrupted registration leaves
+`.<env>.yaml.lock`, confirm the writer has stopped before removing it.
 
 ## Keep credentials out of Git
 

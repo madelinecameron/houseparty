@@ -88,7 +88,7 @@ as code before sharing it.
 
 **The next step changes the server.** Once you have verified the real
 staging target, `houseparty deploy acme staging web` performs the deploy.
-Leaving off `web` targets every deployable service in the environment.
+Use `--all` in place of `web` only when you intend to deploy the whole environment.
 Check the application and inspect `houseparty history acme staging web --local`.
 To automate health checks, [configure a watch](deployments.md#watch-a-deployment).
 

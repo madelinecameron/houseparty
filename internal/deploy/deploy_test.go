@@ -190,7 +190,7 @@ func TestUnknownMethod(t *testing.T) {
 // provisioned standard-web box is in.
 func TestComposeDeployValidatesBeforePulling(t *testing.T) {
 	p, err := Build(&registry.Service{
-		Name: "web", Host: "box",
+		Name: "web", Host: "box", Connect: registry.ConnectSSH,
 		Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj", Service: "app"},
 	})
 	if err != nil {
@@ -220,7 +220,7 @@ func TestComposeDeployValidatesBeforePulling(t *testing.T) {
 
 func TestComposeDeployWholeStackStillValidates(t *testing.T) {
 	p, err := Build(&registry.Service{
-		Name: "web", Host: "box",
+		Name: "web", Host: "box", Connect: registry.ConnectSSH,
 		Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj"},
 	})
 	if err != nil {
@@ -269,7 +269,7 @@ func TestComposeDeployWritesAppEnvFirst(t *testing.T) {
 }
 
 func TestComposeDeployWithoutSecretsLeavesAppEnvAlone(t *testing.T) {
-	p, err := Build(&registry.Service{Name: "web", Host: "box", Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj"}})
+	p, err := Build(&registry.Service{Name: "web", Host: "box", Connect: registry.ConnectSSH, Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestComposeDeployRejectsBadFileMode(t *testing.T) {
 }
 
 func TestPlanWithNothingToSendReadsNoStdin(t *testing.T) {
-	p, _ := Build(&registry.Service{Name: "web", Host: "box", Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj"}})
+	p, _ := Build(&registry.Service{Name: "web", Host: "box", Connect: registry.ConnectSSH, Deploy: &registry.Deploy{Method: "compose", Path: "/srv/proj"}})
 	if p.HasStdin() || strings.Contains(p.Argv[len(p.Argv)-1], "read -r") {
 		t.Fatalf("a plan with nothing to deliver must not read stdin: %v", p.Argv)
 	}

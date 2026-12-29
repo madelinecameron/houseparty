@@ -68,6 +68,10 @@ func (e *Env) Validate() error {
 	seen := map[string]bool{}
 	for i, s := range e.Services {
 		where := fmt.Sprintf("services[%d]", i)
+		if s == nil {
+			add("%s: service required", where)
+			continue
+		}
 		if s.Name == "" {
 			add("%s: name required", where)
 		} else {

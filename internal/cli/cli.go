@@ -82,27 +82,32 @@ type Context struct {
 	HealthWithin time.Duration
 	HealthEvery  time.Duration
 
-	reg *registry.Registry // lazily loaded
+	reg    *registry.Registry // lazily loaded
+	regErr error
 	// onBoxHost makes boxCommand run on this host instead of over ssh.
 	onBoxHost bool
 }
 
-// Registry loads (once) and returns the parsed registry. A load error that
-// still produced some envs is surfaced as a warning, not a hard failure, so a
-// single malformed manifest doesn't block work on the rest.
+// actionRegistry never authorizes an action from a partial registry, even
+// when a previous lookup already displayed the usable entries.
+func (c *Context) actionRegistry() (*registry.Registry, error) {
+	if c.reg == nil && c.regErr == nil {
+		c.reg, c.regErr = registry.Load(c.Cfg.RegistryPath)
+	}
+	if c.regErr != nil {
+		return nil, c.regErr
+	}
+	return c.reg, nil
+}
+
+// Registry permits incomplete results for discovery.
 func (c *Context) Registry() (*registry.Registry, error) {
-	if c.reg != nil {
+	reg, err := c.actionRegistry()
+	if err != nil && c.reg != nil && len(c.reg.Envs) > 0 {
+		fmt.Fprintln(c.Err, ui.Warn("incomplete registry: "+err.Error()))
 		return c.reg, nil
 	}
-	reg, err := registry.Load(c.Cfg.RegistryPath)
-	if err != nil {
-		if reg == nil || len(reg.Envs) == 0 {
-			return nil, err
-		}
-		fmt.Fprintln(c.Err, ui.Warn(err.Error()))
-	}
-	c.reg = reg
-	return reg, nil
+	return reg, err
 }
 
 // serviceURL returns a lookup for the base URL of the registry service called

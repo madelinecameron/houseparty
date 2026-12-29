@@ -20,8 +20,9 @@ var cmdJoin = &Command{
   * render services        -> render ssh
   * managed postgres/redis -> psql / redis-cli via a resolved connection secret
 
-With no service, join targets the env's primary box. Use --dry-run to print the
-exact command (secrets redacted) without connecting:
+Use exact project, environment, and service names. Omit the service to use
+the primary service when it is unambiguous. Use --dry-run to print the exact
+command with secrets redacted.
 
   houseparty join acme prod
   houseparty join acme prod db
@@ -30,16 +31,23 @@ exact command (secrets redacted) without connecting:
 }
 
 func runJoin(ctx *Context, args []string) error {
-	m, err := ctx.resolve(args, "optional")
+	if err := actionArgs(args, "houseparty join <project> <env> [service]", 2, 3); err != nil {
+		return err
+	}
+	reg, err := ctx.actionRegistry()
+	if err != nil {
+		return err
+	}
+	var service *string
+	if len(args) == 3 {
+		service = &args[2]
+	}
+	m, err := reg.JoinTarget(args[0], args[1], service)
 	if err != nil {
 		return err
 	}
 	svc := m.Service
-	if svc == nil {
-		svc = m.Env.Primary()
-		if svc == nil {
-			return fmt.Errorf("%s has no joinable service", m.Env.Key())
-		}
+	if service == nil {
 		fmt.Fprintf(ctx.Err, "%s\n", ui.Dim("→ primary service: "+svc.Name))
 	}
 

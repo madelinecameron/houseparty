@@ -37,9 +37,8 @@ func (e *NotFoundError) Error() string {
 }
 
 // Resolve turns positional args (project, env, [service]) into a Match. Each
-// component may be an exact name or an unambiguous prefix, so
-// `houseparty find dd pr` can resolve acme/prod. Exact matches always win
-// over prefix matches.
+// component may be an exact name or an unambiguous abbreviation.
+// Exact matches always win.
 func (r *Registry) Resolve(project, env, service string) (*Match, error) {
 	proj, err := pick(project, r.Projects())
 	if err != nil {
@@ -72,6 +71,123 @@ func (r *Registry) Resolve(project, env, service string) (*Match, error) {
 	}
 	m.Service = m.Env.Find(svcName)
 	return m, nil
+}
+
+// ResolveExact looks up a project, environment, and optional service by their
+// full names. Callers preparing an action must also reject registry load errors.
+func (r *Registry) ResolveExact(project, env, service string) (*Match, error) {
+	if strings.TrimSpace(project) == "" || strings.TrimSpace(env) == "" {
+		return nil, fmt.Errorf("project and environment names are required")
+	}
+	var match *Env
+	for _, candidate := range r.Envs {
+		if candidate.Project != project || candidate.Env != env {
+			continue
+		}
+		if match != nil {
+			return nil, fmt.Errorf("environment %q is defined more than once", match.Key())
+		}
+		match = candidate
+	}
+	if match == nil {
+		return nil, fmt.Errorf("no exact match for environment %q", project+"/"+env)
+	}
+
+	m := &Match{Env: match}
+	if service == "" {
+		return m, nil
+	}
+	m.Service = match.Find(service)
+	if m.Service == nil {
+		return nil, fmt.Errorf("no exact match for service %q in %s", service, match.Key())
+	}
+	return m, nil
+}
+
+// ActionTarget resolves one active service by its full name.
+func (r *Registry) ActionTarget(project, env, service string) (*Match, error) {
+	if strings.TrimSpace(service) == "" {
+		return nil, fmt.Errorf("service name is required")
+	}
+	m, err := r.ResolveExact(project, env, service)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkActionTarget(m.Env, m.Service); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// JoinTarget selects the named service or the environment's unique primary.
+func (r *Registry) JoinTarget(project, env string, service *string) (*Match, error) {
+	if service != nil {
+		return r.ActionTarget(project, env, *service)
+	}
+	m, err := r.ResolveExact(project, env, "")
+	if err != nil {
+		return nil, err
+	}
+	m.Service = m.Env.Primary()
+	if m.Service == nil {
+		return nil, fmt.Errorf("%s has no joinable service", m.Env.Key())
+	}
+	rank := primaryRank(m.Service)
+	for _, candidate := range m.Env.Services {
+		if candidate != m.Service && primaryRank(candidate) == rank {
+			return nil, fmt.Errorf("%s has more than one primary service. Specify a service name", m.Env.Key())
+		}
+	}
+	if err := r.checkActionTarget(m.Env, m.Service); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// DeployTargets selects one service or every service declaring a deploy
+// configuration. Eligibility is checked for the whole selection.
+func (r *Registry) DeployTargets(project, env, service string, all bool) (*Env, []*Service, error) {
+	if !all {
+		m, err := r.ActionTarget(project, env, service)
+		if err != nil {
+			return nil, nil, err
+		}
+		if m.Service.Deploy == nil {
+			return nil, nil, fmt.Errorf("%s/%s has no deploy config", m.Env.Key(), m.Service.Name)
+		}
+		return m.Env, []*Service{m.Service}, nil
+	}
+	if service != "" {
+		return nil, nil, fmt.Errorf("bulk deployment cannot be combined with a service name")
+	}
+	m, err := r.ResolveExact(project, env, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	var targets []*Service
+	for _, svc := range m.Env.Services {
+		if svc.Deploy == nil {
+			continue
+		}
+		if err := r.checkActionTarget(m.Env, svc); err != nil {
+			return nil, nil, err
+		}
+		targets = append(targets, svc)
+	}
+	if len(targets) == 0 {
+		return nil, nil, fmt.Errorf("%s has no services with a deploy config", m.Env.Key())
+	}
+	return m.Env, targets, nil
+}
+
+func (r *Registry) checkActionTarget(env *Env, svc *Service) error {
+	if status := svc.StatusOrDefault(); status != StatusActive {
+		return fmt.Errorf("%s/%s is %s", env.Key(), svc.Name, status)
+	}
+	if machine := r.Machine(svc.Machine); machine != nil && machine.StatusOrDefault() != StatusActive {
+		return fmt.Errorf("%s/%s is on machine %s, which is %s", env.Key(), svc.Name, machine.Name, machine.StatusOrDefault())
+	}
+	return nil
 }
 
 // pick resolves q against candidates: exact match first, then unique prefix,
@@ -107,8 +223,7 @@ func pick(q string, candidates []string) (string, error) {
 		sort.Strings(substr)
 		return "", &AmbiguousError{Query: q, Candidates: substr}
 	}
-	// Final tier: subsequence match, so an initialism like "dd" resolves
-	// "acme". Only accepted when exactly one candidate matches.
+	// Match a subsequence only when exactly one candidate matches.
 	var subseq []string
 	for _, c := range candidates {
 		if isSubsequence(lq, strings.ToLower(c)) {

@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
 )
@@ -32,6 +33,22 @@ func (c *Context) resolve(args []string, want string) (*registry.Match, error) {
 		return nil, fmt.Errorf("need <project> <env> <service>")
 	}
 	return reg.Resolve(project, env, service)
+}
+
+// actionArgs checks the entire target before any name is resolved.
+func actionArgs(args []string, usage string, minArgs, maxArgs int) error {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			return fmt.Errorf("unknown option %q. Usage %s", arg, usage)
+		}
+		if strings.TrimSpace(arg) == "" {
+			return fmt.Errorf("target names must be nonempty. Usage %s", usage)
+		}
+	}
+	if len(args) < minArgs || len(args) > maxArgs {
+		return fmt.Errorf("usage: %s", usage)
+	}
+	return nil
 }
 
 // selectEnvs scopes a registry-wide reporter to its positional args. It is the

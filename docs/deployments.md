@@ -8,9 +8,15 @@ from the Houseparty checkout after `make build`.
 bin/houseparty --registry examples/registry deploy acme prod web --dry-run
 ```
 
-The first name picks the project, the second picks the environment and
-the third limits the deployment to one registry service. **Leaving the
-third name off deploys every service with a deploy block.**
+Use exact project, environment and service names. Omitting the service or
+passing an empty name stops the deployment. To preview all services with
+a deploy block, run `houseparty deploy acme prod --all --dry-run`.
+
+Houseparty checks the whole selection before starting. A registry error
+or an inactive service or machine blocks the operation. Run
+`houseparty validate` to locate registry errors. To resume a suspended
+service, confirm the host and deployment settings and review its return
+to active status in Git. Register a replacement for a retired service.
 
 ## Choose a method
 

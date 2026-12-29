@@ -74,7 +74,7 @@ func TestMainCommandsWithoutOptionalIntegrations(t *testing.T) {
 		{args: []string{"provenance"}},
 		{args: []string{"history"}},
 		{args: []string{"previews"}},
-		{args: []string{"deploy", "acme", "dev", "--dry-run"}},
+		{args: []string{"deploy", "acme", "dev", "--all", "--dry-run"}},
 		{args: []string{"fleet"}},
 		{args: []string{"workplace-protocols"}},
 		{args: []string{"mcp"}, stdin: mcpInput},

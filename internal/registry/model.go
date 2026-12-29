@@ -226,8 +226,7 @@ type Check struct {
 // can compare the revision actually running against the repo's latest commit.
 // repo is public metadata (a git URL), never a secret.
 type Source struct {
-	// Repo is a canonicalizable git remote URL. It also correlates to poppy's
-	// repoId (the workstation/code plane) for the provenance→poppy bridge.
+	// Repo is a canonicalizable git remote URL.
 	Repo string `yaml:"repo,omitempty" json:"repo,omitempty"`
 	// Branch is the branch prod tracks; defaults to "main".
 	Branch string `yaml:"branch,omitempty" json:"branch,omitempty"`
@@ -400,32 +399,28 @@ func (e *Env) Find(name string) *Service {
 	return nil
 }
 
-// Primary returns the service `join <project> <env>` connects to when no
-// service is named, in descending order of "what did they probably mean":
-// what serves traffic, then a plain machine, then anything with a host.
+// Primary returns the highest-ranked service for an interactive connection.
 func (e *Env) Primary() *Service {
-	for _, s := range e.Services {
-		if (s.Role == RoleApp || s.Role == RoleProxy) && s.Host != "" {
-			return s
+	var primary *Service
+	for _, svc := range e.Services {
+		if primary == nil || primaryRank(svc) < primaryRank(primary) {
+			primary = svc
 		}
 	}
-	// A machine hosts nothing, so it never outranks what does — but it exists
-	// to be shelled into, which beats falling through to a managed database
-	// that only opens a client.
-	for _, s := range e.Services {
-		if s.Role == RoleMachine && s.Host != "" {
-			return s
-		}
+	return primary
+}
+
+func primaryRank(svc *Service) int {
+	switch {
+	case svc.Host == "":
+		return 3
+	case svc.Role == RoleApp || svc.Role == RoleProxy:
+		return 0
+	case svc.Role == RoleMachine:
+		return 1
+	default:
+		return 2
 	}
-	for _, s := range e.Services {
-		if s.Host != "" {
-			return s
-		}
-	}
-	if len(e.Services) > 0 {
-		return e.Services[0]
-	}
-	return nil
 }
 
 // Shellable reports whether join can drop into an interactive shell on the
