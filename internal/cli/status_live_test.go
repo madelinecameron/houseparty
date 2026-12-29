@@ -15,7 +15,6 @@ import (
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/livestatus"
 	"github.com/madelinecameron/houseparty/internal/mcp"
-	"github.com/madelinecameron/houseparty/internal/secrets"
 )
 
 const exampleRegistry = "../../examples/registry"
@@ -187,7 +186,10 @@ func telemetryStore(t *testing.T, trigger string) string {
 // statusViaMCP runs the houseparty_status tool and returns its report.
 func statusViaMCP(t *testing.T, regPath string) map[string]json.RawMessage {
 	t.Helper()
-	s := &mcp.Server{Cfg: &config.Config{RegistryPath: regPath}, Resolver: secrets.Default(), Version: "test"}
+	s := &mcp.Server{
+		Cfg: &config.Config{RegistryPath: regPath}, Version: "test",
+		Permissions: mcp.Permissions{LiveInventory: true},
+	}
 	var out bytes.Buffer
 	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"houseparty_status","arguments":{}}}` + "\n"
 	if err := s.Serve(strings.NewReader(in), &out); err != nil {

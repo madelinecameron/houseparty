@@ -1,6 +1,5 @@
 // Package mcp exposes typed infrastructure tools over JSON-RPC on stdio.
-// Read tools include access to stored development credentials. Plan tools
-// return commands. Action tools can write files and run local project verbs.
+// The default server provides offline registry discovery and planning.
 package mcp
 
 import (
@@ -9,36 +8,41 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/connect"
 	"github.com/madelinecameron/houseparty/internal/cost"
 	"github.com/madelinecameron/houseparty/internal/deploy"
-	"github.com/madelinecameron/houseparty/internal/fleet"
 	"github.com/madelinecameron/houseparty/internal/livestatus"
 	"github.com/madelinecameron/houseparty/internal/metrics"
-	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/preview"
 	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/providers"
 	"github.com/madelinecameron/houseparty/internal/reconcile"
 	"github.com/madelinecameron/houseparty/internal/registry"
-	"github.com/madelinecameron/houseparty/internal/secrets"
-	"github.com/madelinecameron/houseparty/internal/workplaceprotocols"
-	"github.com/madelinecameron/workplace-protocols/tailnet"
-	"io"
-	"os"
-	"strings"
-	"time"
 )
 
 const protocolVersion = "2024-11-05"
 
 // Server holds the config used to answer tool calls.
 type Server struct {
-	Cfg      *config.Config
-	Resolver secrets.Resolver
-	Version  string
-	Now      func() time.Time
+	Cfg         *config.Config
+	Permissions Permissions
+	Version     string
+	Now         func() time.Time
+}
+
+// Permissions enables optional capabilities for one server process.
+type Permissions struct {
+	RegistryWrites bool
+	LocalExec      bool
+	LiveInventory  bool
+	WorktreeReads  bool
 }
 
 // Serve runs the JSON-RPC loop until stdin closes.
@@ -100,7 +104,7 @@ func (s *Server) handle(req *rpcRequest) (*rpcResponse, bool) {
 	case "ping":
 		return ok(req.ID, map[string]any{}), false
 	case "tools/list":
-		return ok(req.ID, map[string]any{"tools": toolDefs()}), false
+		return ok(req.ID, map[string]any{"tools": s.toolDefs()}), false
 	case "tools/call":
 		return s.callTool(req), false
 	default:
@@ -126,6 +130,9 @@ func (s *Server) callTool(req *rpcRequest) *rpcResponse {
 
 // dispatch runs a tool and returns its textual result (usually JSON).
 func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) {
+	if err := s.authorizeTool(name); err != nil {
+		return "", err
+	}
 	switch name {
 	case "houseparty_ls":
 		return s.toolLs(rawArgs)
@@ -143,8 +150,6 @@ func (s *Server) dispatch(name string, rawArgs json.RawMessage) (string, error) 
 		return s.toolCost(rawArgs)
 	case "houseparty_provenance":
 		return s.toolProvenance(rawArgs)
-	case "houseparty_fleet":
-		return s.toolFleet(rawArgs)
 	case "houseparty_previews":
 		return s.toolPreviews(rawArgs)
 	case "houseparty_reap":
@@ -165,8 +170,8 @@ func (s *Server) now() time.Time {
 
 func (s *Server) loadRegistry() (*registry.Registry, error) {
 	reg, err := registry.Load(s.Cfg.RegistryPath)
-	if err != nil && (reg == nil || len(reg.Envs) == 0) {
-		return nil, err
+	if err != nil {
+		return nil, fmt.Errorf("cannot load a valid registry; check it locally with houseparty validate")
 	}
 	return reg, nil
 }
@@ -184,6 +189,39 @@ func jsonString(v any) (string, error) {
 
 // --- tool implementations ---
 
+type catalogService struct {
+	Name     string                 `json:"name"`
+	Role     registry.Role          `json:"role"`
+	Provider string                 `json:"provider,omitempty"`
+	Connect  registry.ConnectMethod `json:"connect"`
+	Host     string                 `json:"host,omitempty"`
+	Port     int                    `json:"port,omitempty"`
+	Machine  string                 `json:"machine,omitempty"`
+	Status   registry.Status        `json:"status"`
+}
+
+func serviceDetails(s *registry.Service) catalogService {
+	return catalogService{
+		Name: s.Name, Role: s.Role, Provider: s.Provider, Connect: s.Connect,
+		Host: s.Host, Port: s.Port, Machine: s.Machine, Status: s.StatusOrDefault(),
+	}
+}
+
+type catalogEnv struct {
+	Project  string           `json:"project"`
+	Env      string           `json:"env"`
+	Region   string           `json:"region,omitempty"`
+	Services []catalogService `json:"services"`
+}
+
+func envDetails(e *registry.Env) catalogEnv {
+	result := catalogEnv{Project: e.Project, Env: e.Env, Region: e.Region, Services: make([]catalogService, 0, len(e.Services))}
+	for _, svc := range e.Services {
+		result.Services = append(result.Services, serviceDetails(svc))
+	}
+	return result
+}
+
 func (s *Server) toolLs(raw json.RawMessage) (string, error) {
 	var args struct {
 		Project string `json:"project"`
@@ -197,7 +235,11 @@ func (s *Server) toolLs(raw json.RawMessage) (string, error) {
 	if args.Project != "" {
 		envs = reg.EnvsOf(args.Project)
 	}
-	return jsonString(envs)
+	catalog := make([]catalogEnv, 0, len(envs))
+	for _, env := range envs {
+		catalog = append(catalog, envDetails(env))
+	}
+	return jsonString(catalog)
 }
 
 func (s *Server) toolFind(raw json.RawMessage) (string, error) {
@@ -218,9 +260,9 @@ func (s *Server) toolFind(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	if m.Service != nil {
-		return jsonString(m.Service)
+		return jsonString(serviceDetails(m.Service))
 	}
-	return jsonString(m.Env)
+	return jsonString(envDetails(m.Env))
 }
 
 func (s *Server) toolStatus(raw json.RawMessage) (string, error) {
@@ -330,7 +372,7 @@ func (s *Server) toolProvenance(raw json.RawMessage) (string, error) {
 			"reads_by":      read.Note,
 		}
 		if sv.Source != nil {
-			entry["repo"] = sv.Source.Repo
+			entry["repo"] = provenanceRepo(sv.Source.Repo)
 			entry["branch"] = provenance.Branch(sv.Source)
 		}
 		plans = append(plans, entry)
@@ -338,57 +380,20 @@ func (s *Server) toolProvenance(raw json.RawMessage) (string, error) {
 	return jsonString(plans)
 }
 
-func (s *Server) toolFleet(_ json.RawMessage) (string, error) {
-	path := s.Cfg.WorkplaceProtocolsPath
-	if path == "" {
-		path = workplaceprotocols.DefaultPath(s.Cfg.RegistryPath, config.ConfigDir())
+func provenanceRepo(repo string) string {
+	if !strings.Contains(repo, "://") {
+		return repo
 	}
-	manifest, err := workplaceprotocols.Load(path)
-	if workplaceprotocols.IsNotFound(err) {
-		return jsonString(map[string]any{"configured": false, "note": err.Error() + "; fleet is not configured"})
-	}
+	address, err := url.Parse(repo)
 	if err != nil {
-		return "", err
+		return ""
 	}
-	if len(manifest.Toolchain.Tools) == 0 {
-		return "", fmt.Errorf("%s has no toolchain.tools", manifest.SourcePath())
-	}
-
-	var machines []poppybridge.MachineTools
-	note := ""
-	if poppybridge.Available() {
-		if f, err := poppybridge.Load(5 * time.Second); err == nil {
-			machines = f.Installed()
-		} else {
-			note = "poppy status --json failed: " + err.Error()
-		}
-	} else {
-		note = "poppy not on PATH — installed versions unknown"
-	}
-
-	var tagsOf func(string) []string
-	if tailnet.Available() {
-		if st, err := tailnet.Fetch(); err == nil {
-			tagsOf = func(m string) []string {
-				if n := st.Lookup(m); n != nil {
-					return n.Tags
-				}
-				return nil
-			}
-		}
-	}
-
-	rep := fleet.Reconcile(manifest.Toolchain, machines, tagsOf)
-	out := map[string]any{
-		"channel":   manifest.Toolchain.Channel,
-		"converged": rep.Converged(),
-		"machines":  rep.Rows,
-		"contract":  rep.Contract,
-	}
-	if note != "" {
-		out["note"] = note
-	}
-	return jsonString(out)
+	address.User = nil
+	address.RawQuery = ""
+	address.ForceQuery = false
+	address.Fragment = ""
+	address.RawFragment = ""
+	return address.String()
 }
 
 func (s *Server) toolPreviews(raw json.RawMessage) (string, error) {
@@ -408,6 +413,14 @@ func (s *Server) toolPreviews(raw json.RawMessage) (string, error) {
 	}
 	if args.Expired {
 		entries = preview.Expired(entries, false)
+	}
+	return previewSummary(entries)
+}
+
+func previewSummary(entries []preview.Entry) (string, error) {
+	for i := range entries {
+		entries[i].Argv = nil
+		entries[i].Dir = ""
 	}
 	return jsonString(entries)
 }
@@ -446,40 +459,59 @@ func (s *Server) toolReap(raw json.RawMessage) (string, error) {
 	default:
 		return "", fmt.Errorf("set expired=true for bulk planning, or provide project and env")
 	}
-	return jsonString(targets)
+	return previewSummary(targets)
+}
+
+type planTarget struct {
+	Project string          `json:"project"`
+	Env     string          `json:"env"`
+	Service json.RawMessage `json:"service"`
+}
+
+func (t planTarget) serviceName() (*string, error) {
+	if t.Service == nil {
+		return nil, nil
+	}
+	var service *string
+	if err := json.Unmarshal(t.Service, &service); err != nil {
+		return nil, fmt.Errorf("invalid service: %w", err)
+	}
+	if service == nil || strings.TrimSpace(*service) == "" {
+		return nil, fmt.Errorf("service must be a nonempty name when provided")
+	}
+	return service, nil
 }
 
 func (s *Server) toolJoinCommand(raw json.RawMessage) (string, error) {
-	var args struct {
-		Project string `json:"project"`
-		Env     string `json:"env"`
-		Service string `json:"service"`
+	var args planTarget
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&args); err != nil {
+		return "", err
 	}
-	if err := json.Unmarshal(raw, &args); err != nil {
+	service, err := args.serviceName()
+	if err != nil {
 		return "", err
 	}
 	reg, err := s.loadRegistry()
 	if err != nil {
 		return "", err
 	}
-	m, err := reg.Resolve(args.Project, args.Env, args.Service)
+	m, err := reg.JoinTarget(args.Project, args.Env, service)
 	if err != nil {
 		return "", err
 	}
 	svc := m.Service
-	if svc == nil {
-		svc = m.Env.Primary()
-		if svc == nil {
-			return "", fmt.Errorf("%s has no joinable service", m.Env.Key())
-		}
-	}
 	plan, err := connect.Build(svc, connect.Options{DefaultUser: s.Cfg.DefaultSSHUser, Tailnet: s.Cfg.Tailnet})
 	if err != nil {
 		return "", err
 	}
 	// Never resolve/emit the secret value; report the redacted command + pointer.
 	return jsonString(map[string]any{
+		"project":      m.Env.Project,
+		"env":          m.Env.Env,
 		"service":      svc.Name,
+		"backend":      svc.Connect,
 		"command":      plan.String(),
 		"note":         plan.Note,
 		"needs_secret": plan.NeedsSecret,
@@ -488,39 +520,63 @@ func (s *Server) toolJoinCommand(raw json.RawMessage) (string, error) {
 
 func (s *Server) toolDeployPlan(raw json.RawMessage) (string, error) {
 	var args struct {
-		Project string `json:"project"`
-		Env     string `json:"env"`
-		Service string `json:"service"`
+		planTarget
+		All bool `json:"all"`
 	}
-	if err := json.Unmarshal(raw, &args); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&args); err != nil {
 		return "", err
+	}
+	service, err := args.serviceName()
+	if err != nil {
+		return "", err
+	}
+	if service == nil && !args.All {
+		return "", fmt.Errorf("provide a service name or set all=true")
+	}
+	name := ""
+	if service != nil {
+		name = *service
 	}
 	reg, err := s.loadRegistry()
 	if err != nil {
 		return "", err
 	}
-	m, err := reg.Resolve(args.Project, args.Env, args.Service)
+	env, svcs, err := reg.DeployTargets(args.Project, args.Env, name, args.All)
 	if err != nil {
 		return "", err
-	}
-	var svcs []*registry.Service
-	if m.Service != nil {
-		svcs = []*registry.Service{m.Service}
-	} else {
-		for _, sv := range m.Env.Services {
-			if sv.Deploy != nil {
-				svcs = append(svcs, sv)
-			}
-		}
 	}
 	var plans []map[string]any
 	for _, sv := range svcs {
 		p, err := deploy.Build(sv)
 		if err != nil {
-			plans = append(plans, map[string]any{"service": sv.Name, "error": err.Error()})
-			continue
+			return "", fmt.Errorf("deploy %s/%s: %w", env.Key(), sv.Name, err)
 		}
-		plan := map[string]any{"service": sv.Name, "command": p.Argv, "dir": p.Dir, "note": p.Note}
+		plan := map[string]any{
+			"project": env.Project,
+			"env":     env.Env,
+			"service": sv.Name,
+			"backend": sv.Deploy.Method,
+		}
+		switch sv.Deploy.Method {
+		case "files", "compose":
+			plan["host"] = sv.Host
+			plan["path"] = sv.Deploy.Path
+			if sv.Deploy.After != "" {
+				plan["after_hook"] = true
+			}
+			if sv.Deploy.Migrate != "" {
+				plan["migration"] = true
+			}
+		case "render":
+			plan["provider_id"] = sv.ProviderID
+			if sv.Deploy.Service != "" {
+				plan["provider_id"] = sv.Deploy.Service
+			}
+		case "script":
+			plan["local"] = true
+		}
 		if p.HasAppEnv() {
 			plan["app_env"] = map[string]any{"path": p.AppEnvPath(), "keys": p.AppEnvKeys()}
 		}

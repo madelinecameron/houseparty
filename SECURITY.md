@@ -26,12 +26,12 @@ unsanitized logs out of public issues.
 | Managed database connection | The resolved URL can be passed to the database client in its process arguments. Use a trusted local machine. |
 | Compose or files deployment | The target's `app.env` and any subset files can contain resolved values. Protect the account, backups and Docker login state. |
 | Local development | Protect test login caches, verification output, generated files and runtime logs. Use disposable accounts. |
-| Integrations | Check where deployment records, metrics, webhook payloads and client transcripts are sent or retained. |
+| Integrations | Check where deployment records, metrics and client transcripts are sent or retained. |
 
 ## MCP access
 
-Treat an MCP client as a local user. A read tool can return stored passwords
-and TOTP seeds. Action tools can write manifests or execute commands in
-a working copy. Restrict filesystem access, inherited credentials and
-available tools. Review [MCP tools and permissions](docs/mcp.md) before
-connecting a client.
+Start with the default catalog and plans. The server does not expose
+the development login cache. Enable registry writes, worktree reads,
+project commands and live inventory separately. A project command can
+access anything available to the server account, including local files.
+Review [MCP tools and permissions](docs/mcp.md) before granting access.

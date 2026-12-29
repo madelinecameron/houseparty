@@ -26,12 +26,7 @@ func runAsCLI(encoded string) {
 	os.Exit(Main(args))
 }
 
-// TestMainCommandsWithoutOptionalIntegrations runs the main commands with no
-// Clawband, poppy or workplace-protocols configured. Each must exit 0 and
-// make no network call. The child's environment holds nothing but what is set
-// here, so CLAWBAND_* and HOUSEPARTY_WORKPLACE_PROTOCOLS are unset, HOME has no
-// ~/.dev-config or poppy config, and PATH has no poppy or tailscale. Every
-// HTTP(S) request goes to the proxy, which counts it.
+// Exercise the compiled CLI without provider credentials or native clients.
 func TestMainCommandsWithoutOptionalIntegrations(t *testing.T) {
 	var (
 		mu   sync.Mutex
@@ -59,8 +54,7 @@ func TestMainCommandsWithoutOptionalIntegrations(t *testing.T) {
 
 	mcpInput := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"houseparty_status","arguments":{"project":"acme","env":"prod"}}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"houseparty_fleet","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"houseparty_find","arguments":{"project":"acme","env":"prod"}}}`,
 	}, "\n") + "\n"
 
 	cases := []struct {
@@ -75,8 +69,6 @@ func TestMainCommandsWithoutOptionalIntegrations(t *testing.T) {
 		{args: []string{"history"}},
 		{args: []string{"previews"}},
 		{args: []string{"deploy", "acme", "dev", "--all", "--dry-run"}},
-		{args: []string{"fleet"}},
-		{args: []string{"workplace-protocols"}},
 		{args: []string{"mcp"}, stdin: mcpInput},
 	}
 	for _, c := range cases {

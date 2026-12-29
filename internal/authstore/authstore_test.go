@@ -231,3 +231,55 @@ func TestSaveIsAtomic(t *testing.T) {
 		t.Fatal("the temporary file was left behind")
 	}
 }
+
+func TestDefaultPathIsolatesCLIProfiles(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	legacyPath := filepath.Join(first, "auth.json")
+	t.Setenv("HOUSEPARTY_AUTH_FILE", legacyPath)
+
+	openProfile := func(home, wantPath string) *Store {
+		t.Helper()
+		t.Setenv("HOUSEPARTY_HOME", home)
+		path, err := DefaultPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path != wantPath {
+			t.Fatalf("cache path = %q, want %q", path, wantPath)
+		}
+		profile, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return profile
+	}
+
+	save := func(s *Store, user string) {
+		t.Helper()
+		if err := s.Add(Credential{Project: "fictional", Username: user}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	save(openProfile(first, legacyPath), "first@example.invalid")
+	isolated := openProfile(second, filepath.Join(second, "auth.json"))
+	if _, ok := isolated.Get("fictional", ""); ok {
+		t.Fatal("second profile can read the first profile's login")
+	}
+	save(isolated, "second@example.invalid")
+
+	for _, home := range []string{"", first} {
+		entry, found := openProfile(home, legacyPath).Get("fictional", "")
+		if !found || entry.Username != "first@example.invalid" {
+			t.Fatal("first profile entry changed")
+		}
+	}
+	entry, found := openProfile(second, filepath.Join(second, "auth.json")).Get("fictional", "")
+	if !found || entry.Username != "second@example.invalid" {
+		t.Fatal("second profile entry missing")
+	}
+}
