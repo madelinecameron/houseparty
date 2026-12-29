@@ -23,8 +23,6 @@ type Event struct {
 // Recovery sources.
 const (
 	SourceLocal    = "local"
-	SourcePoppy    = "poppy"
-	SourceMailbox  = "mailbox"
 	SourceOperator = "operator"
 )
 
@@ -84,20 +82,6 @@ const (
 	StateUnverified  = "unverified"
 	StateFailed      = "failed"
 )
-
-// Work is one Mailbox objective as GET /v1/work returns it.
-type Work struct {
-	CorrelationID string     `json:"correlationid"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	Links         []WorkLink `json:"links"`
-}
-
-// WorkLink is one native reference of an objective.
-type WorkLink struct {
-	Kind string `json:"kind"`
-	Ref  string `json:"ref"`
-}
 
 // OperatorReport is a saved Operator execution report for one action:
 // `python3 -m ops.execution_report --action-id <id>`.
@@ -176,16 +160,13 @@ func (r Record) Refs() []string {
 	return out
 }
 
-// Recovery builds the timeline of target from records (joined, any order),
-// the Mailbox objectives linked to it and the Operator actions about it.
-// origin names the source each record was read from. Records of other
-// services, and Operator evidence about other deploys, are left out.
-func Recovery(target Record, records []Record, origin func(Record) string, work []Work, operator []*OperatorAction) Timeline {
+// Recovery builds a local timeline for one deployment and its follow-up actions.
+func Recovery(target Record, records []Record, operator []*OperatorAction) Timeline {
 	t := Timeline{DeployID: target.ID, Project: target.Project, Env: target.Env, Service: target.Service}
 	var ev []Event
 	add := func(e Event) { ev = append(ev, e) }
 
-	src := origin(target)
+	src := SourceLocal
 	add(Event{Time: target.Time, Source: src, ID: target.ID, Event: "deploy", Outcome: target.Outcome(), Ref: revisionRef(target)})
 	// A rollback at deploy time records whether the redeploy ran, not
 	// whether the old revision was healthy after it.
@@ -234,25 +215,15 @@ func Recovery(target Record, records []Record, origin func(Record) string, work 
 	}
 	sort.SliceStable(later, func(i, j int) bool { return later[i].Time.Before(later[j].Time) })
 	if prior != nil {
-		add(Event{Time: prior.Time, Source: origin(*prior), ID: prior.ID, Event: "prior attempt", Outcome: summary(*prior), Ref: changeRef(*prior, target)})
+		add(Event{Time: prior.Time, Source: SourceLocal, ID: prior.ID, Event: "prior attempt", Outcome: summary(*prior), Ref: changeRef(*prior, target)})
 	}
 
-	// Links to the fix: Mailbox objectives and Operator work links. The
-	// target's own refs name the change that was deployed, not its fix.
+	// The target’s own references identify the deployed change.
 	own := target.Refs()
 	var linked []string
 	link := func(ref string) {
 		if ref != "" && !contains(linked, ref) {
 			linked = append(linked, ref)
-		}
-	}
-	for _, w := range work {
-		for _, l := range w.Links {
-			if l.Kind != "work_ref" {
-				continue
-			}
-			link(l.Ref)
-			add(Event{Time: w.CreatedAt, Source: SourceMailbox, ID: w.CorrelationID + " " + l.Ref, Event: refKind(l.Ref), Outcome: "linked", Ref: l.Ref})
 		}
 	}
 	fixIDs := map[string]bool{}
@@ -334,7 +305,7 @@ func Recovery(target Record, records []Record, origin func(Record) string, work 
 		case slices.Contains(attempts, i):
 			event = "fix attempt"
 		}
-		add(Event{Time: r.Time, Source: origin(r), ID: r.ID, Event: event, Outcome: summary(r), Ref: revisionRef(r)})
+		add(Event{Time: r.Time, Source: SourceLocal, ID: r.ID, Event: event, Outcome: summary(r), Ref: revisionRef(r)})
 	}
 	var fixed *Record
 	if fix >= 0 {
@@ -395,7 +366,7 @@ func passed(r Record) bool {
 // the fix or a link the failed deploy does not carry: its own PR caused it.
 func repair(fix *Record, linked, own []string) Repair {
 	var rep Repair
-	for _, ref := range linked {
+	for _, ref := range slices.Concat(linked, own) {
 		switch refKind(ref) {
 		case "issue":
 			if rep.Issue == "" {

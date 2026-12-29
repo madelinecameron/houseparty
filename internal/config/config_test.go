@@ -36,35 +36,6 @@ func TestPrecedenceFlagOverEnvOverFile(t *testing.T) {
 	}
 }
 
-func TestWorkplaceProtocolsEnvOverridesFile(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOUSEPARTY_HOME", home)
-	if err := os.WriteFile(
-		filepath.Join(home, "config.yaml"),
-		[]byte("workplace_protocols_path: /from/file.yaml\n"),
-		0o644,
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := Load("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.WorkplaceProtocolsPath != "/from/file.yaml" {
-		t.Fatalf("file path = %q", cfg.WorkplaceProtocolsPath)
-	}
-
-	t.Setenv("HOUSEPARTY_WORKPLACE_PROTOCOLS", "/from/env.yaml")
-	cfg, err = Load("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.WorkplaceProtocolsPath != "/from/env.yaml" {
-		t.Fatalf("environment path = %q", cfg.WorkplaceProtocolsPath)
-	}
-}
-
 func TestLoadRejectsUnknownConfigKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOUSEPARTY_HOME", home)

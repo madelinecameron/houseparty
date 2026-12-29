@@ -14,7 +14,6 @@ import (
 
 	"github.com/madelinecameron/houseparty/internal/config"
 	"github.com/madelinecameron/houseparty/internal/leadtime"
-	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/verify"
 )
@@ -74,7 +73,7 @@ var (
 	verifyPorts   verify.Ports        = verify.LocalPorts{}
 	verifyStatus  verify.StatusWriter = verify.GHStatus
 	verifyConnect                     = verify.Connect
-	verifyMachine                     = poppybridge.MachineName
+	verifyMachine                     = machineName
 	verifyGetwd                       = os.Getwd
 )
 

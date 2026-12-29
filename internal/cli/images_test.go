@@ -306,7 +306,7 @@ func TestWatchRemovesOldImagesOnlyWhenPassed(t *testing.T) {
 			f := newCleanupFixture(t, "true")
 			w := &watched{svc: f.service(t), rec: history.Record{ID: "d1", OK: true}}
 			w.end(result, "")
-			f.ctx.finishWatch(w, watchOpts{}, 0)
+			f.ctx.finishWatch(w, 0)
 			n := len(f.rmiCalls(t))
 			if result == history.ResultPassed && n != 2 {
 				t.Errorf("a passed watch must remove the 2 old images, got %d rmi calls\n%s", n, f.out)

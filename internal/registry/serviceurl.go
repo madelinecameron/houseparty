@@ -8,7 +8,7 @@ import (
 
 // ServiceURL returns the base URL (scheme and host) of the one service called
 // name, taken from its health.http. It is how houseparty finds the shared
-// services it talks to itself, such as mailbox and metrics.
+// services it talks to itself, such as metrics.
 func (r *Registry) ServiceURL(name string) (string, error) {
 	var found []string
 	var base string

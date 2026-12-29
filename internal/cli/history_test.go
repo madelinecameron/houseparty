@@ -45,11 +45,6 @@ func TestDeployRecordsSuccessInHistory(t *testing.T) {
 	fakeSSH(t)
 	t.Setenv("HP_TEST_STRIPE", "s")
 	t.Setenv("HP_TEST_DB", "d")
-	poppyConfig := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(poppyConfig, []byte(`{"machine":"laptop"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("POPPY_CONFIG", poppyConfig)
 	ctx, out := deployCtx(t, secrets.Default())
 	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -59,7 +54,7 @@ func TestDeployRecordsSuccessInHistory(t *testing.T) {
 		t.Fatalf("want one record, got %+v (%v)", got, err)
 	}
 	r := got[0]
-	if r.Project != "proj" || r.Env != "prod" || r.Service != "web" || r.Method != "compose" || r.Host != "box" || !r.OK || r.Machine != "laptop" {
+	if r.Project != "proj" || r.Env != "prod" || r.Service != "web" || r.Method != "compose" || r.Host != "box" || !r.OK || r.Machine != machineName() {
 		t.Errorf("record = %+v", r)
 	}
 }
@@ -240,7 +235,7 @@ services:
       service: app
 `
 
-func TestDeployRecordsRevisionAndHandsItToPoppy(t *testing.T) {
+func TestDeployRecordsRevision(t *testing.T) {
 	home := isolatedHome(t)
 	dir := t.TempDir()
 	script := "#!/bin/sh\ncase \"$*\" in *REVISION*) echo 0123456789abcdef0123456789abcdef01234567;; *) cat >/dev/null;; esac\n"
@@ -254,9 +249,7 @@ func TestDeployRecordsRevisionAndHandsItToPoppy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	var published []history.Record
-	ctx := &Context{Cfg: &config.Config{RegistryPath: root}, Out: &out, Err: &out, Resolver: secrets.Default(),
-		PublishDeploy: func(r history.Record) error { published = append(published, r); return nil }}
+	ctx := &Context{Cfg: &config.Config{RegistryPath: root}, Out: &out, Err: &out, Resolver: secrets.Default()}
 	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -269,91 +262,28 @@ func TestDeployRecordsRevisionAndHandsItToPoppy(t *testing.T) {
 	if r.Revision != "0123456789abcdef0123456789abcdef01234567" || r.Repo != "https://github.com/example/proj" || r.Branch != "main" || r.ID == "" {
 		t.Errorf("record = %+v\n%s", r, out.String())
 	}
-	if len(published) != 1 || published[0].ID != r.ID || published[0].Revision != r.Revision {
-		t.Errorf("published = %+v, want the logged record", published)
-	}
 }
 
-func TestDeployStillRecordsWhenPoppyAndMetricsRefuse(t *testing.T) {
+func TestDeployStillRecordsWhenMetricsRefuse(t *testing.T) {
 	home := isolatedHome(t)
 	fakeSSH(t)
 	t.Setenv("HP_TEST_STRIPE", "s")
 	t.Setenv("HP_TEST_DB", "d")
 	ctx, out := deployCtx(t, secrets.Default())
-	ctx.PublishDeploy = func(history.Record) error { return errors.New("hub unreachable") }
+
 	pushed := 0
 	ctx.PushMetrics = func(history.Record, *leadtime.Report) error { pushed++; return errors.New("store down") }
 	if err := runDeploy(ctx, []string{"proj", "prod", "web"}); err != nil {
-		t.Fatalf("a poppy failure failed the deploy: %v", err)
+		t.Fatalf("a metrics failure failed the deploy: %v", err)
 	}
 	if got, _, _ := history.Read(history.Path(home)); len(got) != 1 {
 		t.Errorf("records = %d, want 1", len(got))
 	}
-	if !strings.Contains(out.String(), "hub unreachable") || !strings.Contains(out.String(), "store down") {
-		t.Errorf("the poppy and metrics failures were not reported: %s", out)
+	if !strings.Contains(out.String(), "store down") {
+		t.Errorf("the metrics failure was not reported: %s", out)
 	}
 	if pushed != 1 {
 		t.Errorf("metrics pushed %d times, want 1", pushed)
-	}
-}
-
-func TestHistoryReadsTheFleetAndKeepsUnpublishedLocalDeploys(t *testing.T) {
-	base := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
-	published := history.Record{ID: "a1", Time: base, Project: "acme", Env: "prod", Service: "web", OK: true, Machine: "laptop"}
-	ctx, out := historyCtx(t,
-		published,
-		history.Record{ID: "b2", Time: base.Add(2 * time.Hour), Project: "acme", Env: "prod", Service: "worker", OK: true, Machine: "laptop"},
-	)
-	var asked time.Duration
-	ctx.FleetDeploys = func(since time.Duration) ([]history.Record, error) {
-		asked = since
-		return []history.Record{
-			{ID: "c3", Time: base.Add(time.Hour), Project: "example-ops", Env: "prod", Service: "notifications", OK: true, Machine: "example-workstation"},
-			published,
-		}, nil
-	}
-	ctx.JSON = true
-	if err := runHistory(ctx, []string{"--since", "7d"}); err != nil {
-		t.Fatal(err)
-	}
-	var got []history.Record
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	var ids []string
-	for _, r := range got {
-		ids = append(ids, r.ID)
-	}
-	if strings.Join(ids, ",") != "b2,c3,a1" {
-		t.Errorf("ids = %v, want b2,c3,a1", ids)
-	}
-	if asked != 7*24*time.Hour {
-		t.Errorf("asked poppy for %s, want 168h", asked)
-	}
-}
-
-func TestHistoryFallsBackToTheLocalLog(t *testing.T) {
-	ctx, out := historyCtx(t, history.Record{ID: "a1", Time: time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC),
-		Project: "acme", Env: "prod", Service: "web", OK: true})
-	ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) {
-		return nil, errors.New("poppy deploys: exit status 2: unknown command")
-	}
-	if err := runHistory(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "unknown command; showing this machine's log only") || !strings.Contains(out.String(), "web") {
-		t.Errorf("out:\n%s", out)
-	}
-}
-
-func TestHistoryLocalSkipsPoppy(t *testing.T) {
-	ctx, _ := historyCtx(t)
-	ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) {
-		t.Error("--local asked poppy")
-		return nil, nil
-	}
-	if err := runHistory(ctx, []string{"--local"}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -474,13 +404,9 @@ func TestPreviousRevisionSkipsDeploysTheirWatchReverted(t *testing.T) {
 	svc := history.Record{Project: "p", Env: "e", Service: "s", OK: true}
 	good, reverted := svc, svc
 	good.ID, good.Time, good.Revision = "a", at, "aaa"
-	// A fleet record published before rolled_back was joined in: only its
-	// watch says it was reverted.
 	reverted.ID, reverted.Time, reverted.Revision = "b", at.Add(time.Hour), "bbb"
 	reverted.Watch = &history.Watch{State: history.WatchDone, Result: history.ResultRolledBack, RolledBackTo: "aaa"}
-	ctx := &Context{FleetDeploys: func(time.Duration) ([]history.Record, error) {
-		return []history.Record{good, reverted}, nil
-	}}
+	ctx, _ := historyCtx(t, good, reverted)
 	next := svc
 	next.ID, next.Time = "c", at.Add(2*time.Hour)
 	if got := ctx.previousRevision(next); got != "aaa" {
@@ -488,7 +414,7 @@ func TestPreviousRevisionSkipsDeploysTheirWatchReverted(t *testing.T) {
 	}
 }
 
-func TestHistoryKeepsTheFirstWatchResultLocalAndFleet(t *testing.T) {
+func TestHistoryKeepsTheFirstWatchResultLocally(t *testing.T) {
 	base := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	dep := history.Record{ID: "d2", Time: base, Project: "acme", Env: "prod", Service: "web", OK: true,
 		Watch: &history.Watch{State: history.WatchWatching, Until: base.Add(10 * time.Minute)}}
@@ -498,20 +424,11 @@ func TestHistoryKeepsTheFirstWatchResultLocalAndFleet(t *testing.T) {
 	}
 	failed := watch(base.Add(10*time.Minute), history.ResultRollbackFailed)
 	later := watch(base.Add(2*time.Hour), history.ResultPassed)
-	// Poppy returns deploys already joined: its copy holds the late result.
-	stale := history.Join([]history.Record{dep, later}, base.Add(3*time.Hour))
-	for name, tc := range map[string]struct {
-		local, fleet []history.Record
-	}{
-		"local log, later result": {local: []history.Record{dep, failed, later}},
-		"fleet, later result":     {fleet: history.Join([]history.Record{dep, later, failed}, base.Add(3*time.Hour))},
-		"local first, fleet late": {local: []history.Record{dep, failed}, fleet: stale},
-		"fleet first, local late": {local: []history.Record{dep, later}, fleet: history.Join([]history.Record{dep, failed}, base.Add(3*time.Hour))},
+	for name, records := range map[string][]history.Record{
+		"chronological": {dep, failed, later},
+		"out of order":  {dep, later, failed},
 	} {
-		ctx, out := historyCtx(t, tc.local...)
-		if tc.fleet != nil {
-			ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) { return tc.fleet, nil }
-		}
+		ctx, out := historyCtx(t, records...)
 		ctx.JSON = true
 		if err := runHistory(ctx, nil); err != nil {
 			t.Fatal(err)

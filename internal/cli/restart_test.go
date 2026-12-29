@@ -385,19 +385,18 @@ func TestGuardedWatchDoesNotPublishSuccessWhenFinalizationRefuses(t *testing.T) 
 	lock.restartUnit = guardUnit
 	rec := history.Record{ID: guardDeploy, Project: "proj", Env: "prod", Service: "job", Watch: &history.Watch{State: history.WatchWatching}}
 	var published history.Record
-	f.ctx.PublishDeploy = func(r history.Record) error {
-		published = r
+	f.ctx.PushWatch = func(r history.Record) error {
+		published = history.JoinWatch(rec, r)
 		return nil
 	}
 	w := &watched{svc: svc, rec: rec, lock: lock, done: true, result: history.ResultPassed, healthy: true}
-	f.ctx.finishWatch(w, watchOpts{notify: []string{"agent:author"}}, time.Second)
+	f.ctx.finishWatch(w, time.Second)
 	marker, err := os.ReadFile(filepath.Join(dir, "proj.prod.job.marker"))
 	if err != nil || !strings.HasSuffix(string(marker), "bb11111111111111 pending:job.service\n") {
 		t.Fatalf("newer marker modified: %q, %v", marker, err)
 	}
-	if w.result != history.ResultInconclusive || published.Watch == nil || published.Watch.Result != history.ResultInconclusive ||
-		len(f.sent) != 1 || f.sent[0].Result != history.ResultInconclusive || len(f.shipped) != 0 {
-		t.Fatalf("superseded watch published success: %s, %+v, %+v, %+v", w.result, published.Watch, f.sent, f.shipped)
+	if w.result != history.ResultInconclusive || published.Watch == nil || published.Watch.Result != history.ResultInconclusive {
+		t.Fatalf("superseded watch reported success: %s, %+v", w.result, published.Watch)
 	}
 }
 

@@ -3,8 +3,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,7 +12,7 @@ import (
 )
 
 // The recovery fixtures: acme/prod/web deploys d1 at 09:00, its watch ends
-// at 09:10, and the fix d3 ships at 10:30. Mailbox and Operator data come
+// at 09:10, and the fix d3 ships at 10:30. Operator data comes
 // from testdata/recovery.
 var (
 	recBase  = time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
@@ -55,29 +53,6 @@ func fixDeploy() []history.Record {
 	fix := webDeploy(fixID, recBase.Add(90*time.Minute), revC)
 	fix.WorkRef, fix.PRURL = issueURL, fixPR
 	return []history.Record{fix, watchOf(fix, fix.Time.Add(10*time.Minute), history.ResultPassed, "")}
-}
-
-func recoveryWork(t *testing.T) func(string, string) ([]history.Work, error) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "recovery", "mailbox_work_assumed.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out struct {
-		Work []history.Work `json:"work"`
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		t.Fatal(err)
-	}
-	return func(kind, ref string) ([]history.Work, error) {
-		if kind != "work_ref" {
-			t.Errorf("FindWork kind = %q", kind)
-		}
-		if ref == issueURL || ref == causePR || ref == fixPR {
-			return out.Work, nil
-		}
-		return nil, nil
-	}
 }
 
 func operatorFixture(name string) string { return filepath.Join("testdata", "recovery", name) }
@@ -126,28 +101,13 @@ func sourceState(tl history.Timeline, name string) history.Source {
 	return history.Source{}
 }
 
-// localAndFleet runs check once on a context reading records from this
-// machine's log and once from Poppy, which returns them already joined.
-func localAndFleet(t *testing.T, records []history.Record, check func(t *testing.T, ctx *Context, src string)) {
-	for _, fleet := range []bool{false, true} {
-		src := history.SourceLocal
-		var ctx *Context
-		if fleet {
-			src = history.SourcePoppy
-			ctx, _ = historyCtx(t)
-			ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) {
-				return history.Join(records, recBase.Add(3*time.Hour)), nil
-			}
-		} else {
-			ctx, _ = historyCtx(t, records...)
-		}
-		ctx.FindWork = recoveryWork(t)
-		t.Run(src, func(t *testing.T) { check(t, ctx, src) })
-	}
+func localTimeline(t *testing.T, records []history.Record, check func(t *testing.T, ctx *Context, src string)) {
+	ctx, _ := historyCtx(t, records...)
+	check(t, ctx, history.SourceLocal)
 }
 
-func TestRecoveryRestoredServiceWithAnOpenIssueLocalAndFleet(t *testing.T) {
-	localAndFleet(t, recoveryRecords(history.ResultRolledBack, revA), func(t *testing.T, ctx *Context, src string) {
+func TestRecoveryRestoredServiceWithAnOpenIssueLocally(t *testing.T) {
+	localTimeline(t, recoveryRecords(history.ResultRolledBack, revA), func(t *testing.T, ctx *Context, src string) {
 		tl := timeline(t, ctx)
 		if tl.Restoration.State != history.StateRestored || tl.Restoration.Ref != "rolled back to aaaaaaa" {
 			t.Errorf("restoration = %+v", tl.Restoration)
@@ -157,13 +117,10 @@ func TestRecoveryRestoredServiceWithAnOpenIssueLocalAndFleet(t *testing.T) {
 			t.Errorf("repair = %+v", tl.Repair)
 		}
 		for _, key := range []string{src + " deploy ok", src + " watch rolled_back", src + " rollback restored",
-			src + " prior attempt ok, watch passed", "mailbox issue linked", "mailbox pull request linked"} {
+			src + " prior attempt ok, watch passed"} {
 			if !hasEvent(tl, key) {
 				t.Errorf("missing %q in %v", key, eventKeys(tl))
 			}
-		}
-		if s := sourceState(tl, history.SourcePoppy); s.State != map[bool]string{true: history.Available, false: history.Unavailable}[src == history.SourcePoppy] {
-			t.Errorf("poppy = %+v", s)
 		}
 		if s := sourceState(tl, history.SourceOperator); s.State != history.Unavailable {
 			t.Errorf("operator = %+v", s)
@@ -177,7 +134,7 @@ func TestRecoveryRestoredServiceWithAnOpenIssueLocalAndFleet(t *testing.T) {
 }
 
 func TestRecoveryFailedRollbackWithAnObservationOnly(t *testing.T) {
-	localAndFleet(t, recoveryRecords(history.ResultRollbackFailed, ""), func(t *testing.T, ctx *Context, src string) {
+	localTimeline(t, recoveryRecords(history.ResultRollbackFailed, ""), func(t *testing.T, ctx *Context, src string) {
 		tl := timeline(t, ctx, "--operator", operatorFixture("operator_observation_assumed.json"))
 		if tl.Restoration.State != history.StateNotRestored {
 			t.Errorf("an observation restored the service: %+v", tl.Restoration)
@@ -208,7 +165,7 @@ func TestRecoveryFailedRollbackWithAnObservationOnly(t *testing.T) {
 }
 
 func TestRecoveryVerifiedRestoreAndLinkedFix(t *testing.T) {
-	localAndFleet(t, append(recoveryRecords(history.ResultRollbackFailed, ""), fixDeploy()...), func(t *testing.T, ctx *Context, src string) {
+	localTimeline(t, append(recoveryRecords(history.ResultRollbackFailed, ""), fixDeploy()...), func(t *testing.T, ctx *Context, src string) {
 		tl := timeline(t, ctx, "--operator", operatorFixture("operator_verified_assumed.json"))
 		restoredAt := recBase.Add(40 * time.Minute)
 		if tl.Restoration.State != history.StateRestored || tl.Restoration.Ref != "operator operator:482/2" ||
@@ -274,7 +231,6 @@ func TestRecoveryPrefersTheFixThatPassed(t *testing.T) {
 	passing := fixDeploy()
 	ctx, _ := historyCtx(t, append(append(recoveryRecords(history.ResultRollbackFailed, ""),
 		failed, watchOf(failed, failed.Time.Add(10*time.Minute), history.ResultFailed, "")), passing...)...)
-	ctx.FindWork = recoveryWork(t)
 	// The Operator names the passing retry as the fixing deploy.
 	tl := timeline(t, ctx, "--operator", operatorFixture("operator_verified_assumed.json"))
 	if tl.Repair.State != history.StateVerified || tl.Repair.DeployID != fixID {
@@ -284,14 +240,6 @@ func TestRecoveryPrefersTheFixThatPassed(t *testing.T) {
 		t.Errorf("events = %v", eventKeys(tl))
 	}
 
-	// Without the Operator naming a deploy, the passing linked one wins too.
-	ctx.FindWork = func(string, string) ([]history.Work, error) {
-		return []history.Work{{CorrelationID: "work:x", Links: []history.WorkLink{{Kind: "work_ref", Ref: fixPR}}}}, nil
-	}
-	tl = timeline(t, ctx)
-	if tl.Repair.State != history.StateVerified || tl.Repair.DeployID != fixID || tl.Repair.PR != fixPR {
-		t.Errorf("repair without Operator = %+v", tl.Repair)
-	}
 }
 
 func TestRecoveryCountsCommitsFromTheLastGoodRevision(t *testing.T) {
@@ -310,14 +258,10 @@ func TestRecoveryCountsCommitsFromTheLastGoodRevision(t *testing.T) {
 
 func TestRecoveryDelayedAndDuplicateEvents(t *testing.T) {
 	records := recoveryRecords(history.ResultRollbackFailed, "")
-	// The watch result is written after a later deploy, and the target is
-	// both in the fleet and in this machine's log.
 	late := records[3]
 	records = append(records[:3], fixDeploy()...)
 	records = append(records, late)
 	ctx, _ := historyCtx(t, records...)
-	ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) { return records, nil }
-	ctx.FindWork = recoveryWork(t) // the issue, cause PR and fix PR all return the same objective
 	tl := timeline(t, ctx, "--operator", operatorFixture("operator_verified_assumed.json"))
 
 	seen := map[string]int{}
@@ -338,16 +282,12 @@ func TestRecoveryDelayedAndDuplicateEvents(t *testing.T) {
 	if !hasEvent(tl, "local watch rollback_failed") {
 		t.Errorf("the delayed watch result is missing: %v", eventKeys(tl))
 	}
-	if n := seen["mailbox work:7d0c5e2a-1111-4c3b-9f00-000000000001 "+issueURL]; n != 1 {
-		t.Errorf("issue link shown %d times", n)
-	}
 }
 
 func TestRecoverySupersedingDeployIsNotARecovery(t *testing.T) {
 	later := webDeploy("d100000000000002", recBase.Add(30*time.Minute), revC)
 	ctx, _ := historyCtx(t, append(recoveryRecords(history.ResultRollbackFailed, ""),
 		later, watchOf(later, later.Time.Add(10*time.Minute), history.ResultPassed, ""))...)
-	ctx.FindWork = recoveryWork(t)
 	tl := timeline(t, ctx)
 
 	if tl.Restoration.State != history.StateNotRestored || tl.Repair.State != history.StateNone {
@@ -367,7 +307,6 @@ func TestRecoveryIgnoresOtherServices(t *testing.T) {
 	other := fixDeploy()
 	other[0].Service, other[1].Service = "api", "api"
 	ctx, _ := historyCtx(t, append(append(records, stray), other...)...)
-	ctx.FindWork = recoveryWork(t)
 	tl := timeline(t, ctx, "--operator", operatorFixture("operator_verified_assumed.json"))
 
 	if tl.Restoration.Ref != "operator operator:482/2" {
@@ -386,30 +325,13 @@ func TestRecoveryIgnoresOtherServices(t *testing.T) {
 func TestRecoveryMissingSourcesAreUnavailable(t *testing.T) {
 	ctx, out := historyCtx(t, recoveryRecords(history.ResultRollbackFailed, "")...)
 	ctx.Err = &bytes.Buffer{}
-	ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) {
-		return nil, errors.New("poppy deploys: hub unreachable")
-	}
 	tl := timeline(t, ctx, "--operator", filepath.Join(t.TempDir(), "missing.json"))
 	for name, reason := range map[string]string{
-		history.SourcePoppy: "hub unreachable", history.SourceMailbox: "not configured", history.SourceOperator: "missing.json",
+		history.SourceOperator: "missing.json",
 	} {
 		if s := sourceState(tl, name); s.State != history.Unavailable || !strings.Contains(s.Reason, reason) {
 			t.Errorf("%s = %+v", name, s)
 		}
-	}
-
-	ctx.FindWork = func(string, string) ([]history.Work, error) {
-		return nil, errors.New("mailbox: 503 Service Unavailable")
-	}
-	tl = timeline(t, ctx, "--local")
-	if s := sourceState(tl, history.SourceMailbox); s.State != history.Unavailable || !strings.Contains(s.Reason, "503") {
-		t.Errorf("mailbox = %+v", s)
-	}
-	if s := sourceState(tl, history.SourcePoppy); s.State != history.Unavailable || s.Reason != "--local" {
-		t.Errorf("poppy = %+v", s)
-	}
-	if hasEvent(tl, "mailbox issue linked") {
-		t.Errorf("events from an unavailable source: %v", eventKeys(tl))
 	}
 
 	ctx.JSON = false
@@ -417,7 +339,7 @@ func TestRecoveryMissingSourcesAreUnavailable(t *testing.T) {
 	if err := runHistory(ctx, []string{"acme/prod/web", "--recovery", targetID}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"service restoration: not restored", "permanent repair: none", "mailbox: unavailable (mailbox: 503", "operator: unavailable (no --operator report)", "WHEN", "EVIDENCE"} {
+	for _, want := range []string{"service restoration: not restored", "permanent repair: none", "operator: unavailable (no --operator report)", "WHEN", "EVIDENCE"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("table missing %q:\n%s", want, out)
 		}
@@ -441,10 +363,6 @@ func TestRecoveryNeedsAnExactDeployOfAnExactService(t *testing.T) {
 
 func TestHistoryWithoutRecoveryIsUnchanged(t *testing.T) {
 	ctx, out := historyCtx(t, append(recoveryRecords(history.ResultRollbackFailed, ""), fixDeploy()...)...)
-	ctx.FindWork = func(string, string) ([]history.Work, error) {
-		t.Error("history without --recovery asked Mailbox")
-		return nil, nil
-	}
 	ctx.JSON = true
 	if err := runHistory(ctx, []string{"acme/prod/web"}); err != nil {
 		t.Fatal(err)
@@ -474,7 +392,7 @@ func TestRecoveryKeepsTheFailedWatchAndShowsTheLaterFixSeparately(t *testing.T) 
 	records = append(records, history.Record{ID: targetID + "x", Kind: history.KindWatch, DeployID: targetID,
 		Time: recBase.Add(2 * time.Hour), Project: target.Project, Env: target.Env, Service: target.Service,
 		Result: history.ResultPassed})
-	localAndFleet(t, records, func(t *testing.T, ctx *Context, src string) {
+	localTimeline(t, records, func(t *testing.T, ctx *Context, src string) {
 		tl := timeline(t, ctx, "--operator", operatorFixture("operator_verified_assumed.json"))
 		// The later recovery is its own evidence (the operator's), not the failed watch's.
 		if tl.Restoration.State != history.StateRestored || !strings.HasPrefix(tl.Restoration.Ref, "operator") {
@@ -494,22 +412,4 @@ func TestRecoveryKeepsTheFailedWatchAndShowsTheLaterFixSeparately(t *testing.T) 
 			t.Errorf("repair = %+v, want the later fix %s shown on its own", tl.Repair, fixID)
 		}
 	})
-}
-
-func TestRecoveryKeepsTheEarlierWatchWhenFleetHoldsTheLateSnapshot(t *testing.T) {
-	records := recoveryRecords(history.ResultRollbackFailed, "")
-	target := records[2]
-	late := history.Join([]history.Record{target, watchOf(target, recBase.Add(2*time.Hour), history.ResultPassed, "")}, recBase.Add(3*time.Hour))
-	ctx, _ := historyCtx(t, records...)
-	ctx.FleetDeploys = func(time.Duration) ([]history.Record, error) { return late, nil }
-	ctx.FindWork = recoveryWork(t)
-	tl := timeline(t, ctx)
-	if tl.Restoration.State == history.StateNotNeeded || tl.Restoration.State == history.StateRestored {
-		t.Errorf("restoration = %+v", tl.Restoration)
-	}
-	for _, e := range tl.Events {
-		if e.ID == targetID+"/watch" && e.Outcome != history.ResultRollbackFailed {
-			t.Errorf("target watch = %+v", e)
-		}
-	}
 }

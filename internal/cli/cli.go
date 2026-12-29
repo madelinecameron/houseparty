@@ -4,7 +4,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,8 +19,6 @@ import (
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/leadtime"
 	"github.com/madelinecameron/houseparty/internal/metrics"
-	"github.com/madelinecameron/houseparty/internal/notify"
-	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
 	"github.com/madelinecameron/houseparty/internal/ui"
@@ -40,9 +37,6 @@ type Context struct {
 	JSON     bool
 	Resolver secrets.Resolver
 	Now      func() time.Time
-	// PublishDeploy hands a recorded deploy to the fleet. Nil publishes
-	// nothing.
-	PublishDeploy func(history.Record) error
 	// PushMetrics sends a recorded deploy, and what LeadTime measured for it
 	// (nil when nothing was), to the metrics store. Nil sends nothing.
 	PushMetrics func(history.Record, *leadtime.Report) error
@@ -55,18 +49,6 @@ type Context struct {
 	// ChangedFiles lists the files changed between two commits of a GitHub
 	// repo, for deploy.migrations of a compose deploy. Nil lists nothing.
 	ChangedFiles func(repo, base, head string) ([]string, error)
-	// SendShipped announces a successful prod deploy as SHIPPED mail. Nil
-	// sends nothing.
-	SendShipped func(Shipped) error
-	// FleetDeploys lists deploys newer than since from every machine. Nil,
-	// or an error, means history reads only this machine's log.
-	FleetDeploys func(since time.Duration) ([]history.Record, error)
-	// FindWork lists the Mailbox objectives linked to one native reference.
-	// Nil means Mailbox is not configured.
-	FindWork func(kind, ref string) ([]history.Work, error)
-	// SendDeployResult sends one DEPLOY_RESULT message to address when a
-	// watch ends. It returns the message ID when available. Nil sends nothing.
-	SendDeployResult func(address string, m DeployResult) (string, error)
 	// PushWatch sends a watch record to the metrics store. Nil sends nothing.
 	PushWatch func(history.Record) error
 	// WatchEvery is the pause between probes of deploy --watch. Zero means
@@ -122,12 +104,6 @@ func (c *Context) serviceURL(name string) func() (string, error) {
 	}
 }
 
-// notifier opens the configured notifier. Mailbox is at MAILBOX_URL or the
-// registry's mailbox service.
-func (c *Context) notifier() (notify.Notifier, error) {
-	return notify.Open(c.Cfg.Notifier, c.serviceURL("mailbox"))
-}
-
 // Command is one subcommand.
 type Command struct {
 	Name  string
@@ -139,7 +115,7 @@ type Command struct {
 
 var commands = []*Command{
 	cmdFind, cmdJoin, cmdLs, cmdRun, cmdStatus, cmdRegister,
-	cmdDeploy, cmdHistory, cmdTags, cmdValidate, cmdWorkplaceProtocols, cmdCost, cmdProvenance, cmdFleet, cmdBrief, cmdMCP, cmdConfig, cmdImport,
+	cmdDeploy, cmdHistory, cmdTags, cmdValidate, cmdCost, cmdProvenance, cmdMCP, cmdConfig, cmdImport,
 	cmdDev, cmdVerify,
 	cmdPreviews, cmdReap,
 	cmdRestartService,
@@ -257,41 +233,6 @@ func Main(args []string) int {
 		DryRun:   dryRun,
 		JSON:     *asJSON,
 		Resolver: secrets.Default(),
-		PublishDeploy: func(r history.Record) error {
-			return poppybridge.RecordDeploy(context.Background(), r)
-		},
-	}
-	if poppybridge.Available() {
-		ctx.FleetDeploys = func(since time.Duration) ([]history.Record, error) {
-			out, err := poppybridge.Deploys(context.Background(), since)
-			if err != nil {
-				return nil, err
-			}
-			var records []history.Record
-			if err := json.Unmarshal(out, &records); err != nil {
-				return nil, fmt.Errorf("poppy deploys: %w", err)
-			}
-			return records, nil
-		}
-	}
-	// Mailbox is resolved on the first lookup, so commands that never look
-	// up work do not load the registry for its URL.
-	var mailbox *notify.MailboxNotifier
-	ctx.FindWork = func(kind, ref string) ([]history.Work, error) {
-		if mailbox == nil {
-			mb, err := notify.MailboxFromEnv(ctx.serviceURL("mailbox"))
-			if err != nil {
-				return nil, err
-			}
-			mailbox = mb
-		}
-		deadline, cancel := context.WithTimeout(context.Background(), shipTimeout)
-		defer cancel()
-		var out struct {
-			Work []history.Work `json:"work"`
-		}
-		err := mailbox.FindWork(deadline, kind, ref, &out)
-		return out.Work, err
 	}
 	ctx.PushMetrics = func(r history.Record, lt *leadtime.Report) error {
 		u, err := metrics.URL(ctx.serviceURL("metrics"))
@@ -316,9 +257,6 @@ func Main(args []string) int {
 	}
 	ctx.LeadTime = githubLeadTime
 	ctx.ChangedFiles = githubChangedFiles
-	ctx.SendShipped = ctx.sendShipped
-	ctx.SendDeployResult = ctx.sendDeployResult
-
 	if err := cmd.Run(ctx, subArgs); err != nil {
 		// An empty message means the command already printed everything useful
 		// and only needs the exit code — `dev check` in CI, for instance.

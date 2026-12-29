@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,14 +18,9 @@ import (
 var cmdHistory = &Command{
 	Name:  "history",
 	Args:  "[project] [env] [service]",
-	Short: "Show past deploys across the fleet, newest first",
+	Short: "Show past deploys on this machine, newest first",
 	Long: `List the deploys 'houseparty deploy' has run, across every project, newest
-first. Each deploy is appended to ~/.houseparty/deploys.jsonl when it finishes
-and handed to poppy, which publishes it to the fleet hub; dry runs are not
-recorded. When poppy is on PATH, history lists every machine's deploys from
-'poppy deploys' (the last 90 days unless --since says otherwise) together with
-this machine's log, so a deploy poppy has not published yet still shows. If
-poppy is missing or fails, history reads only this machine's log.
+first. Each deploy is appended to ~/.houseparty/deploys.jsonl when it finishes. Dry runs are never recorded.
 
   houseparty history
   houseparty history acme prod
@@ -39,9 +32,8 @@ poppy is missing or fails, history reads only this machine's log.
   houseparty history acme prod web --recovery 9f2c1d7a0b3e4f51 --operator report.json --json
 
 --recovery shows the recovery timeline of one exact deploy of one service:
-its deploy, watch and rollback, the attempt before it, later deploys, the
-Issue and PR Mailbox links to its work, and the Operator evidence in a
-report saved by 'python3 -m ops.execution_report --action-id <id>'. Service
+its deploy, watch and rollback, the attempt before it, later deploys and any evidence in a saved report.
+Service
 restoration and permanent repair are shown apart. A source that could not be
 read is listed as unavailable.
 
@@ -49,7 +41,7 @@ Flags:
   -n <count>      show at most this many (default 20, 0 for all)
   --since <age>   only deploys newer than this: 36h, 7d, or a date (2026-10-01)
   --failed        only deploys that failed
-  --local         only this machine's log; do not ask poppy
+  --local         read this machine's log (the default)
   --recovery <id> the recovery timeline of this deploy; needs project, env and service
   --operator <f>  with --recovery, read Operator evidence from this saved report`,
 	Run: runHistory,
@@ -57,7 +49,7 @@ Flags:
 
 func runHistory(ctx *Context, args []string) error {
 	failed := popFlag(&args, "--failed")
-	local := popFlag(&args, "--local")
+	popFlag(&args, "--local")
 	sinceArg := popStringFlag(&args, "--since")
 	limitArg := popStringFlag(&args, "-n")
 	recovery := popStringFlag(&args, "--recovery")
@@ -104,40 +96,10 @@ func runHistory(ctx *Context, args []string) error {
 		fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("skipped %d unreadable line(s) in %s", skipped, path)))
 	}
 
-	localIDs := map[string]bool{}
-	for _, r := range all {
-		localIDs[r.ID] = true
-	}
-	poppy := history.Source{Name: history.SourcePoppy, State: history.Unavailable, Reason: "poppy is not on PATH"}
-	if local {
-		poppy.Reason = "--local"
-	}
 	source := path
-	if ctx.FleetDeploys != nil && !local {
-		window := fleetWindow
-		if !f.Since.IsZero() {
-			window = now(ctx).Sub(f.Since)
-		}
-		if fleet, err := ctx.FleetDeploys(window); err != nil {
-			fmt.Fprintln(ctx.Err, ui.Warn(err.Error()+"; showing this machine's log only"))
-			poppy.Reason = err.Error()
-		} else {
-			all = mergeDeploys(fleet, all)
-			source = "poppy and " + path
-			poppy = history.Source{Name: history.SourcePoppy, State: history.Available}
-		}
-	}
-
 	all = history.Join(all, now(ctx))
 	if recovery != "" {
-		origin := func(r history.Record) string {
-			if localIDs[r.ID] {
-				return history.SourceLocal
-			}
-			return history.SourcePoppy
-		}
-		return runRecovery(ctx, recovery, operatorPath, f, all, origin,
-			[]history.Source{{Name: history.SourceLocal, State: history.Available}, poppy})
+		return runRecovery(ctx, recovery, operatorPath, f, all)
 	}
 	var picked []history.Record
 	for i := len(all) - 1; i >= 0; i-- {
@@ -216,43 +178,6 @@ func splitRefArgs(args []string) []string {
 	return out
 }
 
-// fleetWindow is how far back history asks poppy by default: as long as
-// poppy keeps a deploy.
-const fleetWindow = 90 * 24 * time.Hour
-
-// mergeDeploys joins the fleet's deploys with this machine's log, dropping
-// duplicates by id, oldest first like the log.
-func mergeDeploys(fleet, local []history.Record) []history.Record {
-	seen := map[string]int{}
-	var out []history.Record
-	for _, list := range [][]history.Record{fleet, local} {
-		for _, r := range list {
-			if i, ok := seen[r.ID]; ok && r.ID != "" {
-				prior := out[i]
-				if prior.WorkRef == "" {
-					prior.WorkRef = r.WorkRef
-				}
-				if len(prior.WorkRefs) == 0 {
-					prior.WorkRefs = r.WorkRefs
-				}
-				if prior.PRURL == "" {
-					prior.PRURL = r.PRURL
-				}
-				if prior.Watch == nil {
-					prior.Watch = r.Watch
-				}
-				prior = history.AdoptWatch(prior, r)
-				out[i] = prior
-				continue
-			}
-			seen[r.ID] = len(out)
-			out = append(out, r)
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
-	return out
-}
-
 func revision(r history.Record) string {
 	if r.Revision == "" {
 		return ui.Dim("-")
@@ -291,7 +216,7 @@ func parseSince(s string, at time.Time) (time.Time, error) {
 // runRecovery prints the recovery timeline of the deploy with id among the
 // joined records. f still applies: the deploy must match it, and --since
 // bounds the other deploys the timeline reads.
-func runRecovery(ctx *Context, id, operatorPath string, f history.Filter, all []history.Record, origin func(history.Record) string, sources []history.Source) error {
+func runRecovery(ctx *Context, id, operatorPath string, f history.Filter, all []history.Record) error {
 	var target *history.Record
 	var others []history.Record
 	for _, r := range all {
@@ -324,39 +249,8 @@ func runRecovery(ctx *Context, id, operatorPath string, f history.Filter, all []
 		}
 	}
 
-	// Mailbox objectives linked to the deploy's refs and the Operator's.
-	refs := target.Refs()
-	for _, a := range actions {
-		if a.About(id) {
-			for _, l := range a.WorkLinks {
-				for _, ref := range []string{l.WorkRef, l.PRURL} {
-					if ref != "" && !slices.Contains(refs, ref) {
-						refs = append(refs, ref)
-					}
-				}
-			}
-		}
-	}
-	mailbox := history.Source{Name: history.SourceMailbox, State: history.Unavailable, Reason: "Mailbox is not configured"}
-	var work []history.Work
-	if ctx.FindWork != nil {
-		mailbox = history.Source{Name: history.SourceMailbox, State: history.Available}
-		if len(refs) == 0 {
-			mailbox = history.Source{Name: history.SourceMailbox, State: history.Unavailable, Reason: "the deploy has no work refs to look up"}
-		}
-		for _, ref := range refs {
-			found, err := ctx.FindWork("work_ref", ref)
-			if err != nil {
-				mailbox = history.Source{Name: history.SourceMailbox, State: history.Unavailable, Reason: err.Error()}
-				work = nil
-				break
-			}
-			work = append(work, found...)
-		}
-	}
-
-	t := history.Recovery(*target, others, origin, work, actions)
-	t.Sources = append(sources, mailbox, operator)
+	t := history.Recovery(*target, others, actions)
+	t.Sources = []history.Source{{Name: history.SourceLocal, State: history.Available}, operator}
 	if ctx.JSON {
 		return ctx.writeJSON(t)
 	}
@@ -418,4 +312,24 @@ func readOperatorReport(path string) (*history.OperatorAction, error) {
 		return nil, fmt.Errorf("%s is not a version 1 report for one action", path)
 	}
 	return rep.Action, nil
+}
+
+func popStringFlag(args *[]string, name string) string {
+	out := (*args)[:0]
+	val := ""
+	for i := 0; i < len(*args); i++ {
+		a := (*args)[i]
+		if a == name && i+1 < len(*args) {
+			val = (*args)[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, name+"=") {
+			val = strings.TrimPrefix(a, name+"=")
+			continue
+		}
+		out = append(out, a)
+	}
+	*args = out
+	return val
 }

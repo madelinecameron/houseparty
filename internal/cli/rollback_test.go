@@ -544,7 +544,6 @@ func TestComposeWatchRollbackPutsBackReplacedDependencies(t *testing.T) {
 	f.write(t, "new/connectors", imgH)
 	f.ctx.WatchEvery = 5 * time.Millisecond
 	f.ctx.BoxReachable = func(*registry.Service) bool { return true }
-	f.ctx.SendDeployResult = func(string, DeployResult) (string, error) { return "", nil }
 	probes := 0
 	f.ctx.WatchProbe = func(*registry.Service) error {
 		if probes++; probes <= 3 {
@@ -552,7 +551,7 @@ func TestComposeWatchRollbackPutsBackReplacedDependencies(t *testing.T) {
 		}
 		return nil
 	}
-	err := runDeploy(f.ctx, []string{"proj", "prod", "web", "--watch=5s", "--notify", "agent:author"})
+	err := runDeploy(f.ctx, []string{"proj", "prod", "web", "--watch=5s"})
 	if code := exitCode(err); code != ExitRolledBack {
 		t.Fatalf("exit %d, err = %v\n%s", code, err, f.out)
 	}

@@ -34,7 +34,7 @@ repeat the command with full names.
 | `status [PROJECT] [ENV]` | Report drift, observations and gaps in live inventory |
 | `cost [PROJECT] [ENV]` | Estimate spend. Use `--orphans` to list untracked resources. |
 | `provenance [PROJECT] [ENV] [SERVICE]` | Compare the running revision with Git. `--dry-run` prints the plan. |
-| `history [PROJECT] [ENV] [SERVICE]` | Read deployment records. Use `--local` to limit results to this machine. |
+| `history [PROJECT] [ENV] [SERVICE]` | Read this machine’s deployment records. |
 | `previews [--expired]` | Read expiry and automatic cleanup policy from manifests |
 
 See [live inventory](inventory.md) for credentials and
@@ -54,7 +54,7 @@ See [live inventory](inventory.md) for credentials and
 See [deployments](deployments.md) for health checks and
 [guarded recovery](recovery.md) for the required IDs and checks.
 
-## Change configuration or infrastructure
+## Change configuration or clean up previews
 
 | Command | When it writes |
 | --- | --- |
@@ -73,12 +73,14 @@ before operating on live resources.
 | `dev` | Run project Makefile targets, check conventions, generate files or manage development logins |
 | `verify` | Test a registered checkout with temporary database and port allocation |
 | `mcp` | Start the local MCP server over standard input and output |
-| `fleet` | Compare reported tool versions with the expected versions |
-| `brief` | Send an operations digest. `--dry-run` previews it without sending. |
-| `workplace-protocols` | Discover configuration over Tailscale or read `--file PATH`. `--write` saves local settings. |
 
-`fleet` needs a [toolchain manifest](../internal/workplaceprotocols)
-and installed versions from [Poppy](../internal/poppybridge). These
-integrations are optional for the basic registry and deployment workflow.
+## Upgrading an existing installation
+
+Use your infrastructure provider to create servers and register them
+once they exist. The top-level `init`, `fleet`, `brief` and
+`workplace-protocols` commands and deployment notifications have been
+removed. Remove `stack_dir`, `notifier` and `workplace_protocols_path`
+from existing configuration files. Review scripts that use `--notify`
+or deploy an environment without an explicit service or `--all`.
 
 [Local development](development.md) · [MCP permissions](mcp.md) · [Houseparty overview](../README.md)

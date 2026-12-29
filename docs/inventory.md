@@ -75,9 +75,7 @@ tag such as `sha-abc1234`. Set `source.revision_from` explicitly for
 `image-label`, `render-api` or a `file` containing the revision. Use a
 full commit ID in `source.revision` to compare against a pin.
 
-A live check can use SSH, the Render API and `git ls-remote`. If Poppy is
-installed it can also flag work present on just one machine. Pass
-`--no-poppy` to skip that check.
+A live check can use SSH, the Render API and `git ls-remote`.
 
 ## Import an existing inventory
 
@@ -85,7 +83,7 @@ installed it can also flag work present on just one machine. Pass
 resources named like `acme-prod-web` by project, environment and service.
 The default environment names are `dev`, `staging`, `prod` and `internal`.
 Change `environments` in the configuration if yours differ. Check skipped
-names and the proposed grouping. Adding `--apply` writes manifests locally.
+names and the proposed grouping. Adding `--apply` adds new services locally and skips existing entries.
 Review the diff and run `houseparty validate` before committing.
 
 [Registry guide](registry.md) · [Deployment history](history.md) · [Provider implementation](../internal/providers)

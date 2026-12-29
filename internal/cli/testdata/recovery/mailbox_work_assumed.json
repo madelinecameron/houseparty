@@ -1,5 +1,0 @@
-{"work":[{"correlationid":"work:7d0c5e2a-1111-4c3b-9f00-000000000001","created_at":"2026-10-31T09:20:00Z","updated_at":"2026-10-31T11:00:00Z","links":[
- {"kind":"deploy","ref":"https://github.com/acme/web/actions/runs/1/attempts/1#acme/prod/web"},
- {"kind":"deploy_result","ref":"00000000-0000-4000-8000-000000000012"},
- {"kind":"work_ref","ref":"https://github.com/acme/web/issues/41"},
- {"kind":"work_ref","ref":"https://github.com/acme/web/pull/42"}]}]}

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/madelinecameron/houseparty/internal/notify"
 	"gopkg.in/yaml.v3"
 )
 
@@ -20,10 +19,6 @@ type Config struct {
 	// Tailnet is the MagicDNS suffix, e.g. "tail1234.ts.net". Used to expand
 	// short hostnames to FQDNs when needed.
 	Tailnet string `yaml:"tailnet,omitempty"`
-	// WorkplaceProtocolsPath is the workplace-protocols.yaml holding tailnet-level facts and the
-	// toolchain contract. Empty resolves to a default alongside the registry
-	// or in ~/.houseparty.
-	WorkplaceProtocolsPath string `yaml:"workplace_protocols_path,omitempty"`
 	// DefaultSSHUser is used when a service does not specify one.
 	DefaultSSHUser string `yaml:"default_ssh_user,omitempty"`
 	// Environments names the segments that mark where a project name ends in a
@@ -35,10 +30,6 @@ type Config struct {
 	// Providers holds where to read each provider's credentials from. Values are
 	// env-var names (default) so tokens never live in the config file.
 	Providers ProviderCreds `yaml:"providers,omitempty"`
-	// Notifier picks where SHIPPED, DEPLOY_RESULT and DIGEST go: mailbox (the
-	// default), webhook or none.
-	Notifier notify.Config `yaml:"notifier,omitempty"`
-
 	// path is the file this config was loaded from (for messages); "" if none.
 	path string
 }
@@ -115,9 +106,6 @@ func Load(registryFlag string) (*Config, error) {
 	}
 	if v := os.Getenv("HOUSEPARTY_TAILNET"); v != "" {
 		cfg.Tailnet = v
-	}
-	if v := os.Getenv("HOUSEPARTY_WORKPLACE_PROTOCOLS"); v != "" {
-		cfg.WorkplaceProtocolsPath = v
 	}
 	if registryFlag != "" {
 		cfg.RegistryPath = registryFlag

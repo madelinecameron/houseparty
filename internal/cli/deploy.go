@@ -16,7 +16,6 @@ import (
 	"github.com/madelinecameron/houseparty/internal/deploy"
 	"github.com/madelinecameron/houseparty/internal/history"
 	"github.com/madelinecameron/houseparty/internal/leadtime"
-	"github.com/madelinecameron/houseparty/internal/poppybridge"
 	"github.com/madelinecameron/houseparty/internal/provenance"
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/shellquote"
@@ -27,7 +26,7 @@ const deployTargetUsage = "<project> <env> (<service> | --all)"
 
 var cmdDeploy = &Command{
 	Name:  "deploy",
-	Args:  deployTargetUsage + " [--force] [--watch[=<dur>]] [--notify <address>]...",
+	Args:  deployTargetUsage + " [--force] [--watch[=<dur>]]",
 	Short: "Deploy a service (or every deployable service in an env)",
 	Long: `Run the deploy method declared on a service: docker compose (over ssh on the
 target box), a Render deploy, a custom script, or files (a git archive of
@@ -50,8 +49,8 @@ positional argument). 3 unhealthy answers in a row fail the watch. A service
 with deploy.rollback: true is then rolled back, unless the box no longer runs
 what this deploy shipped; any other service is reported, not reverted. A
 probe that fails while the box is unreachable over ssh does not count. With
---watch, deploy.retire, the removal of old images and SHIPPED wait until the
-watch passes.
+--watch, deploy.retire and the removal of old images wait until the watch
+passes.
 
 After a healthy compose deploy, the old images of the repositories of the
 compose project's containers are removed from the box, tagged ones and
@@ -59,12 +58,10 @@ untagged ones with the same source label, entrypoint and command as a
 container's image. Each one a container uses stays, and so do the newest 3
 others. A failure there is only a warning.
 
-  houseparty deploy acme prod web --watch --notify agent:<session>
+  houseparty deploy acme prod web --watch
 
---notify <address> (repeatable) sends one DEPLOY_RESULT Mailbox message per
-service to each address when the watch ends, whatever the result; a failed
-send is only a warning. --work-ref <ref> (repeatable) links the work to the
-deploy, and --pr-url <url> names the deployed pull request.
+With --watch, --work-ref <ref> (repeatable) links work to the deploy and
+--pr-url <url> names the deployed pull request.
 
 A service with a restart: block is drained first: told a restart is coming,
 then waited for until it is ready or restart.wait ends. If work still runs
@@ -215,7 +212,7 @@ func runDeploy(ctx *Context, args []string) error {
 			continue
 		}
 		opts := recordOpts{
-			ID: lock.deployID, HoldShipped: wo.enabled, WorkRefs: wo.workRefs, PRURL: wo.prURL,
+			ID: lock.deployID, WorkRefs: wo.workRefs, PRURL: wo.prURL,
 		}
 		if wo.enabled && err == nil {
 			opts.Watch = &history.Watch{State: history.WatchWatching, Until: now(ctx).Add(wo.window + watchGrace).UTC()}
@@ -223,7 +220,7 @@ func runDeploy(ctx *Context, args []string) error {
 		rec, _ := recordDeploy(ctx, env, svc, plans[i], start, err, rolledBackTo, rolledBack, opts)
 		if err != nil {
 			if wo.enabled {
-				ctx.relayDeployFailure(wo, rec, err, rolledBackTo, rolledBack, runs)
+				ctx.relayDeployFailure(rec, runs)
 			}
 			return fmt.Errorf("deploy %s: %w", svc.Name, err)
 		}
@@ -238,9 +235,6 @@ func runDeploy(ctx *Context, args []string) error {
 			ctx.cleanImages(svc)
 		}
 	}
-	if ctx.DryRun && wo.enabled && len(wo.notify) > 0 {
-		fmt.Fprintf(ctx.Out, "%s then sends %s to %s\n", ui.Dim("#"), DeployResultType, strings.Join(wo.notify, ", "))
-	}
 	if wo.enabled && !ctx.DryRun && len(runs) > 0 {
 		if err := ctx.watchAll(runs, wo); err != nil {
 			return err
@@ -252,26 +246,23 @@ func runDeploy(ctx *Context, args []string) error {
 // deployID is the id recordDeploy gives the deploy of svc that starts at
 // start. It is known before the deploy, so the box marker can carry it.
 func deployID(env *registry.Env, svc *registry.Service, start time.Time) string {
-	return history.NewID(history.Record{Time: start.UTC(), Machine: poppybridge.MachineName(),
+	return history.NewID(history.Record{Time: start.UTC(), Machine: machineName(),
 		Project: env.Project, Env: env.Env, Service: svc.Name})
 }
 
-// relayDeployFailure tells the --notify addresses that a deploy run with
-// --watch failed before its watch began. Services of the env deployed before
-// it are recorded and reported as not watched.
-func (ctx *Context) relayDeployFailure(o watchOpts, rec history.Record, deployErr error, rolledBackTo string, rolledBack bool, earlier []*watched) {
-	result := history.ResultFailed
-	switch {
-	case rolledBack:
-		result = history.ResultRolledBack
-	case rolledBackTo != "":
-		result = history.ResultRollbackFailed
+func machineName() string {
+	name, _ := os.Hostname()
+	for _, suffix := range []string{".local", ".lan", ".home"} {
+		name = strings.TrimSuffix(name, suffix)
 	}
-	ctx.notify(o.notify, newDeployResult(rec, result, "deploy failed: "+deployErr.Error(), rolledBackTo, nil))
+	return name
+}
+
+// Earlier services never enter the watch loop if a later deploy fails.
+func (ctx *Context) relayDeployFailure(rec history.Record, earlier []*watched) {
 	for _, w := range earlier {
 		reason := "not watched: the deploy of " + rec.Service + " failed"
 		ctx.recordWatch(w.rec, history.ResultInconclusive, reason, "", 0, now(ctx).UTC())
-		ctx.notify(o.notify, newDeployResult(w.rec, history.ResultInconclusive, reason, "", nil))
 	}
 }
 
@@ -295,17 +286,13 @@ func (ctx *Context) retire(svc *registry.Service) error {
 
 // recordOpts are what a deploy run with --watch adds to its record.
 type recordOpts struct {
-	ID          string         // the deploy id; "" derives it
-	Watch       *history.Watch // set when the deploy is watched
-	HoldShipped bool           // SHIPPED waits for the watch to pass
-	WorkRefs    []string
-	PRURL       string
+	ID       string         // the deploy id; "" derives it
+	Watch    *history.Watch // set when the deploy is watched
+	WorkRefs []string
+	PRURL    string
 }
 
-// recordDeploy appends the outcome to the local deploy log, hands it to the
-// fleet, pushes it to the metrics store and, for prod, sends SHIPPED. None of
-// these failing fails the command: the deploy already happened. It returns
-// the record and what LeadTime measured for it.
+// recordDeploy logs the outcome locally and reports optional metrics.
 func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *deploy.Plan, start time.Time, deployErr error, rolledBackTo string, rolledBack bool, opts recordOpts) (history.Record, *leadtime.Report) {
 	r := history.Record{
 		Watch:        opts.Watch,
@@ -332,7 +319,7 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *
 		at := now(ctx).UTC()
 		r.RolledBackAt = &at
 	}
-	r.Machine = poppybridge.MachineName()
+	r.Machine = machineName()
 	if svc.Source != nil {
 		r.Repo = svc.Source.Repo
 		r.Branch = provenance.Branch(svc.Source)
@@ -370,24 +357,23 @@ func recordDeploy(ctx *Context, env *registry.Env, svc *registry.Service, plan *
 	if err := history.Append(history.Path(config.ConfigDir()), r); err != nil {
 		fmt.Fprintln(ctx.Err, ui.Warn("could not record deploy in history: "+err.Error()))
 	}
-	ctx.publishDeploy(r)
 	if ctx.PushMetrics != nil {
 		if err := ctx.PushMetrics(r, lt); err != nil {
 			fmt.Fprintln(ctx.Err, ui.Warn("could not push deploy metrics: "+err.Error()))
 		}
 	}
-	if !opts.HoldShipped {
-		announceShipped(ctx, svc, r)
-	}
 	return r, lt
 }
 
-func (ctx *Context) publishDeploy(r history.Record) {
-	if ctx.PublishDeploy != nil {
-		if err := ctx.PublishDeploy(r); err != nil {
-			fmt.Fprintln(ctx.Err, ui.Warn("could not hand the deploy to poppy: "+err.Error()))
-		}
+func prURL(r history.Record, lt *leadtime.Report) string {
+	if lt == nil || len(lt.PRs) != 1 {
+		return ""
 	}
+	repo, ok := leadtime.GitHubRepo(r.Repo)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("https://github.com/%s/pull/%d", repo, lt.PRs[0])
 }
 
 // measureLeadTime runs LeadTime for a successful deploy whose revision and
@@ -404,17 +390,8 @@ func (ctx *Context) measureLeadTime(r history.Record) *leadtime.Report {
 	return lt
 }
 
-// previousRevision is the revision recorded by the last successful deploy of
-// r's service before r, from this machine's log and the fleet's. A deploy its
-// watch reverted is skipped: the service went back to what ran before it. A
-// fleet record from before RolledBack was joined in still has Watch.
 func (ctx *Context) previousRevision(r history.Record) string {
 	all, _, _ := history.Read(history.Path(config.ConfigDir()))
-	if ctx.FleetDeploys != nil {
-		if fleet, err := ctx.FleetDeploys(fleetWindow); err == nil {
-			all = mergeDeploys(fleet, all)
-		}
-	}
 	prev := history.Record{}
 	for _, p := range history.Join(all, now(ctx)) {
 		reverted := p.RolledBack || (p.Watch != nil && p.Watch.RolledBackTo != "")
