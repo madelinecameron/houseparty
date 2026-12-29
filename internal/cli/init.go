@@ -26,9 +26,10 @@ var cmdInit = &Command{
 docker-compose file the box will run, and a registry manifest — so a new
 environment is find-able and join-able the moment it boots.
 
-By default init is offline: it writes the bootstrap script + compose file +
-manifest and prints next steps. Add --provision <provider> to actually create the
-box (hetzner, vultr, proxmox) with Tailscale auto-join.
+Use --dry-run to preview the files and any provisioning without writing them.
+By default init writes the bootstrap script, Compose file and manifest locally.
+For manual setup, set TS_AUTHKEY on the target before running the script.
+With --provision, only the bootstrap sent to the server gets the key.
 
 The provider key comes from HETZNER_TOKEN or VULTR_API_KEY, then Vault:
 vault://secret/infra/hetzner#api_key or vault://secret/infra/vultr#api_key.
@@ -115,9 +116,6 @@ func runInit(ctx *Context, args []string) error {
 	if *outDir == "" {
 		*outDir = filepath.Join(".houseparty", "init")
 	}
-	if *tsAuthKey == "" {
-		*tsAuthKey = os.Getenv("TS_AUTHKEY")
-	}
 
 	st, err := stack.Load(*stackName, ctx.Cfg.StackDir)
 	if err != nil {
@@ -132,13 +130,8 @@ func runInit(ctx *Context, args []string) error {
 		Project:   project,
 		Env:       env,
 		Hostname:  *host,
-		TSAuthKey: *tsAuthKey,
+		TSAuthKey: "${TS_AUTHKEY:-}",
 		TSTags:    strings.Join(tags, ","),
-	}
-	if vars.TSAuthKey == "" {
-		// A placeholder in the written script. The default keeps `set -u` from
-		// stopping the script before it can say that no key was given.
-		vars.TSAuthKey = "${TS_AUTHKEY:-}"
 	}
 	rendered, err := st.Render(vars)
 	if err != nil {
@@ -146,33 +139,32 @@ func runInit(ctx *Context, args []string) error {
 	}
 	rendered.Env.Owner = ctx.Cfg.DefaultSSHUser
 
-	// Write the bootstrap script and, when the stack declares one, the compose
-	// file it installs — reviewable on its own before any box exists.
-	if err := os.MkdirAll(*outDir, 0o755); err != nil {
+	writeArtifact := func(label, suffix, content string, mode os.FileMode) (string, error) {
+		if strings.TrimSpace(content) == "" {
+			return "", nil
+		}
+		path := filepath.Join(*outDir, project+"-"+env+"-"+suffix)
+		if ctx.DryRun {
+			fmt.Fprintf(ctx.Out, "would write %s %s\n", label, path)
+			return path, nil
+		}
+		if err := writeInitFile(path, content, mode); err != nil {
+			return "", err
+		}
+		fmt.Fprintln(ctx.Out, ui.OK("wrote "+label+" "+path))
+		return path, nil
+	}
+	scriptPath, err := writeArtifact("bootstrap", "bootstrap.sh", rendered.Bootstrap, 0o700)
+	if err != nil {
 		return err
 	}
-	scriptPath := filepath.Join(*outDir, fmt.Sprintf("%s-%s-bootstrap.sh", project, env))
-	if err := os.WriteFile(scriptPath, []byte(rendered.Bootstrap), 0o755); err != nil {
+	composePath, err := writeArtifact("compose", "docker-compose.yml", rendered.Compose, 0o644)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintln(ctx.Out, ui.OK("wrote bootstrap "+scriptPath))
-
-	var composePath string
-	if strings.TrimSpace(rendered.Compose) != "" {
-		composePath = filepath.Join(*outDir, fmt.Sprintf("%s-%s-docker-compose.yml", project, env))
-		if err := os.WriteFile(composePath, []byte(rendered.Compose), 0o644); err != nil {
-			return err
-		}
-		fmt.Fprintln(ctx.Out, ui.OK("wrote compose "+composePath))
-	}
-
-	var backupPath string
-	if strings.TrimSpace(rendered.Backup) != "" {
-		backupPath = filepath.Join(*outDir, fmt.Sprintf("%s-%s-backup.sh", project, env))
-		if err := os.WriteFile(backupPath, []byte(rendered.Backup), 0o755); err != nil {
-			return err
-		}
-		fmt.Fprintln(ctx.Out, ui.OK("wrote backup installer "+backupPath))
+	backupPath, err := writeArtifact("backup installer", "backup.sh", rendered.Backup, 0o755)
+	if err != nil {
+		return err
 	}
 
 	manifestPath := filepath.Join(ctx.Cfg.RegistryPath, project, env+".yaml")
@@ -205,23 +197,36 @@ func runInit(ctx *Context, args []string) error {
 				s.Provider = *provision
 			}
 		}
-		if err := writeEnv(manifestPath, rendered.Env); err != nil {
+		data, err := marshalEnv(rendered.Env)
+		if err != nil {
 			return err
 		}
-		fmt.Fprintln(ctx.Out, ui.OK("wrote manifest "+relPath(ctx.Cfg.RegistryPath, manifestPath)))
+		rel := relPath(ctx.Cfg.RegistryPath, manifestPath)
+		if ctx.DryRun {
+			fmt.Fprintf(ctx.Out, "would write %s:\n%s", rel, data)
+		} else {
+			if err := writeManifest(manifestPath, data); err != nil {
+				return err
+			}
+			fmt.Fprintln(ctx.Out, ui.OK("wrote manifest "+rel))
+		}
 	}
 
 	if *provision == "" {
-		printInitNextSteps(ctx, project, env, *host, scriptPath, composePath, backupPath, rendered.Env.Primary().Name, tags)
+		if !ctx.DryRun {
+			printInitNextSteps(ctx, project, env, *host, scriptPath, composePath, backupPath, rendered.Env.Primary().Name, tags)
+		}
 		return nil
 	}
 
+	if *tsAuthKey == "" && !ctx.DryRun {
+		*tsAuthKey = os.Getenv("TS_AUTHKEY")
+	}
 	return doProvision(ctx, *provision, provisionArgs{
 		project: project, env: env, host: *host,
 		serverType: *serverType, location: *location, image: *image,
 		authKey: *tsAuthKey, tags: tags, sshKeys: splitCSV(*sshKeyCSV),
-		bootstrap: rendered.Bootstrap, manifestPath: manifestPath,
-		declare: declare, registryPath: ctx.Cfg.RegistryPath,
+		manifestPath: manifestPath, declare: declare, registryPath: ctx.Cfg.RegistryPath,
 		renderWithKey: func(key string) (string, error) {
 			v := vars
 			v.TSAuthKey = key
@@ -241,6 +246,34 @@ func runInit(ctx *Context, args []string) error {
 	})
 }
 
+func writeInitFile(path, content string, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if mode != 0o700 {
+		return os.WriteFile(path, []byte(content), mode)
+	}
+	// Replace even an existing bootstrap with a fresh, owner-only file.
+	f, err := os.CreateTemp(dir, ".init-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
 type provisionArgs struct {
 	project, env, host          string
 	serverType, location, image string
@@ -255,8 +288,7 @@ type provisionArgs struct {
 	// service instead.
 	declare func(id string) ([]byte, error)
 	proxmox providers.ProxmoxProvisionOpts
-	// renderWithKey renders the bootstrap again with a minted key, so the key
-	// reaches the box but never the script written to disk.
+	// Only the provider receives a bootstrap rendered with a live key.
 	renderWithKey func(key string) (string, error)
 }
 
@@ -279,24 +311,20 @@ var mintAuthKey = func(tags []string, host string) (string, error) {
 	return m.AuthKey(context.Background(), tags, "houseparty "+host)
 }
 
-// ensureAuthKey mints a key when none was given and puts it into the
-// bootstrap that goes to the box.
 func ensureAuthKey(a *provisionArgs) error {
-	if a.authKey != "" {
-		return nil
-	}
-	if a.renderWithKey == nil {
-		return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY")
-	}
-	key, err := mintAuthKey(a.tags, a.host)
-	if err != nil {
-		return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY (minting one failed: %w)", err)
+	key := a.authKey
+	if key == "" {
+		var err error
+		key, err = mintAuthKey(a.tags, a.host)
+		if err != nil {
+			return fmt.Errorf("provisioning needs a Tailscale auth key: pass --ts-authkey or set TS_AUTHKEY (minting one failed: %w)", err)
+		}
 	}
 	bootstrap, err := a.renderWithKey(key)
 	if err != nil {
 		return err
 	}
-	a.authKey, a.bootstrap = key, bootstrap
+	a.bootstrap = bootstrap
 	return nil
 }
 
@@ -457,9 +485,9 @@ func printInitNextSteps(ctx *Context, project, env, host, scriptPath, composePat
 	} else {
 		fmt.Fprintf(w, "  1. Review the bootstrap: %s\n", scriptPath)
 	}
-	fmt.Fprintf(w, "  2. Provision automatically:  houseparty init %s %s --provision hetzner --ts-authkey <key>\n", project, env)
+	fmt.Fprintf(w, "  2. Provision automatically:  houseparty init %s %s --provision hetzner\n", project, env)
 	fmt.Fprintf(w, "     (or --provision vultr, or --provision proxmox --template <name> for the local\n")
-	fmt.Fprintf(w, "     hypervisor) …or run the bootstrap yourself on any fresh Ubuntu box.\n")
+	fmt.Fprintln(w, "     hypervisor). For manual setup, set TS_AUTHKEY on the target before running the bootstrap.")
 	fmt.Fprintf(w, "  3. Ensure your ACL owns these tags: %s\n", strings.Join(tags, ", "))
 	fmt.Fprintf(w, "     houseparty tags %s %s\n", project, env)
 	if backupPath != "" {
