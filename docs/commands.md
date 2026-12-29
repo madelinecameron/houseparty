@@ -61,10 +61,9 @@ See [deployments](deployments.md) for health checks and
 | `config init` | Creates a local configuration file |
 | `register [flags]` | Adds or updates a service manifest |
 | `import [PROVIDER]` | Previews imported resources. `--apply` writes manifests. |
-| `init PROJECT ENV` | Writes local files and a manifest. Use `--dry-run` to preview without writing. Adding `--provision` can create a server. |
 | `reap PROJECT ENV` or `reap --expired` | Prints a plan. `--execute` runs cleanup and removes successful targets' manifests. |
 
-Read [provisioning](provisioning.md) and [preview cleanup](registry.md#retire-a-preview-environment)
+Read [preview cleanup](registry.md#retire-a-preview-environment)
 before operating on live resources.
 
 ## Local projects and integrations

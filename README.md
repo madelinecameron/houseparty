@@ -39,7 +39,7 @@ Use the same service name to check what actually reached production.
 
 The sample registry is for previews. Live revision checks need
 [source information](docs/inventory.md#compare-a-deployed-revision-with-git)
-and access to the running service. History starts with deployments
+and access to the running service. History shows deployments
 recorded on your machine. For Compose and files deployments, you can also
 [watch health and roll back automatically](docs/deployments.md#what-rollback-can-restore).
 
@@ -101,7 +101,6 @@ and an existing Compose project.
 | Does the running infrastructure match the registry? | [Inventory, costs and deployed revisions](docs/inventory.md) |
 | How do I ship a change and check its health? | [Deployments and rollback](docs/deployments.md) |
 | What changed before an incident? | [Deployment history](docs/history.md) and [recovery](docs/recovery.md) |
-| Can I set up a new server? | [Provisioning and backups](docs/provisioning.md) |
 | Can I use the same commands across local projects? | [Local development](docs/development.md) |
 | Can an MCP client use Houseparty? | [MCP tools and permissions](docs/mcp.md) |
 

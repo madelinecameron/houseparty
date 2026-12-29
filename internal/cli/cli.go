@@ -132,7 +132,7 @@ type Command struct {
 
 var commands = []*Command{
 	cmdFind, cmdJoin, cmdLs, cmdRun, cmdStatus, cmdRegister,
-	cmdDeploy, cmdHistory, cmdInit, cmdTags, cmdValidate, cmdWorkplaceProtocols, cmdCost, cmdProvenance, cmdFleet, cmdBrief, cmdMCP, cmdConfig, cmdImport,
+	cmdDeploy, cmdHistory, cmdTags, cmdValidate, cmdWorkplaceProtocols, cmdCost, cmdProvenance, cmdFleet, cmdBrief, cmdMCP, cmdConfig, cmdImport,
 	cmdDev, cmdVerify,
 	cmdPreviews, cmdReap,
 	cmdRestartService,
@@ -461,7 +461,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, ui.Bold("Global flags:"))
 	fmt.Fprintln(w, "  --registry PATH   registry directory (default: ./registry or ~/.houseparty/registry)")
 	fmt.Fprintln(w, "  --json            machine-readable output (find, ls, status)")
-	fmt.Fprintln(w, "  --dry-run         print commands without executing (join, deploy, init)")
+	fmt.Fprintln(w, "  --dry-run         print commands without executing (join, deploy)")
 	fmt.Fprintln(w, "  --no-color        disable ANSI color")
 	fmt.Fprintln(w, "  --version         print version")
 	fmt.Fprintln(w)
