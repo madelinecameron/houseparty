@@ -134,6 +134,32 @@ func TestInitKeepsKeysOutOfLocalFiles(t *testing.T) {
 	}
 }
 
+func TestInitManualProxmoxBootstrap(t *testing.T) {
+	stubMint(t, func([]string, string) (string, error) {
+		t.Fatal("minted a key for a deferred bootstrap")
+		return "", nil
+	})
+	a := provisionArgs{}
+	a.proxmox.SkipBootstrap = true
+	a.renderWithKey = func(string) (string, error) {
+		t.Fatal("rendered a key for a deferred bootstrap")
+		return "", nil
+	}
+	for _, key := range []string{"", "fixture-key"} {
+		a.authKey = key
+		if err := ensureAuthKey(&a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, out := initCtx(t, t.TempDir())
+	if err := runInit(ctx, []string{"demo", "dev", "--provision", "proxmox", "--no-bootstrap"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "manual bootstrap") || strings.Contains(out.String(), "run the bootstrap over SSH") {
+		t.Fatal("dry run must describe deferred setup")
+	}
+}
+
 func TestEnsureAuthKeyKeepsAGivenKey(t *testing.T) {
 	stubMint(t, func([]string, string) (string, error) {
 		t.Fatal("minted although a key was given")

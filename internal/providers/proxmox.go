@@ -436,6 +436,7 @@ type ProxmoxProvisionOpts struct {
 	// SkipBootstrap creates and boots the box but does not run the bootstrap,
 	// for an operator who would rather run it themselves.
 	SkipBootstrap bool
+	BootstrapPath string // local script for the manual setup command
 	// Progress receives one line per step. Provisioning a local VM takes minutes
 	// and involves a clone, a boot, an agent handshake and an SSH run; silence
 	// for that long reads as a hang.
@@ -590,8 +591,8 @@ func (p *Proxmox) ProvisionOn(o ProvisionOpts, px ProxmoxProvisionOpts) (*Provis
 	say("guest is up at " + ip)
 
 	if px.SkipBootstrap {
-		say("skipping the bootstrap as asked; run it yourself with:")
-		say(fmt.Sprintf("  ssh %s@%s 'sudo bash -s' < <bootstrap>", sshUser, ip))
+		say("Bootstrap skipped. Set TS_AUTHKEY in your local shell when ready, then run")
+		say("  " + manualBootstrapCommand(sshUser, ip, px.BootstrapPath))
 		return provisioned, nil
 	}
 
@@ -842,6 +843,20 @@ func waitForSSH(user, host string, timeout time.Duration) error {
 	}
 	return fmt.Errorf("no SSH on %s@%s within %s (last: %v); "+
 		"cloud-init may still be applying the key, or the user may be wrong (--ssh-user)", user, host, timeout, last)
+}
+
+func manualBootstrapCommand(user, host, path string) string {
+	if path == "" {
+		path = "path/to/bootstrap.sh"
+	}
+	// Read the key after sudo has cleared the environment. The rest of
+	// the same input stream is the script, evaluated in that shell.
+	remote := `bash -c "IFS= read -r TS_AUTHKEY && source /dev/stdin"`
+	if user != "root" {
+		remote = "sudo -n " + remote
+	}
+	return fmt.Sprintf(`{ printf '%%s\n' "${TS_AUTHKEY:?set TS_AUTHKEY}" && cat; } < %s | ssh -T -- %s %s`,
+		shellquote.Quote(path), shellquote.Quote(user+"@"+host), shellquote.Quote(remote))
 }
 
 // runBootstrapOverSSH pipes the bootstrap to the guest and runs it. The script
