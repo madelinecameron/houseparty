@@ -40,18 +40,37 @@ var targetRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9_.-]*)\s*:`)
 // includes and can execute shell in the process of answering — reading is the
 // only way to inspect a repository you have not decided to trust yet.
 func Targets(dir string) ([]string, bool, error) {
-	f, err := os.Open(filepath.Join(dir, "Makefile"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
-		return nil, false, err
+	body, exists, err := readMakefile(dir)
+	if err != nil || !exists {
+		return nil, exists, err
 	}
-	defer f.Close()
+	targets, err := makeTargets(string(body))
+	return targets, true, err
+}
 
+func readMakefile(dir string) ([]byte, bool, error) {
+	for _, name := range []string{"GNUmakefile", "makefile", "Makefile"} {
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, false, fmt.Errorf("%s is not a regular file", path)
+		}
+		body, err := os.ReadFile(path)
+		return body, true, err
+	}
+	return nil, false, nil
+}
+
+func makeTargets(body string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(strings.NewReader(body))
 	for sc.Scan() {
 		line := sc.Text()
 		if strings.HasPrefix(line, "\t") || strings.HasPrefix(strings.TrimSpace(line), "#") {
@@ -69,7 +88,7 @@ func Targets(dir string) ([]string, bool, error) {
 		seen[name] = true
 		out = append(out, name)
 	}
-	return out, true, sc.Err()
+	return out, sc.Err()
 }
 
 // Check inspects a repository statically: does it declare the contract, and
@@ -80,11 +99,11 @@ func Targets(dir string) ([]string, bool, error) {
 // expensive question.
 func Check(dir string) (Report, error) {
 	rep := Report{Path: dir}
-	targets, has, err := Targets(dir)
+	body, has, err := readMakefile(dir)
 	if err != nil {
 		return rep, err
 	}
-	rep.HasMake, rep.Targets = has, targets
+	rep.HasMake = has
 	if !has {
 		rep.Missing = Names()
 		rep.Findings = append(rep.Findings, Finding{
@@ -94,8 +113,13 @@ func Check(dir string) (Report, error) {
 		return rep, nil
 	}
 
+	source := string(body)
+	rep.Targets, err = makeTargets(source)
+	if err != nil {
+		return rep, err
+	}
 	present := map[string]bool{}
-	for _, t := range targets {
+	for _, t := range rep.Targets {
 		present[t] = true
 	}
 	for _, v := range Required() {
@@ -104,11 +128,7 @@ func Check(dir string) (Report, error) {
 		}
 	}
 
-	body, err := os.ReadFile(filepath.Join(dir, "Makefile"))
-	if err != nil {
-		return rep, err
-	}
-	rep.Findings = append(rep.Findings, smells(string(body), present)...)
+	rep.Findings = append(rep.Findings, smells(source, present)...)
 	return rep, nil
 }
 

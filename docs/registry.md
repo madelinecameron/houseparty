@@ -19,6 +19,10 @@ service names. Each service needs a unique name within its environment
 and a `connect` method. The [loader](../internal/registry/load.go) skips
 `ops/` at the root and `tests/` directories.
 
+A [local development entry](development.md#adopt-the-development-commands)
+can contain just a project, environment and `dev.path`. You can record
+a checkout before it has a deployed service.
+
 ## Pick the registry
 
 `houseparty --registry ./registry ls` selects a directory for one command.

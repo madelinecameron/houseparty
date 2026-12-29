@@ -37,33 +37,44 @@ working copy, the project argument can be omitted.
 
 ## Adopt the development commands
 
-From a trusted checkout, inspect what already exists and what Houseparty
-would generate.
+Start in a trusted checkout. Both commands inspect the project without
+starting the app or writing files.
 
 ```sh
+houseparty dev init
 houseparty dev check --path .
-houseparty dev init --dry-run
 ```
 
-The checker can flag a missing readiness wait. Adding `--run` starts and
-stops the project to exercise its behavior. It tests immediate readiness,
-repeated startup and repeated shutdown.
+`dev check --run` also starts and stops the project to test readiness,
+repeated startup and repeated shutdown. Review the Makefile first.
 
-`houseparty dev init` writes a Makefile and supporting files.
-`--register` creates a new development manifest. Existing manifests are
-protected even with `--force`. Review the inferred template
-before accepting it.
+If the project already has a Makefile, keep its recipes. Register its
+path in a new `dev.yaml` with the following command. Remove `--dry-run`
+to write the file. Review the local path before sharing the entry.
 
-| Template | When to use it |
-| --- | --- |
-| [Compose](../internal/devkit/templates/compose.mk) | Everything runs in containers |
-| [Process](../internal/devkit/templates/process.mk) | A local process has its own readiness probe |
-| [Hybrid](../internal/devkit/templates/hybrid.mk) | Dependencies run in containers and the app runs locally |
+```sh
+houseparty dev init --project acme --register --dry-run
+```
 
-The [conformance workflow](../internal/devkit/templates/conformance.yml)
-checks pushes and pull requests. `ARCHITECTURE_HINT.md` provides optional
-guidance. The generated `.claude/verify.json` points at the project's
-test command when one can be inferred.
+If you need a Makefile, supply the commands you already use. For example,
+a local server that listens on port 8000 and serves `/health` can use
+the following setup.
+
+```sh
+houseparty dev init --makefile --run './start' --test './test' \
+  --port 8000 --health /health --dry-run
+```
+
+Choose `--shape compose` for a containerized app or `--shape hybrid`
+for a local process with containerized dependencies. The default is
+`process`. For process and hybrid projects Houseparty asks for the start
+command interactively. Scripts must pass `--run`. Add `--test` to
+include a test target.
+
+Pass `--ci` to add a [GitHub Actions check](../internal/devkit/templates/conformance.yml)
+for the Makefile. It installs a pinned Houseparty revision. Review the
+preview and omit `--dry-run` to write the requested files. Existing
+Makefiles, workflows and manifests are preserved.
 
 ## Isolated verification
 

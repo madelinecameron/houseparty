@@ -29,7 +29,7 @@ and runs ` + "`make verify`" + ` (or ` + "`make verify-full`" + ` with --full) w
 child's environment only. The database is dropped on every exit path.
 
   houseparty verify                          # find the project from origin
-  houseparty verify --full gpt-dresser web   # name the project and service
+  houseparty verify --full acme web          # name the project and service
   houseparty verify --full --status owner/repo@<sha>
   houseparty verify --sweep                  # drop old leftover databases
 
@@ -58,9 +58,7 @@ How it differs from its neighbours:
   houseparty validate       parses the registry; runs nothing in a repo
   houseparty dev check      checks a repo has the dev contract (--run tries it)
   houseparty dev test       runs ` + "`make test`" + ` in the registered working copy,
-                            against whatever database that copy is set up for
-  .claude/verify.json       what an agent session runs to check its own work
-                            locally; verify is the isolated, recorded run`,
+                            against whatever database that copy is set up for`,
 	Run: runVerify,
 }
 

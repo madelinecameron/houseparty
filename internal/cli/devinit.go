@@ -1,163 +1,175 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/devkit"
 	"github.com/madelinecameron/houseparty/internal/registry"
+	"github.com/madelinecameron/houseparty/internal/shellquote"
 	"github.com/madelinecameron/houseparty/internal/ui"
+	"gopkg.in/yaml.v3"
 )
 
-// devInit scaffolds the development contract into a working copy.
 func devInit(ctx *Context, args []string) error {
-	pos, flags := splitFlags(args)
+	fs := flag.NewFlagSet("dev init", flag.ContinueOnError)
+	fs.SetOutput(ctx.Err)
+	var scaffold devkit.Scaffold
+	var shape, project string
+	var register bool
+	fs.BoolVar(&scaffold.Makefile, "makefile", false, "create a missing Makefile")
+	fs.BoolVar(&scaffold.CI, "ci", false, "create a GitHub Actions contract check")
+	fs.BoolVar(&register, "register", false, "create a registry dev manifest")
+	fs.StringVar(&project, "project", "", "registry project name")
+	fs.StringVar(&shape, "shape", string(devkit.ShapeProcess), "process, compose, or hybrid")
+	fs.StringVar(&scaffold.Run, "run", "", "command to start the app")
+	fs.StringVar(&scaffold.Test, "test", "", "command to test the app")
+	fs.IntVar(&scaffold.Port, "port", 8080, "local app port")
+	fs.StringVar(&scaffold.Health, "health", "/healthz", "health path")
 
-	dir := "."
-	if len(pos) > 0 {
-		dir = pos[0]
+	dir := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		dir, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var makeOptions []string
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "shape", "run", "test", "port", "health":
+			makeOptions = append(makeOptions, "--"+f.Name)
+		}
+	})
+	if !scaffold.Makefile && len(makeOptions) > 0 {
+		return fmt.Errorf("use --makefile with %s", strings.Join(makeOptions, ", "))
+	}
+	if dir == "" && fs.NArg() == 1 {
+		dir = fs.Arg(0)
+	} else if fs.NArg() > 0 {
+		return fmt.Errorf("usage: houseparty dev init [dir] [flags]")
+	}
+	if dir == "" {
+		dir = "."
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
-	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
+	info, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", abs)
 	}
+	scaffold.Dir = abs
+	scaffold.Shape = devkit.Shape(shape)
+	if project == "" {
+		project = filepath.Base(abs)
+	}
 
-	s, notes := devkit.Infer(abs)
-	s.Dir = abs
-
-	if v := flags["shape"]; v != "" {
-		s.Shape = devkit.Shape(v)
-		notes = append(notes, "shape overridden to "+v)
+	report, err := devkit.Check(abs)
+	if err != nil {
+		return err
 	}
-	if v := flags["port"]; v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			s.Port = n
-		}
+	keepMakefile := scaffold.Makefile && report.HasMake
+	if report.HasMake {
+		scaffold.Makefile = false
+	} else if scaffold.CI && !scaffold.Makefile {
+		return fmt.Errorf("--ci requires an existing Makefile or --makefile")
 	}
-	if v := flags["health"]; v != "" {
-		s.Health = v
+	if scaffold.Makefile && (scaffold.Shape == devkit.ShapeProcess || scaffold.Shape == devkit.ShapeHybrid) {
+		scaffold.Run = promptIfEmpty(ctx, devInitInteractive(ctx), "command to start the app", strings.TrimSpace(scaffold.Run))
 	}
-	if v := flags["run"]; v != "" {
-		s.Run = v
-	}
-	if v := flags["test"]; v != "" {
-		s.Test = v
-	}
-	s.Project = flags["project"]
-	if s.Project == "" {
-		s.Project = filepath.Base(abs)
-	}
-	s.Force = flags["force"] == "true"
-
-	plan, err := devkit.Render(s)
+	plan, err := devkit.Render(scaffold)
 	if err != nil {
 		return err
 	}
 
-	fmt.Fprintf(ctx.Out, "%s  %s\n\n", s.Project, ui.Dim(abs))
-	fmt.Fprintf(ctx.Out, "  shape  %s\n  port   %d\n  health %s\n", s.Shape, s.Port, s.Health)
-	if s.Shape != devkit.ShapeCompose {
-		fmt.Fprintf(ctx.Out, "  run    %s\n", s.Run)
-	}
-	fmt.Fprintf(ctx.Out, "  test   %s\n\n", s.Test)
-
-	for _, n := range notes {
-		fmt.Fprintf(ctx.Out, "  %s\n", ui.Dim("· "+n))
-	}
-	if len(notes) > 0 {
-		fmt.Fprintln(ctx.Out)
-	}
-
-	if ctx.DryRun {
-		fmt.Fprintln(ctx.Out, "  would write:")
-		for _, f := range plan.Files {
-			fmt.Fprintf(ctx.Out, "    %s (%d bytes)\n", rel(abs, f.Path), f.Bytes)
+	var manifest []byte
+	if register {
+		manifest, err = yaml.Marshal(registry.Env{
+			Project: project,
+			Env:     "dev",
+			Dev:     &registry.Dev{Path: abs},
+		})
+		if err != nil {
+			return err
 		}
-		if s.Project != "" {
-			fmt.Fprintf(ctx.Out, "\n  and this manifest, for %s:\n\n", ui.Dim("<registry>/"+s.Project+"/dev.yaml"))
-			for _, line := range strings.Split(strings.TrimRight(devkit.Manifest(s), "\n"), "\n") {
-				fmt.Fprintf(ctx.Out, "    %s\n", line)
+	}
+
+	fmt.Fprintf(ctx.Out, "%s  %s\n", project, ui.Dim(abs))
+	if keepMakefile {
+		fmt.Fprintln(ctx.Out, "  "+ui.Warn("keeping the existing Makefile"))
+	}
+	if ctx.DryRun {
+		if !scaffold.Makefile {
+			printDevInitReport(ctx, report)
+		}
+		for _, file := range plan.Files {
+			if _, err := os.Lstat(filepath.Join(abs, file.Path)); err == nil {
+				fmt.Fprintf(ctx.Out, "  would keep %s\n", file.Path)
+			} else if os.IsNotExist(err) {
+				fmt.Fprintf(ctx.Out, "  would write %s (%d bytes)\n", file.Path, len(file.Content))
+			} else {
+				return err
 			}
+		}
+		if register {
+			fmt.Fprintf(ctx.Out, "  would register %s\n\n%s", filepath.Join(ctx.Cfg.RegistryPath, project, "dev.yaml"), manifest)
 		}
 		return nil
 	}
 
-	done, err := devkit.Write(plan, s.Force)
+	written, kept, err := devkit.Write(plan)
+	for _, path := range written {
+		fmt.Fprintln(ctx.Out, "  "+ui.OK("wrote "+path))
+	}
+	for _, path := range kept {
+		fmt.Fprintln(ctx.Out, "  "+ui.Warn("kept "+path))
+	}
 	if err != nil {
 		return err
 	}
-	for _, f := range done.Files {
-		fmt.Fprintln(ctx.Out, "  "+ui.OK("wrote "+rel(abs, f.Path)))
-	}
-	for _, sk := range done.Skipped {
-		fmt.Fprintln(ctx.Out, "  "+ui.Warn("kept "+rel(abs, sk)))
-	}
-
-	// The registry entry is written only on request. It lives outside the
-	// repository, so writing it as a side effect of scaffolding would edit
-	// something the user did not point at.
-	if flags["register"] == "true" {
-		if err := registry.CreateManifest(ctx.Cfg.RegistryPath, s.Project, "dev", []byte(devkit.Manifest(s))); err != nil {
+	if register {
+		if err := registry.CreateManifest(ctx.Cfg.RegistryPath, project, "dev", manifest); err != nil {
 			return err
 		}
-		fmt.Fprintln(ctx.Out, ui.OK("wrote "+filepath.Join(ctx.Cfg.RegistryPath, s.Project, "dev.yaml")))
-	} else {
-		fmt.Fprintf(ctx.Out, "  %s\n", ui.Dim("· --register also writes the registry dev block, so `houseparty dev up "+s.Project+"` works"))
+		fmt.Fprintln(ctx.Out, "  "+ui.OK("wrote "+filepath.Join(ctx.Cfg.RegistryPath, project, "dev.yaml")))
 	}
-
-	for _, n := range done.Notes {
-		fmt.Fprintf(ctx.Out, "\n  %s\n", ui.Warn(n))
-	}
-
-	// Checking what was just generated closes the loop: the scaffolder's whole
-	// justification is that it produces conformant repositories, so it should
-	// prove that rather than assert it.
-	rep, err := devkit.Check(abs)
-	if err == nil {
-		fmt.Fprintln(ctx.Out)
-		if rep.Conforms() {
-			fmt.Fprintln(ctx.Out, "  "+ui.OK("conforms"))
-		} else {
-			fmt.Fprintln(ctx.Out, "  "+ui.Warn("does not conform yet — `houseparty dev check` for why"))
+	if scaffold.Makefile {
+		report, err = devkit.Check(abs)
+		if err != nil {
+			return err
 		}
 	}
+	printDevInitReport(ctx, report)
 	return nil
 }
 
-func rel(base, path string) string {
-	if r, err := filepath.Rel(base, path); err == nil && !strings.HasPrefix(r, "..") {
-		return r
+func devInitInteractive(ctx *Context) bool {
+	if ctx.In != os.Stdin || !isTTY() {
+		return false
 	}
-	return path
+	input, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(input, null)
 }
 
-// splitFlags separates positional args from --key value / --key=value pairs.
-func splitFlags(args []string) ([]string, map[string]string) {
-	pos := []string{}
-	flags := map[string]string{}
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if !strings.HasPrefix(a, "-") {
-			pos = append(pos, a)
-			continue
-		}
-		key := strings.TrimLeft(a, "-")
-		if k, v, ok := strings.Cut(key, "="); ok {
-			flags[k] = v
-			continue
-		}
-		if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-			flags[key] = args[i+1]
-			i++
-			continue
-		}
-		flags[key] = "true"
+func printDevInitReport(ctx *Context, report devkit.Report) {
+	switch {
+	case !report.HasMake:
+		fmt.Fprintln(ctx.Out, "  "+ui.Warn("no Makefile found. Use --makefile --run '<command>' to create one."))
+	case report.Conforms():
+		fmt.Fprintln(ctx.Out, "  "+ui.OK("Makefile conforms"))
+	default:
+		fmt.Fprintln(ctx.Out, "  "+ui.Warn("Makefile needs attention. Run `houseparty dev check --path "+shellquote.Quote(report.Path)+"` for details."))
 	}
-	return pos, flags
 }
