@@ -8,18 +8,11 @@ import (
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/devkit"
+	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/ui"
 )
 
-// devInit scaffolds the contract into a repository.
-//
-// It generates the Makefile, the CI gate, the registry entry and the stack
-// hint — and never application code. A template that scaffolds a server with a
-// router, an ORM and a logging setup is wrong within months and then keeps
-// generating stale code that gets copied forward; an agent writes a better and
-// more current one in seconds. What an agent cannot infer is the conventions,
-// and those are precisely what this writes: the Makefile fixes how the
-// repository is run, ARCHITECTURE_HINT.md fixes what it is built out of.
+// devInit scaffolds the development contract into a working copy.
 func devInit(ctx *Context, args []string) error {
 	pos, flags := splitFlags(args)
 
@@ -113,18 +106,10 @@ func devInit(ctx *Context, args []string) error {
 	// repository, so writing it as a side effect of scaffolding would edit
 	// something the user did not point at.
 	if flags["register"] == "true" {
-		path := filepath.Join(ctx.Cfg.RegistryPath, s.Project, "dev.yaml")
-		if _, err := os.Stat(path); err == nil && !s.Force {
-			fmt.Fprintln(ctx.Out, "  "+ui.Warn("kept "+path+" (exists; --force to overwrite)"))
-		} else {
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return err
-			}
-			if err := os.WriteFile(path, []byte(devkit.Manifest(s)), 0o644); err != nil {
-				return err
-			}
-			fmt.Fprintln(ctx.Out, "  "+ui.OK("wrote "+path))
+		if err := registry.CreateManifest(ctx.Cfg.RegistryPath, s.Project, "dev", []byte(devkit.Manifest(s))); err != nil {
+			return err
 		}
+		fmt.Fprintln(ctx.Out, ui.OK("wrote "+filepath.Join(ctx.Cfg.RegistryPath, s.Project, "dev.yaml")))
 	} else {
 		fmt.Fprintf(ctx.Out, "  %s\n", ui.Dim("· --register also writes the registry dev block, so `houseparty dev up "+s.Project+"` works"))
 	}

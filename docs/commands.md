@@ -59,7 +59,7 @@ See [deployments](deployments.md) for health checks and
 | Command | When it writes |
 | --- | --- |
 | `config init` | Creates a local configuration file |
-| `register [flags]` | Adds or updates a service manifest |
+| `register [flags]` | Adds a new service. Edit existing entries directly in Git. |
 | `import [PROVIDER]` | Previews imported resources. `--apply` writes manifests. |
 | `reap PROJECT ENV` or `reap --expired` | Prints a plan. `--execute` runs cleanup and removes successful targets' manifests. |
 

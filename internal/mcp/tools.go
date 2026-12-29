@@ -3,13 +3,10 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/registry"
 	"github.com/madelinecameron/houseparty/internal/secrets"
-	"gopkg.in/yaml.v3"
 )
 
 // Tool naming and classification
@@ -67,7 +64,7 @@ func registryToolDefs() []map[string]any {
 		},
 		{
 			"name":        "houseparty_register",
-			"description": classAct + "Add or update a service in the registry. Writes a manifest file — a reviewable git change, and the only tool here that touches the registry. Store secrets as pointers (" + strings.Join(secrets.Schemes(), ", ") + "), never raw values.",
+			"description": classAct + "Add a new service to the registry and review the Git diff. To change an existing service, edit and review its YAML directly. Store secrets as pointers (" + strings.Join(secrets.Schemes(), ", ") + "), never raw values.",
 			"inputSchema": obj(props{
 				"project":     str,
 				"env":         str,
@@ -169,76 +166,20 @@ func (s *Server) toolRegister(raw json.RawMessage) (string, error) {
 		Tags:             a.Tags,
 	}
 
-	path := filepath.Join(s.Cfg.RegistryPath, a.Project, a.Env+".yaml")
-	e, existed, err := loadEnvFile(path, a.Project, a.Env)
+	result, err := registry.AddServices(s.Cfg.RegistryPath, a.Project, a.Env, svc)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("cannot register service. Check the registry locally with houseparty validate")
 	}
-	replaced := e.Find(svc.Name) != nil
-	upsert(e, svc)
-	if err := e.Validate(); err != nil {
-		return "", fmt.Errorf("resulting manifest invalid: %w", err)
+	if len(result.Existing) != 0 {
+		return "", fmt.Errorf("service %q already exists. Edit and review %s directly", svc.Name, result.Path)
 	}
-	if err := writeEnvFile(path, e); err != nil {
-		return "", err
-	}
-	verb := "created"
-	if existed {
-		verb = "updated"
-	}
-	if replaced {
-		verb = "replaced service in"
+	verb := "updated"
+	if result.Created {
+		verb = "created"
 	}
 	return jsonString(map[string]any{
 		"result":   verb,
-		"manifest": path,
+		"manifest": result.Path,
 		"ref":      registry.Ref{Project: a.Project, Env: a.Env, Service: a.Service}.String(),
 	})
-}
-
-// The manifest read/write helpers here mirror the cli package but are kept
-// local so the mcp package has no dependency on cli.
-
-func loadEnvFile(path, project, env string) (*registry.Env, bool, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return &registry.Env{Project: project, Env: env}, false, nil
-		}
-		return nil, false, err
-	}
-	var e registry.Env
-	if err := yaml.Unmarshal(data, &e); err != nil {
-		return nil, false, err
-	}
-	if e.Project == "" {
-		e.Project = project
-	}
-	if e.Env == "" {
-		e.Env = env
-	}
-	return &e, true, nil
-}
-
-func upsert(e *registry.Env, svc *registry.Service) {
-	for i, s := range e.Services {
-		if s.Name == svc.Name {
-			e.Services[i] = svc
-			return
-		}
-	}
-	e.Services = append(e.Services, svc)
-}
-
-func writeEnvFile(path string, e *registry.Env) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	e.SourceFile = ""
-	data, err := yaml.Marshal(e)
-	if err != nil {
-		return err
-	}
-	header := "# Managed by houseparty. Secrets are pointers, never values.\n"
-	return os.WriteFile(path, append([]byte(header), data...), 0o644)
 }

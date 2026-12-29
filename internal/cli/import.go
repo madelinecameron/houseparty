@@ -1,8 +1,8 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/madelinecameron/houseparty/internal/providers"
@@ -30,7 +30,8 @@ segment is skipped and reported rather than guessed at. Kind maps to role
 (server→app, postgres→postgres, redis→redis, worker→worker, …).
 
 Dry-run by default: it prints what it would create and writes nothing. Re-run
-with --apply to write the manifests.
+with --apply to add new services. To change an existing service, edit and
+review its YAML directly.
 
   houseparty import                 # plan an import from all detected providers
   houseparty import hetzner         # scope to one provider
@@ -73,7 +74,17 @@ type importEnvKey struct{ project, env string }
 
 func runImport(ctx *Context, args []string) error {
 	apply := popFlag(&args, "--apply")
-	force := popFlag(&args, "--force")
+	for _, arg := range args {
+		if arg == "--force" || strings.HasPrefix(arg, "--force=") {
+			return fmt.Errorf("edit and review the YAML directly to change an existing entry")
+		}
+		if strings.HasPrefix(arg, "-") {
+			return fmt.Errorf("unknown import flag %q", arg)
+		}
+	}
+	if len(args) > 1 {
+		return fmt.Errorf("import accepts at most one provider")
+	}
 
 	active, skipped := providers.Detected()
 	if len(args) > 0 {
@@ -120,8 +131,10 @@ func runImport(ctx *Context, args []string) error {
 		byEnv[k] = append(byEnv[k], svc)
 	}
 
+	var writeErr error
 	if apply {
-		written := writeManifests(ctx, order, byEnv, force)
+		var written map[string]bool
+		written, writeErr = writeManifests(ctx, order, byEnv)
 		for i := range plan.Imported {
 			p := &plan.Imported[i]
 			p.Applied = written[p.Project+"/"+p.Env+"/"+p.Service]
@@ -129,50 +142,31 @@ func runImport(ctx *Context, args []string) error {
 	}
 
 	if ctx.JSON {
-		return ctx.writeJSON(plan)
+		return errors.Join(ctx.writeJSON(plan), writeErr)
 	}
 	printImport(ctx, plan, apply)
-	return nil
+	return writeErr
 }
 
-// writeManifests writes each env's manifest, upserting its services. It returns
-// the set of "project/env/service" keys actually written, so the plan can mark
-// them. A pre-existing service is skipped unless force; an env that fails to
-// validate is left untouched (none of its services count as written).
-func writeManifests(ctx *Context, order []importEnvKey, byEnv map[importEnvKey][]*registry.Service, force bool) map[string]bool {
+// writeManifests adds new services and returns the keys actually written, so
+// the plan can mark them.
+func writeManifests(ctx *Context, order []importEnvKey, byEnv map[importEnvKey][]*registry.Service) (map[string]bool, error) {
 	written := map[string]bool{}
+	var failures []error
 	for _, k := range order {
-		path := filepath.Join(ctx.Cfg.RegistryPath, k.project, k.env+".yaml")
-		e, _, err := loadOrNewEnv(path, k.project, k.env)
+		result, err := registry.AddServices(ctx.Cfg.RegistryPath, k.project, k.env, byEnv[k]...)
 		if err != nil {
-			fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s/%s: %v", k.project, k.env, err)))
+			failures = append(failures, fmt.Errorf("import %s/%s: %w", k.project, k.env, err))
 			continue
 		}
-		var staged []string
-		for _, svc := range byEnv[k] {
-			if existing := e.Find(svc.Name); existing != nil && !force {
-				fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s/%s/%s exists — skipping (use --force to overwrite)", k.project, k.env, svc.Name)))
-				continue
-			}
-			upsertService(e, svc)
-			staged = append(staged, svc.Name)
+		for _, name := range result.Existing {
+			fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s/%s/%s already exists. Edit and review %s directly", k.project, k.env, name, result.Path)))
 		}
-		if len(staged) == 0 {
-			continue
-		}
-		if err := e.Validate(); err != nil {
-			fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s/%s invalid, not written: %v", k.project, k.env, err)))
-			continue
-		}
-		if err := writeEnv(path, e); err != nil {
-			fmt.Fprintln(ctx.Err, ui.Warn(fmt.Sprintf("%s/%s: %v", k.project, k.env, err)))
-			continue
-		}
-		for _, name := range staged {
+		for _, name := range result.Added {
 			written[k.project+"/"+k.env+"/"+name] = true
 		}
 	}
-	return written
+	return written, errors.Join(failures...)
 }
 
 // parseResourceName splits a provider resource name into project/env/service by
