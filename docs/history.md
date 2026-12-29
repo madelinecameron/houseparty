@@ -36,24 +36,13 @@ Configure [revision discovery](inventory.md#compare-a-deployed-revision-with-git
 to populate source information. See the [record definition](../internal/history/history.go)
 for the complete schema.
 
-## Trace one incident
+## Investigate a failed rollout
 
-Take the ID from history and use it in the following command.
-
-```text
-houseparty history acme prod web --recovery <deploy-id>
-```
-
-The timeline combines adjacent attempts, the watch and rollback, and
-available issue or pull request links. Pass `--operator <file>` to include
-an Operator execution report. Use `--json` for automation. Missing evidence
-is marked unavailable.
-
-A rollback can restore service while the underlying problem remains.
-A deployment-time rollback alone leaves recovery uncertain because the
-record cannot confirm subsequent health. Look for a successful rollback
-watch or verified recovery action, then a later linked fix whose watch
-passed. See [timeline logic](../internal/history/recovery.go).
+Start with `houseparty history acme prod web --failed --json`. Compare
+the attempt’s `revision`, `rolled_back_to` and `watch` with the next
+deployment. A rollback can restore service while the original bug remains.
+Check which revision is [running now](inventory.md#compare-a-deployed-revision-with-git)
+before deploying another change.
 
 Use `--work-ref <ref>` with `deploy --watch` to attach work links, and
 `--pr-url` for the pull request. These references stay in the local log.
@@ -78,4 +67,4 @@ revision to compare. For median lead time over 30 days, use the histogram.
 histogram_quantile(0.5, sum by (le) (sum_over_time(houseparty_pr_merge_to_deploy_seconds_bucket[30d])))
 ```
 
-[Deployments](deployments.md) · [Guarded recovery](recovery.md) · [Commands](commands.md)
+[Deployments](deployments.md) · [Commands](commands.md)

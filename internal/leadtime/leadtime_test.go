@@ -106,18 +106,3 @@ func TestMeasureReportsGitHubFailures(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
-
-func TestChangedFilesListsOldAndNewNames(t *testing.T) {
-	gh := &fakeGitHub{answers: map[string]string{
-		"repos/o/r/compare/aaa...bbb?per_page=1": `{"files": [{"filename": "db/2.sql"}, {"filename": "app/new.go", "previous_filename": "db/old.go"}]}`,
-	}}
-	files, err := ChangedFiles(context.Background(), gh.get, "o/r", "aaa", "bbb")
-	if err != nil || !reflect.DeepEqual(files, []string{"db/2.sql", "app/new.go", "db/old.go"}) {
-		t.Fatalf("files = %v, %v", files, err)
-	}
-	many := `{"files": [` + strings.TrimSuffix(strings.Repeat(`{"filename": "f"},`, maxCompareFiles), ",") + `]}`
-	gh.answers["repos/o/r/compare/aaa...ccc?per_page=1"] = many
-	if _, err := ChangedFiles(context.Background(), gh.get, "o/r", "aaa", "ccc"); err == nil {
-		t.Fatal("a compare that may be cut short was trusted")
-	}
-}

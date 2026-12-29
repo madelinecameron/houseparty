@@ -100,7 +100,7 @@ and an existing Compose project.
 | How do I describe hosts, databases and secrets? | [Registry guide](docs/registry.md) |
 | Does the running infrastructure match the registry? | [Inventory, costs and deployed revisions](docs/inventory.md) |
 | How do I ship a change and check its health? | [Deployments and rollback](docs/deployments.md) |
-| What changed before an incident? | [Deployment history](docs/history.md) and [recovery](docs/recovery.md) |
+| What changed before an incident? | [Deployment history](docs/history.md) |
 | Can I use the same commands across local projects? | [Local development](docs/development.md) |
 | Can an MCP client use Houseparty? | [MCP tools and permissions](docs/mcp.md) |
 

@@ -49,7 +49,8 @@ func PreviousCommand(svc *registry.Service) ([]string, error) {
 	}
 	switch d.Method {
 	case "files":
-		read := "cat " + shellquote.Quote(joinDir(strings.TrimRight(d.Path, "/"), "REVISION")) + " 2>/dev/null || true"
+		path := shellquote.Quote(joinDir(strings.TrimRight(d.Path, "/"), "REVISION"))
+		read := fmt.Sprintf(`if [ -e %s ] || [ -L %s ]; then cat %s; fi`, path, path, path)
 		if d.RunAs != "" {
 			return []string{"sudo", "-n", "-u", d.RunAs, "sh", "-c", read}, nil
 		}
@@ -59,15 +60,15 @@ func PreviousCommand(svc *registry.Service) ([]string, error) {
 			// Every container of the project, one-shots that have exited
 			// included, limited to the services a whole-stack `up` starts
 			// (no profiled ones), one line per service: "svc sha256:...".
-			read := fmt.Sprintf(`cd %s && active=$(docker compose config --services) && `+
-				`docker compose ps -a -q | while read -r cid; do `+
-				`docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.Image}}' "$cid"; done | `+
+			read := fmt.Sprintf(`cd %s && active=$(docker compose config --services) && ids=$(docker compose ps -a -q) && `+
+				imageRows+
+				`printf '%%s\n' "$rows" | `+
 				`while read -r s i; do printf '%%s\n' "$active" | grep -qxF "$s" && echo "$s $i"; done | `+
 				`sort | awk '!seen[$1]++'`,
 				shellquote.Quote(d.Path))
 			return []string{"sh", "-c", read}, nil
 		}
-		read := fmt.Sprintf(`cd %s && id=$(docker compose ps -a -q %s | head -n 1) && { [ -z "$id" ] || docker inspect -f '{{.Image}}' "$id"; }`,
+		read := fmt.Sprintf(`cd %s && ids=$(docker compose ps -a -q %s) && id=$(printf '%%s\n' "$ids" | head -n 1) && { [ -z "$id" ] || docker inspect -f '{{.Image}}' "$id"; }`,
 			shellquote.Quote(d.Path), shellquote.Quote(d.Service))
 		return []string{"sh", "-c", read}, nil
 	default:
@@ -118,13 +119,16 @@ func parseImages(svc *registry.Service, v string) ([]string, error) {
 	return pairs, nil
 }
 
+// imageRows reads a "service image" line from every listed container.
+const imageRows = `rows=$(for cid in $ids; do ` +
+	`docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.Image}}' "$cid" || exit 1; done) && `
+
 // ImagesCommand is the remote shell that prints the image id of every
 // service of a compose project, profiled ones included, one line per
 // service: "svc sha256:...". It is read before and after a deploy of one
 // deploy.service, to find the services that deploy replaced.
 func ImagesCommand(svc *registry.Service) []string {
-	read := fmt.Sprintf(`cd %s && ids=$(docker compose ps -a -q) && for cid in $ids; do `+
-		`docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.Image}}' "$cid"; done | `+
+	read := fmt.Sprintf(`cd %s && ids=$(docker compose ps -a -q) && `+imageRows+`printf '%%s\n' "$rows" | `+
 		`sort | awk '!seen[$1]++'`,
 		shellquote.Quote(svc.Deploy.Path))
 	return []string{"sh", "-c", read}
@@ -274,35 +278,4 @@ func buildStackRollback(svc *registry.Service, previous, up, note string) (*Plan
 		Remote: svc,
 		Note:   note,
 	}, nil
-}
-
-// TagCommand prints the id of the image a compose service's ref names, which
-// is not always the image its container runs.
-func TagCommand(svc *registry.Service) string {
-	return fmt.Sprintf(`cd %s && id=$(docker compose ps -a -q %s | head -n 1) && ref=$(docker inspect -f '{{.Config.Image}}' "$id") && `+
-		`docker image inspect -f '{{.Id}}' "$ref"`, shellquote.Quote(svc.Deploy.Path), shellquote.Quote(svc.Deploy.Service))
-}
-
-// RestoreOnBox is the remote shell that puts revision back from what the box
-// holds: a files deploy from the kept archive, which is a shell word, and one
-// compose service from its image, whose ref then names tag when tag is set.
-// It sends nothing to the box, so app.env stays as it is.
-func RestoreOnBox(svc *registry.Service, revision, tag, archive string) (string, error) {
-	plan, err := BuildRollback(svc, revision)
-	if err != nil {
-		return "", err
-	}
-	d := svc.Deploy
-	if d.Method == "files" {
-		return fmt.Sprintf("{ wc -c <%s && cat %s; } | sh -c %s", archive, archive,
-			shellquote.Quote(filesCommand(d.Path, d.RunAs, d.After, d.Prune, false))), nil
-	}
-	if d.Service == "" {
-		return "", fmt.Errorf("service %q: a whole-stack deploy cannot be restored on the box", svc.Name)
-	}
-	cmd := "cd " + shellquote.Quote(d.Path) + " || exit 1; " + plan.Argv[len(plan.Argv)-1]
-	if tag != "" && tag != revision {
-		cmd += "; docker tag " + shellquote.Quote(tag) + ` "$ref"`
-	}
-	return cmd, nil
 }

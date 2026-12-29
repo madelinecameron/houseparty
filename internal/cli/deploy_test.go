@@ -75,6 +75,31 @@ func TestDeployDryRunNamesKeysWithoutResolving(t *testing.T) {
 	}
 }
 
+func TestScriptDeployExit75KeepsItsOwnFailure(t *testing.T) {
+	isolatedHome(t)
+	root := t.TempDir()
+	manifest := `project: proj
+env: prod
+services:
+  - name: job
+    role: cron
+    connect: ssh
+    host: box
+    deploy:
+      method: script
+      command: exit 75
+`
+	if err := os.WriteFile(filepath.Join(root, "prod.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	ctx := &Context{Cfg: &config.Config{RegistryPath: root}, Out: &out, Err: &out}
+	err := runDeploy(ctx, []string{"proj", "prod", "job"})
+	if err == nil || !strings.Contains(err.Error(), "exit status 75") || strings.Contains(err.Error(), "deploy lock") {
+		t.Fatalf("script deploy = %v\n%s", err, &out)
+	}
+}
+
 func TestDeploySendsSecretsOnStdinOnly(t *testing.T) {
 	rec := fakeSSH(t)
 	t.Setenv("HP_TEST_STRIPE", "canary-stripe")

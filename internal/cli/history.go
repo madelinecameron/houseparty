@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -28,22 +26,12 @@ first. Each deploy is appended to ~/.houseparty/deploys.jsonl when it finishes. 
   houseparty history --since 7d --failed
   houseparty history -n 50 --json
   houseparty history --local
-  houseparty history acme/prod/web --recovery 9f2c1d7a0b3e4f51
-  houseparty history acme prod web --recovery 9f2c1d7a0b3e4f51 --operator report.json --json
-
---recovery shows the recovery timeline of one exact deploy of one service:
-its deploy, watch and rollback, the attempt before it, later deploys and any evidence in a saved report.
-Service
-restoration and permanent repair are shown apart. A source that could not be
-read is listed as unavailable.
 
 Flags:
   -n <count>      show at most this many (default 20, 0 for all)
   --since <age>   only deploys newer than this: 36h, 7d, or a date (2026-10-01)
   --failed        only deploys that failed
-  --local         read this machine's log (the default)
-  --recovery <id> the recovery timeline of this deploy; needs project, env and service
-  --operator <f>  with --recovery, read Operator evidence from this saved report`,
+  --local         read this machine's log (the default)`,
 	Run: runHistory,
 }
 
@@ -52,17 +40,9 @@ func runHistory(ctx *Context, args []string) error {
 	popFlag(&args, "--local")
 	sinceArg := popStringFlag(&args, "--since")
 	limitArg := popStringFlag(&args, "-n")
-	recovery := popStringFlag(&args, "--recovery")
-	operatorPath := popStringFlag(&args, "--operator")
 	args = splitRefArgs(args)
-	if len(args) > 3 {
-		return fmt.Errorf("usage: houseparty history [project] [env] [service]")
-	}
-	if recovery != "" && len(args) != 3 {
-		return fmt.Errorf("--recovery needs the exact project, env and service")
-	}
-	if operatorPath != "" && recovery == "" {
-		return fmt.Errorf("--operator needs --recovery")
+	if err := actionArgs(args, "houseparty history [project] [env] [service]", 0, 3); err != nil {
+		return err
 	}
 
 	limit := 20
@@ -98,9 +78,6 @@ func runHistory(ctx *Context, args []string) error {
 
 	source := path
 	all = history.Join(all, now(ctx))
-	if recovery != "" {
-		return runRecovery(ctx, recovery, operatorPath, f, all)
-	}
 	var picked []history.Record
 	for i := len(all) - 1; i >= 0; i-- {
 		if f.Match(all[i]) {
@@ -211,107 +188,6 @@ func parseSince(s string, at time.Time) (time.Time, error) {
 		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("--since wants an age like 36h or 7d, or a date like 2026-10-01; got %q", s)
-}
-
-// runRecovery prints the recovery timeline of the deploy with id among the
-// joined records. f still applies: the deploy must match it, and --since
-// bounds the other deploys the timeline reads.
-func runRecovery(ctx *Context, id, operatorPath string, f history.Filter, all []history.Record) error {
-	var target *history.Record
-	var others []history.Record
-	for _, r := range all {
-		switch {
-		case r.ID == id && r.Project == f.Project && r.Env == f.Env && r.Service == f.Service:
-			if f.Match(r) {
-				t := r
-				target = &t
-			}
-		case f.Since.IsZero() || !r.Time.Before(f.Since):
-			others = append(others, r)
-		}
-	}
-	if target == nil {
-		return fmt.Errorf("no deploy %s of %s/%s/%s recorded", id, f.Project, f.Env, f.Service)
-	}
-
-	operator := history.Source{Name: history.SourceOperator, State: history.Unavailable, Reason: "no --operator report"}
-	var actions []*history.OperatorAction
-	if operatorPath != "" {
-		a, err := readOperatorReport(operatorPath)
-		if err != nil {
-			operator.Reason = err.Error()
-		} else {
-			operator = history.Source{Name: history.SourceOperator, State: history.Available}
-			if !a.About(id) {
-				operator.Reason = "report is about another deploy"
-			}
-			actions = append(actions, a)
-		}
-	}
-
-	t := history.Recovery(*target, others, actions)
-	t.Sources = []history.Source{{Name: history.SourceLocal, State: history.Available}, operator}
-	if ctx.JSON {
-		return ctx.writeJSON(t)
-	}
-
-	fmt.Fprintf(ctx.Out, "deploy %s of %s/%s/%s\n", t.DeployID, t.Project, t.Env, t.Service)
-	fmt.Fprintf(ctx.Out, "service restoration: %s\n", status(t.Restoration))
-	repair := status(t.Repair.Status)
-	for _, l := range [][2]string{{"issue", t.Repair.Issue}, {"pr", t.Repair.PR}} {
-		if l[1] != "" {
-			repair += "; " + l[0] + " " + l[1]
-		}
-	}
-	fmt.Fprintf(ctx.Out, "permanent repair: %s\n", repair)
-	for _, s := range t.Sources {
-		line := s.Name + ": " + s.State
-		if s.Reason != "" {
-			line += " (" + s.Reason + ")"
-		}
-		if s.State == history.Unavailable {
-			line = ui.Yellow(line)
-		}
-		fmt.Fprintln(ctx.Out, line)
-	}
-	fmt.Fprintln(ctx.Out)
-	tbl := ui.NewTable("WHEN", "SOURCE", "EVENT", "OUTCOME", "EVIDENCE")
-	for _, e := range t.Events {
-		when := ui.Dim("-")
-		if !e.Time.IsZero() {
-			when = e.Time.Local().Format("2006-01-02 15:04:05")
-		}
-		tbl.Row(when, e.Source, e.Event, e.Outcome, e.Ref)
-	}
-	tbl.Render(ctx.Out)
-	return nil
-}
-
-func status(s history.Status) string {
-	out := strings.ReplaceAll(s.State, "_", " ")
-	if s.At != nil {
-		out += " at " + s.At.Local().Format("2006-01-02 15:04:05")
-	}
-	if s.Ref != "" {
-		out += " (" + s.Ref + ")"
-	}
-	return out
-}
-
-// readOperatorReport reads a saved Operator execution report for one action.
-func readOperatorReport(path string) (*history.OperatorAction, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var rep history.OperatorReport
-	if err := json.Unmarshal(data, &rep); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if rep.Version != 1 || rep.Action == nil {
-		return nil, fmt.Errorf("%s is not a version 1 report for one action", path)
-	}
-	return rep.Action, nil
 }
 
 func popStringFlag(args *[]string, name string) string {

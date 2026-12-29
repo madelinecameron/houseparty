@@ -135,10 +135,6 @@ func buildFiles(svc *registry.Service) (*Plan, error) {
 	}, nil
 }
 
-// KeepArchiveEnv names the variable a files deploy's shell reads for where to
-// keep the archive it unpacks.
-const KeepArchiveEnv = "HOUSEPARTY_KEEP_ARCHIVE"
-
 // filesCommand reads app.env, when the service has secrets, and then the tar,
 // which carries REVISION. The tar is the last frame because only GNU head
 // reads exactly n bytes from a pipe; BSD and uutils head read ahead and would
@@ -146,16 +142,13 @@ const KeepArchiveEnv = "HOUSEPARTY_KEEP_ARCHIVE"
 // Both go to temp files first, so a short stream changes nothing on the box.
 // Then, as runAs: delete the prune paths, unpack into dest over what is
 // there, move app.env into dest (0600) and run after in dest.
-//
-// With KeepArchiveEnv set, the tar is also kept at that path on the box, for
-// RestoreOnBox. A failure to keep it does not fail the deploy.
 func filesCommand(dest, runAs, after string, prune []string, appEnv bool) string {
 	as := ""
 	if runAs != "" {
 		as = "sudo -n -u " + shellquote.Quote(runAs) + " -H "
 	}
 	var cmd strings.Builder
-	fmt.Fprintf(&cmd, "keep=${%s:-}; unset %s; tmp=; env=; ", KeepArchiveEnv, KeepArchiveEnv)
+	cmd.WriteString("tmp=; env=; ")
 	if appEnv {
 		fmt.Fprintf(&cmd,
 			"read -r n && env=$(mktemp \"${TMPDIR:-/tmp}/houseparty.XXXXXX\") && "+
@@ -175,8 +168,6 @@ func filesCommand(dest, runAs, after string, prune []string, appEnv bool) string
 	fmt.Fprintf(&cmd,
 		"read -r n && tmp=$(mktemp \"${TMPDIR:-/tmp}/houseparty.XXXXXX\") && "+
 			"head -c \"$n\" >\"$tmp\" && [ $(wc -c <\"$tmp\") -eq \"$n\" ] && "+
-			"{ [ -z \"$keep\" ] || (umask 077; mkdir -p \"${keep%%/*}\" && cp \"$tmp\" \"$keep.part\" && mv -f \"$keep.part\" \"$keep\") || "+
-			"echo 'warning: could not keep the archive on the box; restore-service cannot use it' >&2; } && "+
 			"%ssh -c %s sh %s <\"$tmp\" || { rm -f \"$tmp\" ${env:+\"$env\"}; echo %s >&2; exit 1; }; "+
 			"rm -f \"$tmp\"; ",
 		as, shellquote.Quote(unpack), shellquote.Quote(dest),
