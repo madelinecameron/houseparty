@@ -72,7 +72,7 @@ command interactively. Scripts must pass `--run`. Add `--test` to
 include a test target.
 
 Pass `--ci` to add a [GitHub Actions check](../internal/devkit/templates/conformance.yml)
-for the Makefile. It installs a pinned Houseparty revision. Review the
+for an existing or newly requested Makefile. It installs a pinned Houseparty revision. Review the
 preview and omit `--dry-run` to write the requested files. Existing
 Makefiles, workflows and manifests are preserved.
 

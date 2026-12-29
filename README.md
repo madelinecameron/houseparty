@@ -1,12 +1,15 @@
 # Houseparty
 
-**One deploy command for Docker Compose, Render, and your own release scripts.**
+**Remember the service name. Houseparty remembers everything else.**
 
-Houseparty is a CLI for teams whose services ship in different ways.
-Give it a project, an environment, and a service name. It looks up the
-host, directory, and deploy instructions in a shared Git repository.
-The same three names let you open a shell, check which commit is live,
-and see what happened during the last deployment.
+Find, connect to and deploy your applications using the same commands,
+whether they're running on Docker Compose, Render, a remote server
+or your own deployment scripts.
+
+Record each service’s host, directory and release instructions once in
+a shared Git registry. The next person on call can use the service name
+without hunting through runbooks for the right SSH alias, Compose project
+or provider ID. Houseparty runs your existing tools with your own access.
 
 With the [sample registry](examples/registry/globex/prod.yaml) selected,
 you can preview two releases in the same project.
@@ -25,10 +28,10 @@ before you run them.
 Change its YAML entry once. Everyone who pulls the registry gets the new
 instructions, including the next person on call.
 
-## Did the fix actually ship?
+## Check a live deployment
 
-The fix merged this morning, CI passed, and the bug is still happening.
-Use the same service name to check what actually reached production.
+A green CI run tells you the build passed. Use the same service name
+to check what reached production.
 
 | Question | Command |
 | --- | --- |
