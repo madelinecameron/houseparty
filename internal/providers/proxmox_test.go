@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -112,17 +115,51 @@ func TestProxmoxFindTemplateNamesWhatExists(t *testing.T) {
 	}
 }
 
+func TestManualBootstrapCommand(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("requires bash")
+	}
+	path := filepath.Join(t.TempDir(), "test's bootstrap.sh")
+	if err := os.WriteFile(path, []byte("test \"$TS_AUTHKEY\" = fixture-key && echo ready\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []string{"root", "deploy"} {
+		line := manualBootstrapCommand(user, "192.0.2.1", path)
+		if strings.Contains(line, "fixture-key") || strings.Contains(line, "sudo -n") != (user != "root") {
+			t.Fatal("unexpected key or privilege handling in manual setup")
+		}
+		cmd := exec.Command("bash", "-c", `
+ssh() {
+    [[ "$1" == -T && "$2" == -- && "$4" != *fixture-key* ]] || return 1
+    unset TS_AUTHKEY
+    bash -c "${4#sudo -n }"
+}
+TS_AUTHKEY=fixture-key
+`+line)
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "ready\n" {
+			t.Fatalf("manual setup as %s failed: %v, %s", user, err, out)
+		}
+	}
+}
+
 func TestProxmoxProvisionClonesConfiguresAndBoots(t *testing.T) {
 	p, stub := newProxmoxStub(t)
+	var progress []string
 
 	res, err := p.ProvisionOn(ProvisionOpts{
 		Name:       "acme-prod-web",
 		ServerType: "2c-4g",
 		UserData:   "#!/usr/bin/env bash\necho bootstrap\n",
 		SSHKeyIDs:  []string{"ssh-ed25519 AAAAC3Nz test@example"},
-	}, ProxmoxProvisionOpts{Template: "vm-template-v2", SkipBootstrap: true})
+	}, ProxmoxProvisionOpts{
+		Template: "vm-template-v2", SkipBootstrap: true,
+		Progress: func(s string) { progress = append(progress, s) },
+	})
 	if err != nil {
 		t.Fatalf("ProvisionOn: %v", err)
+	}
+	if !strings.Contains(strings.Join(progress, "\n"), "read -r TS_AUTHKEY") {
+		t.Fatal("manual bootstrap instructions must supply TS_AUTHKEY over stdin")
 	}
 	if res.ID != "9122" {
 		t.Errorf("new vmid = %q, want 9122 (from /cluster/nextid)", res.ID)

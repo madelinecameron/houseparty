@@ -219,7 +219,8 @@ func runInit(ctx *Context, args []string) error {
 		return nil
 	}
 
-	if *tsAuthKey == "" && !ctx.DryRun {
+	skipBootstrap := *provision == "proxmox" && *noBootstrap
+	if *tsAuthKey == "" && !ctx.DryRun && !skipBootstrap {
 		*tsAuthKey = os.Getenv("TS_AUTHKEY")
 	}
 	return doProvision(ctx, *provision, provisionArgs{
@@ -241,7 +242,8 @@ func runInit(ctx *Context, args []string) error {
 			SSHUser:       *sshUser,
 			Full:          *fullClone,
 			Storage:       *storage,
-			SkipBootstrap: *noBootstrap,
+			SkipBootstrap: skipBootstrap,
+			BootstrapPath: scriptPath,
 		},
 	})
 }
@@ -312,6 +314,9 @@ var mintAuthKey = func(tags []string, host string) (string, error) {
 }
 
 func ensureAuthKey(a *provisionArgs) error {
+	if a.proxmox.SkipBootstrap {
+		return nil
+	}
 	key := a.authKey
 	if key == "" {
 		var err error
@@ -337,10 +342,14 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 	// require a token the operator only needs for the real thing.
 	if ctx.DryRun {
 		if provName == "proxmox" {
-			fmt.Fprintf(ctx.Out, "would clone proxmox template %s into %q (size=%s node=%s) and run the bootstrap over SSH as %s\n",
+			step := "run the bootstrap over SSH as " + orVal(a.proxmox.SSHUser, "root")
+			if a.proxmox.SkipBootstrap {
+				step = "leave the guest ready for manual bootstrap"
+			}
+			fmt.Fprintf(ctx.Out, "would clone proxmox template %s into %q (size=%s node=%s) and %s\n",
 				orVal(orVal(a.proxmox.Template, os.Getenv("HOUSEPARTY_PVE_TEMPLATE")), "<--template>"),
 				a.host, orVal(a.serverType, def.ServerType),
-				orVal(a.location, os.Getenv("PVE_NODE")), orVal(a.proxmox.SSHUser, "root"))
+				orVal(a.location, os.Getenv("PVE_NODE")), step)
 
 		} else {
 			fmt.Fprintf(ctx.Out, "would create %s box %q (type=%s location=%s image=%s) with cloud-init bootstrap\n",
@@ -410,6 +419,9 @@ func doProvision(ctx *Context, provName string, a provisionArgs) error {
 				_ = writeEnv(a.manifestPath, e)
 			}
 		}
+	}
+	if a.proxmox.SkipBootstrap {
+		return nil
 	}
 	fmt.Fprintln(ctx.Out)
 	fmt.Fprintln(ctx.Out, ui.Dim("the box is booting and joining your tailnet; give it a minute, then:"))

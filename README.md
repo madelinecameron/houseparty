@@ -1108,6 +1108,10 @@ more than once.
 | `--full-clone` | off | independent copy; the default linked clone is instant but pins the template |
 | `--no-bootstrap` | off | create and boot only, and print the command to finish it yourself |
 
+With `--no-bootstrap`, Houseparty skips key generation. When you're ready
+to finish setup, set `TS_AUTHKEY` in your local shell and run the printed
+command. It sends the key and the script over SSH through standard input.
+
 Two requirements on the template: **qemu-guest-agent** must be installed and
 enabled, because a DHCP guest's address is only knowable by asking the agent, and
 the template should be a plain server image. A `cicustom` vendor snippet on the
